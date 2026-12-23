@@ -1,3 +1,4 @@
+import { CheckNumber } from "./check-number";
 import { ChunkSender } from "./chunk-sender";
 import type { OutgoingFile } from "./index";
 import type { ControlStream } from "./link";
@@ -24,6 +25,7 @@ export class Sending extends Session {
   /** From an earlier try. It proves that this is the same device. */
   private earlierKey: ReconnectKey | null = null;
   private accepted = false;
+  private number: CheckNumber | null = null;
   /** Ended while the connection was lost, so the other device still waits. */
   private untold = false;
   private givingUp: ReturnType<typeof setTimeout> | undefined;
@@ -67,13 +69,17 @@ export class Sending extends Session {
     const reconnect = control === this.first ? this.reconnectKey : undefined;
     // Kept before it is told, so the other device never knows a key that is lost here.
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
-    control.send({ type: "offer", device, transfer, label, files, reconnect, proof });
+    this.number = new CheckNumber(control);
+    const commitment = await this.number.commitment;
+    const offer = { type: "offer", device, transfer, label, files, reconnect, proof } as const;
     if (this.ended) {
+      control.send(offer);
       control.send({ type: "cancel" });
       control.close();
       this.untold = false;
       return;
     }
+    control.send({ ...offer, commitment });
     this.setStage("waiting");
     await this.converse(control);
   }
@@ -86,6 +92,9 @@ export class Sending extends Session {
 
   protected handle(message: Control): void {
     switch (message.type) {
+      case "random":
+        if (this.number) this.background(this.showNumber(this.number.finish(message.part)));
+        break;
       case "pinNeeded":
         this.setStage("pinNeeded", message.wrong ? "That PIN is not right. Try again." : null);
         break;
@@ -145,6 +154,11 @@ export class Sending extends Session {
     this.chunks?.stop();
     this.chunks = null;
     super.hangUp();
+  }
+
+  private async showNumber(number: Promise<string>): Promise<void> {
+    this.checkNumber = await number;
+    this.changed();
   }
 
   private forget(...keys: (ReconnectKey | null)[]): void {

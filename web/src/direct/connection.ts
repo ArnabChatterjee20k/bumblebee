@@ -1,4 +1,3 @@
-import { hashText } from "../chunk";
 import { WINDOW } from "./chunk-sender";
 import { Lane, type LaneSignal } from "./lane";
 import type { Link } from "./link";
@@ -26,7 +25,6 @@ export class Connection implements Link {
   /** Rejects with a message for people. */
   readonly opened: Promise<void>;
   binding = "";
-  checkNumber = "";
   maxMessage = 0;
   onControl: Link["onControl"] = () => {};
   onData: Link["onData"] = () => {};
@@ -141,8 +139,6 @@ export class Connection implements Link {
       .map((side) => sides.map((lane) => lane[side]).join(" "))
       .sort()
       .join(" ");
-    const digits = Number.parseInt((await hashText(this.binding)).slice(0, 12), 16) % 1_000_000;
-    this.checkNumber = String(digits).padStart(6, "0");
     const limits = this.lanes.map(({ rtc }) => rtc.sctp?.maxMessageSize || MAX_MESSAGE);
     this.maxMessage = Math.min(MAX_MESSAGE, ...limits) - NUMBER_LENGTH;
   }

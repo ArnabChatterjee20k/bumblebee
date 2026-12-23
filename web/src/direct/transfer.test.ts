@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { beforeEach, expect, test, vi } from "vitest";
 import { CHUNK_SIZE, encodeFrame, fileListHash } from "../chunk";
 import { zip } from "../zip";
+import { agreeOnNumber } from "./check-number";
 import { WINDOW } from "./chunk-sender";
 import { ControlStream } from "./link";
 import type { Offer, ReconnectKey } from "./messages";
@@ -65,6 +66,7 @@ async function connect(
   const control = new ControlStream(links[1]);
   sending.attach(new ControlStream(links[0]));
   const offer = (await control.next()) as Offer;
+  control.checkNumber = await agreeOnNumber(control, offer);
   if (receiving) {
     receiving.continue(control);
     return { receiving, links };
@@ -683,6 +685,7 @@ test.each<[string, () => Promise<Uint8Array[]>]>([
 test.each([
   ["confirms more than was sent", { type: "stored", bytes: 1e9 }],
   ["asks for a chunk that does not exist", { type: "resend", file: 9, chunk: 0 }],
+  ["tries a second check number", { type: "random", part: "2".repeat(32) }],
 ] as const)("a hostile receiver: %s", async (_, message) => {
   const [link, strange] = FakeLink.pair();
   const stranger = new ControlStream(strange);
@@ -692,6 +695,7 @@ test.each([
   const reconnect = { tag: "0".repeat(32), secret: "0".repeat(32) };
   stranger.send({ type: "accept", missing: [[0, [0]]], reconnect });
   await reaches(sending, "active");
+  stranger.send({ type: "random", part: "1".repeat(32) });
   stranger.send(message);
   await reaches(sending, "failed");
 });

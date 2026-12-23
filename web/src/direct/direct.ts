@@ -1,5 +1,6 @@
 import { fileListHash } from "../chunk";
 import { Observable } from "../observable";
+import { agreeOnNumber } from "./check-number";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
@@ -331,6 +332,7 @@ export class DirectMode extends Observable implements Direct {
       control.close();
       return;
     }
+    control.checkNumber = await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
     const known = await this.provenTransfer(control, offer);
     const earlier = known && this.receiving(known.id);
     if (earlier?.accepted && (!offer.reconnect || !earlier.ended || earlier.status === "done")) {

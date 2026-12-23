@@ -150,7 +150,14 @@ A sender that was cancelled while the connection was lost keeps looking, and sen
 
 `cancel` from the receiver has `"reason": "full"` when that device has no space left. A page of an earlier version doesn't send it and ignores it.
 
-Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
+Both sides show the same 6-digit check number, so people can see that nobody sits in between:
+
+1. The sender picks 32 random hex digits, its part, and puts `"commitment"` in the offer: blake3 hex of `part:<both DTLS fingerprints>`.
+2. The receiver answers at once with a part of its own: `{"type": "random", "part"}`.
+3. Only then the sender tells its part in the same way, once per connection. The receiver ends the connection when it doesn't fit the commitment.
+4. The number is made of blake3 of `<sender's part>:<receiver's part>:<both DTLS fingerprints>`: the first 12 hex digits, modulo 1,000,000.
+
+Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, no number is shown.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.

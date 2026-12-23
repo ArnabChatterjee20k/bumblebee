@@ -2,7 +2,6 @@ import type { Link } from "./link";
 
 /** Two connected links. Whatever is sent arrives a moment later, in order per channel. */
 export class FakeLink implements Link {
-  readonly checkNumber = "123456";
   readonly maxMessage = 64 * 1024;
   onControl: Link["onControl"] = () => {};
   onData: Link["onData"] = () => {};
