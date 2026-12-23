@@ -165,7 +165,7 @@ A page of an earlier version sends no `reconnect` in its offer. Then the receive
 
 A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and after the proofs sends its offer followed by `cancel`. A receiver that knew already answers with `cancel`.
 
-`cancel` from the receiver has `"reason": "full"` when that device has no space left. A page of an earlier version doesn't send it and ignores it.
+`cancel` from the receiver has `"reason": "full"` when that device has no space left, or `"tries"`, see the check number below. A page of an earlier version doesn't send it and ignores it.
 
 Both sides show the same 6-digit check number, so people can see that nobody sits in between:
 
@@ -174,7 +174,10 @@ Both sides show the same 6-digit check number, so people can see that nobody sit
 3. Only then the sender tells its part in the same way, once per connection. The receiver ends the connection when it doesn't fit the commitment.
 4. The number is made of blake3 of `<sender's part>:<receiver's part>:<both DTLS fingerprints>`: the first 12 hex digits, modulo 1,000,000.
 
-Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, no number is shown.
+Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, there is no number.
+
+- Hanging up and trying again must not give more guesses. The receiver counts offers that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns, after 20 it answers new offers with `cancel` and `"reason": "tries"`. The sender ends an offer that had 5 numbers without an answer.
+- Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.

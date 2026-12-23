@@ -16,6 +16,7 @@ import { Sending } from "./sending";
 import { prove } from "./session";
 import { Store } from "./store";
 import { Tabs } from "./tabs";
+import { TryGuard } from "./try-guard";
 import { WakeLock } from "./wake-lock";
 import { within } from "./within";
 
@@ -32,6 +33,8 @@ interface Known {
   key: ReconnectKey;
 }
 
+const VANISHING =
+  "Several offers disappeared before you could answer. The connection may be bad, or someone may be trying to get between your devices. Compare the check number before you accept.";
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 /** Time for a device to say that it knows a key. */
@@ -67,6 +70,7 @@ export class DirectMode extends Observable implements Direct {
   private transfers: (Sending | Receiving)[] = [];
   private readonly seeking = new Set<Sending>();
   private readonly pinGuard = new PinGuard();
+  private readonly tryGuard = new TryGuard();
   private readonly wakeLock = new WakeLock();
   private rooms: string[] = [];
   /** Only tabs of this browser know it, so whoever is in it is this device. */
@@ -93,6 +97,7 @@ export class DirectMode extends Observable implements Direct {
         paired: rooms.some((room) => this.rooms.includes(room)),
       })),
       transfers: this.transfers.map((transfer) => transfer.snapshot),
+      warning: this.tryGuard.isSuspicious ? VANISHING : null,
     };
   }
 
@@ -396,13 +401,21 @@ export class DirectMode extends Observable implements Direct {
       control.close();
       return;
     }
-    control.checkNumber = await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
     const earlier = known && this.receiving(known.id);
     if (earlier?.accepted && (!offer.reconnect || !earlier.ended || earlier.status === "done")) {
+      control.checkNumber = await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
       earlier.peer = { id: peer.id, name: peer.name };
       earlier.continue(control, offer.reconnect).catch((error) => earlier.fail(error));
       return;
     }
+    if (this.tryGuard.isFull) {
+      control.send({ type: "cancel", reason: "tries" });
+      control.close();
+      return;
+    }
+    const attempt = this.tryGuard.count();
+    this.changed();
+    control.checkNumber = await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
     if (!known && !(await this.checkPin([peer.id, offer.device], control))) return;
     // Without proof it could be anyone, so it gets nothing to do with what is already here.
     const id = known?.id ?? `${transferName(offer)}-${randomId()}`;
@@ -426,7 +439,12 @@ export class DirectMode extends Observable implements Direct {
       () => this.transferChanged(),
     );
     this.show(receiving);
-    receiving.ask(control);
+    this.tryGuard.forgive(attempt);
+    receiving.ask(control).then(() => {
+      if (receiving.accepted || receiving.status === "declined") return;
+      this.tryGuard.count();
+      this.changed();
+    });
   }
 
   /**

@@ -12,7 +12,8 @@ import { isSameSecret } from "./secret";
  */
 export class CheckNumber {
   private readonly own = randomId();
-  private told = false;
+  /** The receiver told its part, and heard ours. */
+  isTold = false;
 
   constructor(private readonly control: ControlStream) {}
 
@@ -23,8 +24,8 @@ export class CheckNumber {
 
   /** Tells the sender's part, once, and gives the number. */
   finish(receiverPart: string): Promise<string> {
-    if (this.told) throw new ProtocolError();
-    this.told = true;
+    if (this.isTold) throw new ProtocolError();
+    this.isTold = true;
     this.control.send({ type: "random", part: this.own });
     return toNumber(this.own, receiverPart, this.control);
   }

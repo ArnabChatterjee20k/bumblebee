@@ -54,6 +54,7 @@ export class Receiving extends Session {
 
   /** Shows the offer and what of it is already here. */
   async ask(control: ControlStream): Promise<void> {
+    this.numberMissing = control.checkNumber === null;
     this.earlier = this.store.transfer(this.id).catch(() => null);
     this.background(
       this.findMissing().then((missing) => {

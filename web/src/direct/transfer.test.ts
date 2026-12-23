@@ -56,6 +56,21 @@ const reaches = (session: Session, status: string) =>
 const makeSending = async (files: { path: string; file: File }[]) =>
   new Sending("s", peer, files, "a".repeat(64), DEVICE, store, () => {});
 
+const receive = (offer: Offer, key: ReconnectKey | null = null) =>
+  new Receiving(
+    `${offer.device}-${offer.transfer}`,
+    peer,
+    // A page that makes the key itself doesn't know that the sender told one.
+    key ? { ...offer, reconnect: undefined } : offer,
+    store,
+    (content, name) => {
+      downloads.push({ content, name });
+      return () => {};
+    },
+    key,
+    () => {},
+  );
+
 /** Connects a sender to a receiver, as the manager does. */
 async function connect(
   sending: Sending,
@@ -76,19 +91,7 @@ async function connect(
     receiving.continue(control);
     return { receiving, links };
   }
-  const fresh = new Receiving(
-    `${offer.device}-${offer.transfer}`,
-    peer,
-    // A page that makes the key itself doesn't know that the sender told one.
-    key ? { ...offer, reconnect: undefined } : offer,
-    store,
-    (content, name) => {
-      downloads.push({ content, name });
-      return () => {};
-    },
-    key,
-    () => {},
-  );
+  const fresh = receive(offer, key);
   fresh.ask(control);
   return { receiving: fresh, links };
 }
@@ -313,6 +316,61 @@ test.each<[Control]>([
   await connect(sending, receiving);
   await reaches(sending, "done");
   await reaches(receiving, "done");
+});
+
+test("a receiver gets only a few numbers out of one offer", async () => {
+  const sending = await makeSending([file("a", "hello")]);
+  let key: ReconnectKey | undefined;
+  let numbers = 0;
+  while (numbers < 20) {
+    const [link, other] = FakeLink.pair();
+    const control = new ControlStream(other);
+    sending.attach(new ControlStream(link));
+    if (key) {
+      await control.next();
+      control.send({ type: "known", proof: await prove(key.secret, "receiver", control) });
+    }
+    const offer = await control.next();
+    if (offer?.type !== "offer") break;
+    key ??= offer.reconnect;
+    control.send({ type: "random", part: "1".repeat(32) });
+    expect((await control.next())?.type).toBe("random");
+    numbers++;
+    other.cut();
+    await reaches(sending, "reconnecting");
+  }
+  expect(numbers).toBe(5);
+  expect(sending.status).toBe("failed");
+  expect(sending.snapshot.message).toMatch(/keeps breaking off/);
+});
+
+test("both sides say when there is no check number", async () => {
+  const [link, other] = FakeLink.pair();
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  sending.attach(new ControlStream(link));
+  const control = new ControlStream(other);
+  const offer = (await control.next()) as Offer;
+  expect(sending.snapshot.numberMissing).toBe(false);
+  // Accepting without telling a part.
+  control.send({ type: "accept", missing: [], reconnect: strangeKey });
+  await reaches(sending, "active");
+  expect(sending.snapshot).toMatchObject({ checkNumber: null, numberMissing: true });
+
+  const { receiving } = await connect(await makeSending([file("a", "hello")]));
+  expect(receiving.snapshot.numberMissing).toBe(false);
+  const without = receive({ ...offer, commitment: undefined });
+  without.ask(new ControlStream(FakeLink.pair()[0]));
+  expect(without.snapshot).toMatchObject({ checkNumber: null, numberMissing: true });
+});
+
+test("a sender that waits without a number says so", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const [link, other] = FakeLink.pair();
+  const sending = await makeSending([file("a", "hello")]);
+  sending.attach(new ControlStream(link));
+  await new ControlStream(other).next();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(sending.snapshot).toMatchObject({ status: "waiting", numberMissing: true });
 });
 
 test("what was never accepted cannot be done", async () => {

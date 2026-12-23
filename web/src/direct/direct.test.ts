@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CHUNK_SIZE } from "../chunk";
+import { CheckNumber } from "./check-number";
 import { DirectMode } from "./direct";
 import type { DirectTransfer } from "./index";
 import { withAddress } from "./lane";
@@ -539,6 +540,55 @@ test("PINs tried side by side count together", async () => {
   });
   await eventually(() => expect(statuses().slice(5)).toEqual(["declined", "declined"]));
   expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test("offers that vanish unanswered are noticed, and soon no more are taken", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  // Someone in between sees the number first and hangs up when it doesn't suit.
+  const finish = vi.spyOn(CheckNumber.prototype, "finish").mockImplementation(() => {
+    throw new Error("does not suit");
+  });
+  const vanish = async (count: number) => {
+    for (let i = 0; i < count; i++) {
+      await phone.device.send(tabletId(), [file("a", 5)]);
+      await eventually(() => phone.is("failed"));
+    }
+  };
+  await vanish(4);
+  expect(tablet.device.state.warning).toBe(null);
+  await vanish(1);
+  await eventually(() => expect(tablet.device.state.warning).toMatch(/get between your devices/));
+  await vanish(15);
+  finish.mockRestore();
+  const other = start("Laptop");
+  await eventually(() => expect(other.device.state.peers).toHaveLength(2));
+  const id = other.device.state.peers.find(({ name }) => name === "Tablet")?.id ?? "";
+  await other.device.send(id, [file("b", 5)]);
+  await eventually(() => other.is("failed"));
+  expect(other.first().message).toMatch(/Tablet takes no new files/);
+  expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test("offers with a number that are taken back count too, answered ones do not", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const offer = async (name: string) => {
+    await phone.device.send(tabletId(), [file(name, 5)]);
+    await eventually(() => {
+      tablet.is("waiting");
+      expect(tablet.first().label).toBe(name);
+    });
+  };
+  for (let i = 0; i < 6; i++) {
+    await offer(`declined${i}`);
+    tablet.device.decline(tablet.first().id);
+  }
+  expect(tablet.device.state.warning).toBe(null);
+  for (let i = 0; i < 5; i++) {
+    await offer(`cancelled${i}`);
+    phone.device.cancel(phone.first().id);
+    await eventually(() => tablet.is("cancelled"));
+  }
+  await eventually(() => expect(tablet.device.state.warning).not.toBe(null));
 });
 
 test("a code says who used it, also when that device is known under another name", async () => {

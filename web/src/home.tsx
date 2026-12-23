@@ -75,6 +75,11 @@ export function Home(props: {
           Can’t reach {session.state?.computer}. Trying again…
         </p>
       )}
+      {direct.state.warning && (
+        <p class="banner" role="alert">
+          {direct.state.warning}
+        </p>
+      )}
       <main class="home">
         <div>
           <SendPanel session={session} direct={direct} />

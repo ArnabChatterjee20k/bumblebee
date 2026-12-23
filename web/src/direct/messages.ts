@@ -32,6 +32,10 @@ export interface Accept {
   proof?: string;
 }
 
+const reasons = ["full", "tries"] as const;
+/** Why a transfer was cancelled: no space left, or too many offers that came to nothing. */
+export type Reason = (typeof reasons)[number];
+
 export type Control =
   | Offer
   | Accept
@@ -42,7 +46,7 @@ export type Control =
   | { type: "pin"; pin: string }
   | { type: "stored"; bytes: number }
   | { type: "resend"; file: number; chunk: number }
-  | { type: "cancel"; reason?: "full" }
+  | { type: "cancel"; reason?: Reason }
   | { type: "decline" | "done" | "pause" | "resume" };
 
 export const MAX_FILES = 100_000;
@@ -155,7 +159,7 @@ function check(message: Fields): Control {
     case "resume":
       return { type };
     case "cancel":
-      return { type, reason: message.reason === "full" ? "full" : undefined };
+      return { type, reason: reasons.find((reason) => reason === message.reason) };
     default:
       throw new ProtocolError();
   }

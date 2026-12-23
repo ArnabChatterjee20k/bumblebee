@@ -38,7 +38,7 @@ export function directStatus({ direction, status, peer, message }: DirectTransfe
 }
 
 export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
-  const { id, direction, peer, status, checkNumber } = transfer;
+  const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
   const asksMe = !sending && status === "waiting";
@@ -83,6 +83,12 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
         <p class="check-number">
           <strong>{checkNumber.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</strong>
           <span>{peer.name} should show the same number.</span>
+        </p>
+      )}
+      {numberMissing && directActive(transfer) && (
+        <p class="check-number">
+          No check number: {peer.name} did not take part in making one. Its page may be from an
+          earlier version, or someone may be in between. Reload the page on both devices to compare.
         </p>
       )}
       {sending && status === "pinNeeded" && (

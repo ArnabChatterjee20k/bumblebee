@@ -42,6 +42,8 @@ export interface DirectTransfer {
   status: DirectStatus;
   /** Both people see the same number when nobody sits in between. */
   checkNumber: string | null;
+  /** The other page didn't take part in making a number, so there is nothing to compare. */
+  numberMissing: boolean;
   /** Set when status is "failed", or "pinNeeded" after a wrong PIN. */
   message: string | null;
   /**
@@ -60,6 +62,8 @@ export interface DirectState {
   online: boolean;
   peers: Peer[];
   transfers: DirectTransfer[];
+  /** Something the person should know, whatever they are doing. */
+  warning: string | null;
 }
 
 export interface PairingCode {

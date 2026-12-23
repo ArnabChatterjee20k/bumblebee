@@ -8,6 +8,7 @@ import {
   checkMissing,
   missingBytes,
   ProtocolError,
+  type Reason,
   type ReconnectKey,
 } from "./messages";
 import { randomId } from "./random";
@@ -22,6 +23,9 @@ const GIVE_UP_AFTER = 20_000;
 const TELL_FOR = 60 * 60 * 1000;
 /** The page answers this by itself, without the person. */
 const PROOF_TIMEOUT = 10_000;
+/** Time for the other page to tell its part of the check number. */
+const NUMBER_TIME = 3000;
+const MAX_NUMBERS = 5;
 
 export class Sending extends Session {
   readonly direction = "send";
@@ -32,6 +36,8 @@ export class Sending extends Session {
   private earlierKey: ReconnectKey | null = null;
   private accepted = false;
   private number: CheckNumber | null = null;
+  /** How many numbers this offer has had. */
+  private numbers = 0;
   /** Ended on this side. The connection may have been lost by then, without anyone knowing yet. */
   private untold = false;
   private endedAt = 0;
@@ -93,9 +99,16 @@ export class Sending extends Session {
       this.untold = false;
       return;
     }
+    // Or someone in between could go on until the number is the same on both devices.
+    if (!this.accepted && ++this.numbers > MAX_NUMBERS) {
+      control.close();
+      this.end("failed", keepsBreaking(this.peer.name));
+      return;
+    }
     control.send({ ...offer, commitment });
     this.setStage("waiting");
-    await this.converse(control);
+    const late = setTimeout(() => this.missNumber(control), NUMBER_TIME);
+    await this.converse(control).finally(() => clearTimeout(late));
   }
 
   submitPin(pin: string): void {
@@ -123,14 +136,18 @@ export class Sending extends Session {
   protected handle(message: Control): void {
     switch (message.type) {
       case "random":
-        if (this.number) this.background(this.showNumber(this.number.finish(message.part)));
+        if (!this.number) break;
+        this.numberMissing = false;
+        this.background(this.showNumber(this.number.finish(message.part)));
         break;
       case "pinNeeded":
         this.setStage("pinNeeded", message.wrong ? "That PIN is not right. Try again." : null);
         break;
       case "accept":
-        if (this.control && this.stage === "waiting")
+        if (this.control && this.stage === "waiting") {
+          this.missNumber(this.control);
           this.background(this.start(this.control, message));
+        }
         break;
       case "stored":
         this.chunks?.confirm(message.bytes);
@@ -149,8 +166,8 @@ export class Sending extends Session {
         break;
       case "cancel":
         // An earlier version of the page does this when it has ended the earlier try.
-        if (!this.accepted) this.forget(this.earlierKey);
-        if (message.reason === "full") this.end("failed", isFull(this.peer.name));
+        if (!this.accepted && !message.reason) this.forget(this.earlierKey);
+        if (message.reason) this.end("failed", explain[message.reason](this.peer.name));
         else this.end("cancelled");
         break;
       case "pause":
@@ -184,6 +201,13 @@ export class Sending extends Session {
     this.chunks?.stop();
     this.chunks = null;
     super.hangUp();
+  }
+
+  /** The other page answers without the person, so by now it should have told its part. */
+  private missNumber(control: ControlStream): void {
+    if (this.control !== control || this.accepted || this.number?.isTold) return;
+    this.numberMissing = true;
+    this.changed();
   }
 
   private async showNumber(number: Promise<string>): Promise<void> {
@@ -229,8 +253,15 @@ export class Sending extends Session {
   }
 }
 
-const isFull = (name: string) =>
-  `${name} is out of space. Free some up there and send the same files again: what has arrived is kept.`;
+const explain: Record<Reason, (name: string) => string> = {
+  full: (name) =>
+    `${name} is out of space. Free some up there and send the same files again: what has arrived is kept.`,
+  tries: (name) =>
+    `${name} takes no new files for a few minutes, because too many offers disappeared unanswered. The page there says more.`,
+};
+
+const keepsBreaking = (name: string) =>
+  `The connection to ${name} keeps breaking off. Send again when it is steady.`;
 
 const notKnown = (name: string) =>
   `Still looking for ${name}. If it doesn't come back, reload the page there.`;
