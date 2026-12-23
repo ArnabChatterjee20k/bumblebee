@@ -60,6 +60,8 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
   useEffect(() => {
     // Not when something was tapped since this was drawn.
     setChosen((now) => (now === chosen ? choice : now));
+    // A device chosen before the computer listed it can only be remembered from now on.
+    if (chosen && choice && !choice.isDefault && target) rememberChoice(choice);
   }, [target?.key, target?.name, target?.peerId, choice?.position]);
 
   // Once used, the choice of way stays on the screen, also when only one is possible right now.

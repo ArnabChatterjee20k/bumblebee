@@ -1,6 +1,6 @@
 import type { Device } from "../support/device";
 import { contentsOf, hashFile, makeFile } from "../support/files";
-import { COMPUTER, expect, test } from "../support/test";
+import { COMPUTER, expect, PIN, test } from "../support/test";
 
 test.use({ connectionLossExpected: true });
 
@@ -143,4 +143,22 @@ test("the choice is still there after a reload, and nobody is chosen on the comp
   await pc.page.reload();
   await expect(pc.page.getByRole("radio", { name: otherPhone.name })).toBeChecked();
   await expect(pc.page.getByRole("radio", { name: "Directly" })).toBeChecked();
+});
+
+test("a device chosen before the computer listed it is still chosen after a reload", async ({
+  pc,
+  server,
+  newDevice,
+}) => {
+  // The introduction is faster than the next question to the computer. Here it surely is.
+  await pc.page.route("**/api/state", (route) => route.abort());
+  const guest = await newDevice("phone", "Guest");
+  await guest.pair(server.address, PIN);
+  const radio = pc.page.getByRole("radio", { name: "Guest" });
+  await radio.check();
+  await expect(pc.page.getByRole("radio", { name: "Directly" })).toHaveCount(0);
+  await pc.page.unroute("**/api/state");
+  await expect(pc.page.getByRole("radio", { name: "Directly" })).toBeChecked();
+  await pc.page.reload();
+  await expect(radio).toBeChecked();
 });
