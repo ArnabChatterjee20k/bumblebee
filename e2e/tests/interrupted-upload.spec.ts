@@ -1,6 +1,6 @@
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Device } from "../support/device";
+import { countStored } from "../support/device";
 import {
   CHUNK,
   contentsOf,
@@ -16,15 +16,6 @@ test.use({ connectionLossExpected: true });
 
 const PIECES = 10;
 const SLOW = 12_000_000;
-
-/** Counts the pieces the computer has confirmed. */
-function countStored(device: Device): () => number {
-  let stored = 0;
-  device.page.on("response", (response) => {
-    if (response.url().endsWith("/chunks") && response.status() === 204) stored++;
-  });
-  return () => stored;
-}
 
 /** Waits until the computer has some pieces while others are still on their way. */
 async function isHalfWay(stored: () => number): Promise<number> {

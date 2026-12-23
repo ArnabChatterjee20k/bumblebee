@@ -1,0 +1,68 @@
+import { type Browser, chromium, firefox } from "@playwright/test";
+import { findBinary } from "./bumblebee";
+import { test as base, COMPUTER, expect } from "./test";
+import { Wifi, whyNoWifi } from "./wifi";
+
+export { COMPUTER, expect };
+
+interface WifiOptions {
+  /** Of each device, in each direction. */
+  megabits: number;
+  /** Phones reach the computer but not each other. */
+  guestWifi: boolean;
+}
+
+interface WifiFixtures {
+  wifi: Wifi;
+}
+
+const missing = whyNoWifi();
+/** The second phone can run Firefox, to see that the two understand each other. */
+const OTHER_PHONE = "Ravi’s phone";
+const firefoxToo = process.env.WIFI_OTHER_PHONE === "firefox";
+
+/** The computer and every phone are separate browser programs, each on its own network address. */
+export const test = base.extend<WifiOptions & WifiFixtures>({
+  megabits: [100, { option: true }],
+  guestWifi: [false, { option: true }],
+  // Desktop Chrome, which plays the phone here, opens no file chooser in windows below 400 pixels.
+  phoneScreen: { width: 412, height: 839 },
+
+  wifi: async ({ megabits, guestWifi, scratch }, use) => {
+    test.skip(missing !== null, missing ?? "");
+    const wifi = new Wifi(megabits, guestWifi, scratch);
+    try {
+      await use(wifi);
+    } finally {
+      wifi.remove();
+    }
+  },
+
+  program: async ({ wifi }, use) =>
+    use(wifi.device(COMPUTER, "computer").startScript(findBinary())),
+
+  browserOf: async ({ wifi }, use) => {
+    const browsers: Browser[] = [];
+    await use(async (name) => {
+      const device = wifi.device(name, name === COMPUTER ? "computer" : "phone");
+      // No switches for the network or for security: real phones don't have them either.
+      const kind = firefoxToo && name === OTHER_PHONE ? firefox : chromium;
+      const browser = await kind.launch({
+        executablePath: device.startScript(kind.executablePath()),
+        env: browserEnv(),
+      });
+      browsers.push(browser);
+      return browser;
+    });
+    await Promise.all(browsers.map((browser) => browser.close()));
+  },
+});
+
+/** Without this computer's proxy, which these networks can't reach. */
+function browserEnv(): Record<string, string> {
+  const env: Record<string, string> = { LC_ALL: "C.UTF-8" };
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !/_proxy$/i.test(name) && name !== "LC_ALL") env[name] = value;
+  }
+  return env;
+}

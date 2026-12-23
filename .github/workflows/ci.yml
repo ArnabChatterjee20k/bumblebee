@@ -102,6 +102,45 @@ jobs:
             e2e/test-results
           retention-days: 7
 
+  wifi:
+    # Separate browsers on a simulated Wi-Fi. Making networks needs root.
+    needs: page
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /tmp/browsers
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p bumblebee-share
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium firefox
+      - run: sudo -E env "PATH=$PATH" HOME=/root npm run e2e:wifi
+      - name: Again with Firefox on the second phone
+        if: ${{ !cancelled() }}
+        env:
+          WIFI_OTHER_PHONE: firefox
+        run: sudo -E env "PATH=$PATH" HOME=/root npm run e2e:wifi -- transfers guest interrupted --output test-results-firefox
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() }}
+        with:
+          name: wifi-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+            e2e/test-results-firefox
+          retention-days: 7
+
   speed:
     # For information. Runners are too uneven to fail a change on.
     needs: page

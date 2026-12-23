@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 
-function findBinary(): string {
+export function findBinary(): string {
   const target = resolve(import.meta.dirname, "../../target");
   const name = process.platform === "win32" ? "bumblebee.exe" : "bumblebee";
   const candidates = [
@@ -36,8 +36,8 @@ export class Bumblebee {
   }
 
   /** Starts it and waits until it is ready. `configDir` keeps it away from the person's own settings. */
-  static async start(args: string[], configDir: string): Promise<Bumblebee> {
-    const child = spawn(findBinary(), args, {
+  static async start(program: string, args: string[], configDir: string): Promise<Bumblebee> {
+    const child = spawn(program, args, {
       env: { ...process.env, BUMBLEBEE_CONFIG_DIR: configDir },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -66,7 +66,7 @@ export class Bumblebee {
 
   /** What a phone opens: plain http on the network address, where browsers offer less. */
   get address(): string {
-    return `http://${networkAddress()}:${this.port}`;
+    return new URL(this.joinLink).origin;
   }
 
   get port(): number {
