@@ -39,7 +39,7 @@ test("a phone sends a file and a folder directly to another phone", async ({
   // Over http, Chrome holds a zip back until the person agrees, and the page can't see the answer.
   const received = otherPhone.transfer("Goa trip");
   await expect(received).toContainText(
-    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”. Look for “Goa trip.zip” in this phone’s Downloads.",
+    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”. Then look for it in this phone’s Downloads.",
   );
   await expect(received).not.toContainText("Saved");
   await expect(phone.transfer("Goa trip")).toContainText("Everything arrived at Ravi’s phone");

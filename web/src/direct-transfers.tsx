@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import { keepHint, whereToLook } from "./device-name";
+import { afterDownload, keepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import { percent } from "./format";
 import type { Target } from "./targets";
@@ -14,18 +14,18 @@ export const directActive = ({ status }: DirectTransfer) => !ENDED.includes(stat
 /** The folders people chose when they accepted, by transfer. */
 const chosenFolders = new Map<string, string>();
 
-const inWords = (...sentences: (string | null)[]) => sentences.filter(Boolean).join(" ");
-
 /** Said early, because the browser asks as soon as everything is here. */
 const keepHintFor = (transfer: DirectTransfer) =>
-  transfer.direction === "receive" && !chosenFolders.has(transfer.id) ? keepHint(transfer) : null;
+  transfer.direction === "receive" && !chosenFolders.has(transfer.id)
+    ? (keepHint(transfer) ?? "")
+    : "";
 
 /** Only a chosen folder is sure to have it. What a browser does with a download can't be seen. */
 function arrivedAt(transfer: DirectTransfer): string {
   const folder = chosenFolders.get(transfer.id);
   if (folder === "") return "Saved in the folder you chose";
   if (folder !== undefined) return `Saved in the folder “${folder}” you chose`;
-  return inWords("Arrived.", keepHint(transfer), whereToLook(transfer));
+  return `Arrived. ${afterDownload(transfer)}`;
 }
 
 export function directStatus(transfer: DirectTransfer): string {
@@ -39,10 +39,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;
     case "active":
-      return inWords(
-        `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices.`,
-        keepHintFor(transfer),
-      );
+      return `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices. ${keepHintFor(transfer)}`.trim();
     case "paused":
       return "Paused";
     case "reconnecting":

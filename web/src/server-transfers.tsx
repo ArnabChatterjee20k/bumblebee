@@ -9,7 +9,7 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
-import { keepHint, whereToLook } from "./device-name";
+import { afterDownload, keepHint } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
@@ -359,8 +359,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
     if (!transfer.complete) return "On its way…";
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
     if (!downloaded) return "Ready to download";
-    // The browser does not tell the page when it is done, or whether it is.
-    return [keepHint(transfer), whereToLook(transfer)].filter(Boolean).join(" ");
+    return afterDownload(transfer);
   };
   return (
     <TransferCard

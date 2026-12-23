@@ -45,8 +45,7 @@ test("a downloaded file moves down and says where it is, also after a reload", a
 
   await otherPhone.page.reload();
   const card = otherPhone.transfer("a.jpg and 1 more");
-  await expect(card).toContainText("Look for “a.jpg and 1 more.zip” in this phone’s Downloads.");
-  await expect(card).toContainText(keep);
+  await expect(card).toContainText(`${keep} Then look for it in this phone’s Downloads.`);
   await expect(card.getByRole("link", { name: "Download again" })).toBeVisible();
   await expect(otherPhone.transfer("later.txt")).toContainText("Ready to download");
   await expect(top).toHaveCount(0);

@@ -82,8 +82,14 @@ export const keepHint = (download: Downloaded): string | null =>
     ? `If the browser asks about ${called(download)}, choose “Keep”.`
     : null;
 
-export const whereToLook = (download: Downloaded): string =>
-  `Look for ${called(download)} in ${downloadsPlace()}.`;
+/** For after the download began. The page can't tell whether it ended, or whether it is kept. */
+export function afterDownload(download: Downloaded): string {
+  const hint = keepHint(download);
+  const place = downloadsPlace();
+  return hint
+    ? `${hint} Then look for it in ${place}.`
+    : `Look for ${called(download)} in ${place}.`;
+}
 
 export function guessName(userAgent = navigator.userAgent, random = Math.random()): string {
   return `${kindOfDevice(userAgent)} (${FLOWERS[Math.floor(random * FLOWERS.length)]})`;
