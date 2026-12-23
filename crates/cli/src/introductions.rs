@@ -1,0 +1,474 @@
+//! Helps devices find each other and set up a direct connection. No files pass through here.
+//!
+//! Devices that share a secret room, or that are near each other, can exchange signals. Nobody
+//! learns of a room they are not in.
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::response::Response;
+use bumblebee_core::{clean_device_name, secret};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::time::{MissedTickBehavior, timeout};
+
+use crate::auth::{Attempts, network_of};
+use crate::error::ApiError;
+
+const MAX_MESSAGE: usize = 64 * 1024;
+const MAX_ROOMS: usize = 32;
+/// Of connections in one room, or near each other.
+const MAX_GROUP: usize = 64;
+const MAX_PEERS: usize = 10_000;
+const MAX_PER_ADDRESS: usize = 64;
+/// A device may send this many messages at once, then one per `MESSAGE_PAUSE`.
+const MESSAGE_BURST: u32 = 200;
+const MESSAGE_PAUSE: Duration = Duration::from_millis(50);
+/// Messages waiting for a slow device before it is dropped.
+const MAX_WAITING: usize = 128;
+const PING_EVERY: Duration = Duration::from_secs(10);
+const SILENCE_LIMIT: Duration = Duration::from_secs(30);
+const CODE_LIFE: Duration = Duration::from_secs(5 * 60);
+
+pub struct Introductions {
+    /// Everyone on a home server is near; on a public one, those behind the same address are.
+    home: bool,
+    state: Mutex<State>,
+    wrong_codes: Attempts,
+    new_codes: Attempts,
+}
+
+#[derive(Default)]
+struct State {
+    peers: HashMap<String, Peer>,
+    groups: HashMap<Group, HashSet<String>>,
+    codes: HashMap<String, Code>,
+}
+
+struct Peer {
+    name: String,
+    groups: Vec<Group>,
+    address: IpAddr,
+    /// The paired device behind it, on a home server.
+    device: Option<String>,
+    outbox: mpsc::Sender<Utf8Bytes>,
+    last_list: Utf8Bytes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Group {
+    Room(String),
+    Near(Option<IpAddr>),
+}
+
+struct Code {
+    room: String,
+    creator: String,
+    expires: Instant,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Request {
+    Hello { name: String, rooms: Vec<String> },
+    CreateCode,
+    UseCode { code: String },
+    Signal { to: String, data: Value },
+}
+
+#[derive(Serialize)]
+struct PeerInfo<'a> {
+    id: &'a str,
+    name: &'a str,
+    rooms: Vec<&'a str>,
+    nearby: bool,
+    address: Option<IpAddr>,
+}
+
+impl Introductions {
+    pub fn new(home: bool) -> Arc<Self> {
+        Arc::new(Self {
+            home,
+            state: Mutex::default(),
+            wrong_codes: Attempts::new(5, 1000),
+            new_codes: Attempts::new(20, 1000),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Turns a request into a connection that takes part.
+    pub fn connect(
+        self: Arc<Self>,
+        upgrade: WebSocketUpgrade,
+        address: IpAddr,
+        device: Option<String>,
+    ) -> Result<Response, ApiError> {
+        let address = address.to_canonical();
+        let id = secret::id();
+        let (outbox, messages) = mpsc::channel(MAX_WAITING);
+        {
+            let mut state = self.state();
+            let same = |peer: &&Peer| network_of(peer.address) == network_of(address);
+            if state.peers.len() >= MAX_PEERS
+                || state.peers.values().filter(same).count() >= MAX_PER_ADDRESS
+            {
+                return Err(ApiError::TooManyAttempts { retry_after: 60 });
+            }
+            let peer = Peer {
+                name: String::new(),
+                groups: Vec::new(),
+                address,
+                device,
+                outbox,
+                last_list: Utf8Bytes::default(),
+            };
+            state.peers.insert(id.clone(), peer);
+        }
+        let member = Member {
+            id,
+            introductions: self,
+        };
+        Ok(upgrade
+            .max_message_size(MAX_MESSAGE)
+            .max_frame_size(MAX_MESSAGE)
+            .on_upgrade(move |socket| member.talk(socket, messages)))
+    }
+
+    /// Cuts off a device that is no longer paired.
+    pub fn remove_device(&self, device: &str) {
+        let mut state = self.state();
+        let gone: Vec<String> = state
+            .peers
+            .iter()
+            .filter(|(_, peer)| peer.device.as_deref() == Some(device))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            state.remove(&id, self.home);
+        }
+    }
+
+    fn handle(&self, id: &str, text: &str) {
+        let mut state = self.state();
+        let Some(address) = state.peers.get(id).map(|peer| peer.address) else {
+            return;
+        };
+        let problem =
+            |code: &str, message: &str| json!({"type": "error", "code": code, "message": message});
+        let too_many = || {
+            problem(
+                "too_many_attempts",
+                "Too many tries. Wait a minute and try again.",
+            )
+        };
+        let answer = match serde_json::from_str(text) {
+            Ok(Request::Hello { name, rooms }) => {
+                let valid = rooms.len() <= MAX_ROOMS
+                    && rooms
+                        .iter()
+                        .all(|room| (16..=128).contains(&room.chars().count()));
+                if !valid {
+                    problem("invalid", "Those rooms cannot be used.")
+                } else if state.hello(id, &name, rooms, self.home) {
+                    return;
+                } else {
+                    problem("invalid", "Too many devices share this link.")
+                }
+            }
+            Ok(Request::CreateCode) => {
+                // Counts every new code, so nobody can fill up the numbers.
+                match self.new_codes.limit(address, || None::<()>) {
+                    Ok(_) => {
+                        let (code, room) = state.create_code(id);
+                        json!({"type": "code", "code": code, "room": room})
+                    }
+                    Err(_) => too_many(),
+                }
+            }
+            Ok(Request::UseCode { code }) => {
+                let attempt = || state.use_code(code.trim());
+                match self.wrong_codes.limit(address, attempt) {
+                    Ok(Some(room)) => json!({"type": "codeAccepted", "room": room}),
+                    Ok(None) => problem("wrong_code", "That code is wrong or has expired."),
+                    Err(_) => too_many(),
+                }
+            }
+            Ok(Request::Signal { to, data }) => {
+                if state.share_a_group(id, &to) {
+                    state.send(&to, json!({"type": "signal", "from": id, "data": data}));
+                }
+                return;
+            }
+            Err(_) => problem("invalid", "That message was not understood."),
+        };
+        state.send(id, answer);
+    }
+}
+
+impl State {
+    /// Puts a device in its rooms and tells everyone concerned. False if a room was full.
+    fn hello(&mut self, id: &str, name: &str, rooms: Vec<String>, home: bool) -> bool {
+        let Some(peer) = self.peers.get_mut(id) else {
+            return true;
+        };
+        peer.name = clean_device_name(name);
+        let near = Group::Near((!home).then(|| network_of(peer.address)));
+        let old = std::mem::take(&mut peer.groups);
+        for group in &old {
+            self.leave(group, id);
+        }
+        let mut wanted: Vec<Group> = rooms.into_iter().map(Group::Room).collect();
+        wanted.push(near);
+        let mut fits = true;
+        let mut joined = Vec::new();
+        for group in wanted {
+            let members = self.groups.entry(group.clone()).or_default();
+            if members.contains(id) {
+                continue;
+            }
+            if members.len() >= MAX_GROUP {
+                fits &= matches!(group, Group::Near(_));
+                continue;
+            }
+            members.insert(id.to_string());
+            joined.push(group);
+        }
+        let mut concerned = self.members_of(&old);
+        concerned.extend(self.members_of(&joined));
+        concerned.insert(id.to_string());
+        if let Some(peer) = self.peers.get_mut(id) {
+            peer.groups = joined;
+        }
+        self.send_lists(concerned, home);
+        fits
+    }
+
+    fn remove(&mut self, id: &str, home: bool) {
+        let Some(peer) = self.peers.remove(id) else {
+            return;
+        };
+        for group in &peer.groups {
+            self.leave(group, id);
+        }
+        self.send_lists(self.members_of(&peer.groups), home);
+    }
+
+    fn leave(&mut self, group: &Group, id: &str) {
+        if let Some(members) = self.groups.get_mut(group) {
+            members.remove(id);
+            if members.is_empty() {
+                self.groups.remove(group);
+            }
+        }
+    }
+
+    fn members_of(&self, groups: &[Group]) -> HashSet<String> {
+        let members = groups.iter().filter_map(|group| self.groups.get(group));
+        members.flatten().cloned().collect()
+    }
+
+    fn share_a_group(&self, a: &str, b: &str) -> bool {
+        let Some(peer) = self.peers.get(a) else {
+            return false;
+        };
+        a != b
+            && peer
+                .groups
+                .iter()
+                .any(|group| self.groups.get(group).is_some_and(|m| m.contains(b)))
+    }
+
+    /// Sends each device the list of others it can reach, if that changed.
+    fn send_lists(&mut self, ids: HashSet<String>, home: bool) {
+        for id in ids {
+            let Some(list) = self.list_for(&id, home) else {
+                continue;
+            };
+            let Some(peer) = self.peers.get_mut(&id) else {
+                continue;
+            };
+            if peer.last_list != list {
+                peer.last_list = list.clone();
+                self.deliver(&id, list);
+            }
+        }
+    }
+
+    fn list_for(&self, id: &str, home: bool) -> Option<Utf8Bytes> {
+        let mut others: Vec<PeerInfo> = self
+            .members_of(&self.peers.get(id)?.groups)
+            .iter()
+            .filter(|other| *other != id)
+            .filter_map(|other| self.info(id, other, home))
+            .collect();
+        others.sort_by_key(|other| (other.name, other.id));
+        Some(json!({"type": "peers", "peers": others}).to_string().into())
+    }
+
+    /// `other` as `viewer` may see it: only rooms both are in.
+    fn info(&self, viewer: &str, other: &str, home: bool) -> Option<PeerInfo<'_>> {
+        let (id, peer) = self.peers.get_key_value(other)?;
+        let mut info = PeerInfo {
+            id,
+            name: &peer.name,
+            rooms: Vec::new(),
+            nearby: false,
+            address: Some(peer.address).filter(|address| home && is_private(*address)),
+        };
+        for group in &peer.groups {
+            if !self.groups.get(group).is_some_and(|m| m.contains(viewer)) {
+                continue;
+            }
+            match group {
+                Group::Room(room) => info.rooms.push(room),
+                Group::Near(_) => info.nearby = true,
+            }
+        }
+        Some(info)
+    }
+
+    fn send(&mut self, id: &str, message: Value) {
+        self.deliver(id, message.to_string().into());
+    }
+
+    fn deliver(&mut self, id: &str, message: Utf8Bytes) {
+        let Some(peer) = self.peers.get_mut(id) else {
+            return;
+        };
+        if let Err(TrySendError::Full(_)) = peer.outbox.try_send(message) {
+            // Its connection notices that the outbox is gone, and cleans up.
+            peer.outbox = mpsc::channel(1).0;
+        }
+    }
+
+    fn create_code(&mut self, creator: &str) -> (String, String) {
+        let now = Instant::now();
+        self.codes
+            .retain(|_, code| code.expires > now && code.creator != creator);
+        let code = loop {
+            let code = secret::pin();
+            if !self.codes.contains_key(&code) {
+                break code;
+            }
+        };
+        let room = secret::token();
+        self.codes.insert(
+            code.clone(),
+            Code {
+                room: room.clone(),
+                creator: creator.to_string(),
+                expires: now + CODE_LIFE,
+            },
+        );
+        (code, room)
+    }
+
+    fn use_code(&mut self, code: &str) -> Option<String> {
+        let code = self.codes.remove(code)?;
+        (code.expires > Instant::now()).then_some(code.room)
+    }
+}
+
+/// One connection. Leaves its rooms when dropped, however it ends.
+struct Member {
+    id: String,
+    introductions: Arc<Introductions>,
+}
+
+impl Drop for Member {
+    fn drop(&mut self) {
+        let home = self.introductions.home;
+        self.introductions.state().remove(&self.id, home);
+    }
+}
+
+impl Member {
+    async fn talk(self, mut socket: WebSocket, mut messages: mpsc::Receiver<Utf8Bytes>) {
+        let Some(address) = self
+            .introductions
+            .state()
+            .peers
+            .get(&self.id)
+            .map(|p| p.address)
+        else {
+            return;
+        };
+        let welcome = json!({"type": "welcome", "id": self.id, "address": address});
+        if !send(&mut socket, Message::Text(welcome.to_string().into())).await {
+            return;
+        }
+        let mut ping = tokio::time::interval(PING_EVERY);
+        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut allowance = Allowance::new();
+        let mut last_heard = Instant::now();
+        loop {
+            tokio::select! {
+                message = messages.recv() => {
+                    let Some(message) = message else { return };
+                    if !send(&mut socket, Message::Text(message)).await {
+                        return;
+                    }
+                }
+                message = socket.recv() => {
+                    let Some(Ok(message)) = message else { return };
+                    last_heard = Instant::now();
+                    if let Message::Text(text) = message {
+                        self.introductions.handle(&self.id, &text);
+                    }
+                    allowance.spend().await;
+                }
+                _ = ping.tick() => {
+                    if last_heard.elapsed() > SILENCE_LIMIT
+                        || !send(&mut socket, Message::Ping(Default::default())).await
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn send(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(timeout(PING_EVERY, socket.send(message)).await, Ok(Ok(())))
+}
+
+/// Slows down a device that sends too much, by reading from it less often.
+struct Allowance {
+    left: u32,
+    since: Instant,
+}
+
+impl Allowance {
+    fn new() -> Self {
+        Self {
+            left: MESSAGE_BURST,
+            since: Instant::now(),
+        }
+    }
+
+    async fn spend(&mut self) {
+        let earned = (self.since.elapsed().as_millis() / MESSAGE_PAUSE.as_millis()) as u32;
+        self.left = self.left.saturating_add(earned).min(MESSAGE_BURST);
+        self.since += MESSAGE_PAUSE * earned;
+        if self.left == 0 {
+            tokio::time::sleep(MESSAGE_PAUSE).await;
+        } else {
+            self.left -= 1;
+        }
+    }
+}
+
+fn is_private(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}

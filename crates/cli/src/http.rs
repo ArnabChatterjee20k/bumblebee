@@ -1,0 +1,677 @@
+//! The HTTP side of docs/protocol.md.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::fs::File;
+use std::io::{Seek, SeekFrom};
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path as FilePath;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use axum::body::Bytes;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Path, Request, State,
+};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router, middleware};
+use bumblebee_core::chunk::{self, CHUNK_SIZE};
+use bumblebee_core::{Device, FileMeta, Recipient, Store, Transfer, secret};
+use qrcode::render::svg;
+use qrcode::{EcLevel, QrCode};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::auth::{self, Access, Attempts};
+use crate::discovery::Discovery;
+use crate::download::Download;
+use crate::error::ApiError;
+use crate::introductions::Introductions;
+use crate::zip::{Zip, ZipReader};
+use crate::{network, web};
+
+const ONLINE: Duration = Duration::from_secs(10);
+const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
+/// Holds the list of 200,000 files with long names.
+const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
+/// "off" when the PIN is turned off.
+const PIN_SETTING: &str = "pin";
+const PIN_OFF: &str = "off";
+
+/// How new devices are asked to prove themselves during this run.
+pub enum PinChoice {
+    /// The one from last time, or a new one.
+    Kept,
+    Given(String),
+    Off,
+}
+
+pub struct Options {
+    pub name: String,
+    pub port: u16,
+    pub pin: PinChoice,
+    pub tls: bool,
+    pub discovery: Option<Discovery>,
+}
+
+pub struct Server {
+    options: Options,
+    store: Store,
+    access: Mutex<Access>,
+    owner_token: String,
+    wrong_pins: Attempts,
+    last_seen: Mutex<HashMap<String, Instant>>,
+    /// Zips being downloaded, with the checksums worked out so far.
+    zips: Mutex<HashMap<String, Arc<Zip>>>,
+    introductions: Arc<Introductions>,
+}
+
+type Result<T, E = ApiError> = std::result::Result<T, E>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Server {
+    pub fn new(store: Store, mut options: Options) -> anyhow::Result<Arc<Self>> {
+        let pin = match std::mem::replace(&mut options.pin, PinChoice::Kept) {
+            PinChoice::Off => None,
+            PinChoice::Given(pin) => Some(pin),
+            PinChoice::Kept => match store.setting(PIN_SETTING)? {
+                Some(pin) if pin == PIN_OFF => None,
+                Some(pin) => Some(pin),
+                None => {
+                    let pin = secret::pin();
+                    store.set_setting(PIN_SETTING, &pin)?;
+                    Some(pin)
+                }
+            },
+        };
+        Ok(Arc::new(Self {
+            options,
+            store,
+            access: Mutex::new(Access::new(pin)),
+            owner_token: auth::link_token(),
+            wrong_pins: Attempts::new(5, 30),
+            last_seen: Mutex::default(),
+            zips: Mutex::default(),
+            introductions: Introductions::new(true),
+        }))
+    }
+
+    pub fn pin(&self) -> Option<String> {
+        lock(&self.access).pin.clone()
+    }
+
+    /// Tells other computers this one is going away.
+    pub fn leave_network(&self) {
+        if let Some(discovery) = &self.options.discovery {
+            discovery.stop();
+        }
+    }
+
+    fn origin(&self, address: IpAddr) -> String {
+        let scheme = if self.options.tls { "https" } else { "http" };
+        format!("{scheme}://{address}:{}", self.options.port)
+    }
+
+    /// Whoever opens this may change settings.
+    pub fn owner_link(&self) -> String {
+        let origin = self.origin([127, 0, 0, 1].into());
+        format!("{origin}/#owner={}", self.owner_token)
+    }
+
+    /// Links for other devices, the most likely to work first. Falls back to this computer only.
+    pub fn join_links(&self) -> Vec<String> {
+        let mut addresses: Vec<IpAddr> = network::local_addresses()
+            .into_iter()
+            .map(IpAddr::V4)
+            .collect();
+        if addresses.is_empty() {
+            addresses.push([127, 0, 0, 1].into());
+        }
+        let access = lock(&self.access);
+        addresses
+            .into_iter()
+            .map(|address| format!("{}/#join={}", self.origin(address), access.join))
+            .collect()
+    }
+
+    pub fn routes(self: Arc<Self>) -> Router {
+        let host_check =
+            middleware::from_fn_with_state(network::computer_name(), auth::refuse_unknown_hosts);
+        let api = Router::new()
+            .route("/api/info", get(server_info))
+            .route("/api/pair", post(pair))
+            .route("/api/me", put(rename))
+            .route("/api/state", get(state))
+            .route(
+                "/api/transfers",
+                post(begin).layer(DefaultBodyLimit::max(MAX_LIST_BODY)),
+            )
+            .route("/api/transfers/{id}", get(progress).delete(remove_transfer))
+            .route(
+                "/api/transfers/{id}/chunks",
+                post(receive).layer(DefaultBodyLimit::max(MAX_CHUNKS_BODY)),
+            )
+            .route("/api/transfers/{id}/files", get(files))
+            .route("/api/transfers/{id}/files/{index}", get(file))
+            .route("/api/transfers/{id}/zip", get(zip))
+            .route("/api/settings", get(settings).put(change_settings))
+            .route("/api/devices/{id}", delete(remove_device))
+            .route("/api/introduce", get(introduce_paired))
+            .with_state(self);
+        with_web_app(api.layer(host_check))
+    }
+
+    /// Runs blocking work, such as anything with the store, off the async threads.
+    async fn run<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let server = self.clone();
+        tokio::task::spawn_blocking(move || work(&server))
+            .await
+            .unwrap_or_else(|panic| Err(std::io::Error::other(panic).into()))
+    }
+
+    async fn device(self: &Arc<Self>, headers: &HeaderMap) -> Result<Option<Device>> {
+        let Some(session) = auth::session_of(headers).map(str::to_string) else {
+            return Ok(None);
+        };
+        let device = self
+            .run(move |server| Ok(server.store.device_by_session(&session)?))
+            .await?;
+        if let Some(device) = &device {
+            lock(&self.last_seen).insert(device.id.clone(), Instant::now());
+        }
+        Ok(device)
+    }
+
+    fn describe(&self, device: Device) -> DeviceInfo {
+        let online = lock(&self.last_seen)
+            .get(&device.id)
+            .is_some_and(|at| at.elapsed() < ONLINE);
+        DeviceInfo { device, online }
+    }
+
+    /// The transfer, if this device may know about it.
+    fn visible(&self, device: &Device, transfer: &str) -> Result<Transfer> {
+        let transfer = self.store.transfer(transfer)?;
+        if !may_see(device, &transfer) {
+            return Err(ApiError::NOT_FOUND);
+        }
+        Ok(transfer)
+    }
+
+    /// The transfer, if this device may read its files. What was sent to this computer is in the
+    /// save folder, where its owner may have changed it, so it does not go back to the sender.
+    fn readable(&self, device: &Device, transfer: &str) -> Result<Transfer> {
+        let transfer = self.visible(device, transfer)?;
+        if transfer.recipient == Recipient::Computer && !device.owner {
+            return Err(ApiError::Forbidden("Those files are on the computer now."));
+        }
+        Ok(transfer)
+    }
+
+    fn settings(&self) -> Result<Value> {
+        let urls = self.join_links();
+        let code = qr_code(&urls[0])?;
+        let image = code.render::<svg::Color>().min_dimensions(240, 240).build();
+        // Without the XML declaration it can go straight into a page.
+        let qr = image.find("<svg").map_or("", |start| &image[start..]);
+        Ok(json!({
+            "pin": self.pin(),
+            "saveDir": self.store.save_dir(),
+            "urls": urls,
+            "qr": qr,
+        }))
+    }
+}
+
+/// Low error correction keeps it small, and screens do not get dirty.
+pub fn qr_code(link: &str) -> std::io::Result<QrCode> {
+    QrCode::with_error_correction_level(link, EcLevel::L)
+        .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+/// Routes for `bumblebee introduce`: introductions only, nothing is stored.
+pub fn introducer_routes(trust_proxy: bool) -> Router {
+    let introductions = Introductions::new(false);
+    let introduce = async move |ConnectInfo(from): ConnectInfo<SocketAddr>,
+                                headers: HeaderMap,
+                                upgrade: WebSocketUpgrade| {
+        let address = trust_proxy
+            .then(|| forwarded_for(&headers))
+            .flatten()
+            .unwrap_or(from.ip());
+        introductions.connect(upgrade, address, None)
+    };
+    let info = async || Json(info("introducer", "bumblebee", false));
+    with_web_app(
+        Router::new()
+            .route("/api/info", get(info))
+            .route("/api/introduce", get(introduce)),
+    )
+}
+
+/// The last address in the list is the one our own proxy added; visitors can make up the rest.
+fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
+    let list = headers.get_all("x-forwarded-for").iter().next_back()?;
+    list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+}
+
+fn with_web_app(api: Router) -> Router {
+    api.route("/api/{*path}", get(async || ApiError::NOT_FOUND))
+        .fallback(get(web::app))
+        .layer(middleware::from_fn(auth::refuse_other_sites))
+        .layer(middleware::from_fn(web::add_security_headers))
+}
+
+fn info(mode: &str, name: &str, pin_required: bool) -> Value {
+    json!({
+        "mode": mode,
+        "name": name,
+        "version": env!("CARGO_PKG_VERSION"),
+        "pinRequired": pin_required,
+    })
+}
+
+#[derive(Serialize)]
+struct DeviceInfo {
+    #[serde(flatten)]
+    device: Device,
+    online: bool,
+}
+
+fn may_see(device: &Device, transfer: &Transfer) -> bool {
+    transfer.sender.as_deref() == Some(&device.id)
+        || match &transfer.recipient {
+            Recipient::Everyone => true,
+            Recipient::Computer => device.owner,
+            Recipient::Device(id) => *id == device.id,
+        }
+}
+
+/// The device behind a request; refuses devices that are not paired.
+struct Paired(Device);
+
+impl FromRequestParts<Arc<Server>> for Paired {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, server: &Arc<Server>) -> Result<Self> {
+        let device = server.device(&parts.headers).await?;
+        device.map(Paired).ok_or(ApiError::Unauthorized)
+    }
+}
+
+/// Refuses devices that were not paired with the owner link.
+struct Owner;
+
+impl FromRequestParts<Arc<Server>> for Owner {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, server: &Arc<Server>) -> Result<Self> {
+        let Paired(device) = Paired::from_request_parts(parts, server).await?;
+        match device.owner {
+            true => Ok(Owner),
+            false => Err(ApiError::Forbidden(
+                "Only the owner of this computer can do that.",
+            )),
+        }
+    }
+}
+
+/// A raw body, with errors in our own format.
+struct Body(Bytes);
+
+impl<S: Send + Sync> FromRequest<S> for Body {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self> {
+        let body = Bytes::from_request(request, state).await;
+        body.map(Body).map_err(|e| {
+            ApiError::Invalid(format!("The request cannot be read: {}.", e.body_text()))
+        })
+    }
+}
+
+impl Body {
+    fn json<T: DeserializeOwned>(&self) -> Result<T> {
+        serde_json::from_slice(&self.0)
+            .map_err(|e| ApiError::Invalid(format!("The request is not right: {e}.")))
+    }
+}
+
+async fn server_info(State(server): State<Arc<Server>>) -> Json<Value> {
+    Json(info("server", &server.options.name, server.pin().is_some()))
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    name: String,
+    pin: Option<String>,
+    join: Option<String>,
+    owner: Option<String>,
+}
+
+async fn pair(
+    State(server): State<Arc<Server>>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response> {
+    let request: PairRequest = body.json()?;
+    let given = |given: &Option<String>, secret: &str| {
+        given
+            .as_deref()
+            .is_some_and(|given| secret::matches(given, secret))
+    };
+    let owner = given(&request.owner, &server.owner_token);
+
+    if let Some(mut device) = server.device(&headers).await? {
+        if owner && !device.owner {
+            device.owner = true;
+            let id = device.id.clone();
+            server.run(move |s| Ok(s.store.make_owner(&id)?)).await?;
+        }
+        return Ok(Json(json!({"device": server.describe(device)})).into_response());
+    }
+
+    let (pin, join) = {
+        let access = lock(&server.access);
+        (access.pin.clone(), access.join.clone())
+    };
+    // Links hold far too much randomness to guess, so only guesses at the PIN are counted, and
+    // someone else's guessing never locks out a scanned QR code.
+    if let Some(pin) = pin
+        && !owner
+        && !given(&request.join, &join)
+    {
+        if request.pin.is_none() {
+            return Err(ApiError::WrongPin);
+        }
+        let right = || given(&request.pin, &pin).then_some(());
+        match server.wrong_pins.limit(from.ip(), right) {
+            Ok(Some(())) => {}
+            Ok(None) => return Err(ApiError::WrongPin),
+            Err(retry_after) => return Err(ApiError::TooManyAttempts { retry_after }),
+        }
+    }
+
+    let (device, session) = server
+        .run(move |s| Ok(s.store.add_device(&request.name, owner)?))
+        .await?;
+    lock(&server.last_seen).insert(device.id.clone(), Instant::now());
+    let cookie = auth::session_cookie(&session, server.options.tls);
+    let body = Json(json!({"device": server.describe(device)}));
+    Ok(([(header::SET_COOKIE, cookie)], body).into_response())
+}
+
+#[derive(Deserialize)]
+struct RenameRequest {
+    name: String,
+}
+
+async fn rename(
+    State(server): State<Arc<Server>>,
+    Paired(mut device): Paired,
+    body: Body,
+) -> Result<Json<DeviceInfo>> {
+    let request: RenameRequest = body.json()?;
+    let id = device.id.clone();
+    device.name = server
+        .run(move |s| Ok(s.store.rename_device(&id, &request.name)?))
+        .await?;
+    Ok(Json(server.describe(device)))
+}
+
+async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<Json<Value>> {
+    server
+        .run(move |s| {
+            let devices: Vec<_> = s
+                .store
+                .devices()?
+                .into_iter()
+                .map(|d| s.describe(d))
+                .collect();
+            let mut transfers = s.store.transfers()?;
+            transfers.retain(|transfer| may_see(&me, transfer));
+            let nearby = s.options.discovery.as_ref().map(Discovery::nearby);
+            Ok(Json(json!({
+                "me": s.describe(me),
+                "computer": s.options.name,
+                "devices": devices,
+                "transfers": transfers,
+                "nearby": nearby.unwrap_or_default(),
+            })))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+struct BeginRequest {
+    recipient: Recipient,
+    files: Vec<FileMeta>,
+}
+
+async fn begin(
+    State(server): State<Arc<Server>>,
+    Paired(me): Paired,
+    body: Body,
+) -> Result<Json<Value>> {
+    server
+        .run(move |s| {
+            let request: BeginRequest = body.json()?;
+            if let Recipient::Device(id) = &request.recipient
+                && !s.store.devices()?.iter().any(|device| device.id == *id)
+            {
+                return Err(ApiError::NOT_FOUND);
+            }
+            let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
+            let missing = s.store.missing(&transfer.id)?;
+            Ok(Json(json!({
+                "transfer": transfer,
+                "chunkSize": CHUNK_SIZE,
+                "missing": missing,
+            })))
+        })
+        .await
+}
+
+async fn progress(
+    State(server): State<Arc<Server>>,
+    Paired(me): Paired,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    server
+        .run(move |s| {
+            let transfer = s.visible(&me, &id)?;
+            let missing = s.store.missing(&id)?;
+            Ok(Json(json!({"transfer": transfer, "missing": missing})))
+        })
+        .await
+}
+
+async fn receive(
+    State(server): State<Arc<Server>>,
+    Paired(me): Paired,
+    Path(id): Path<String>,
+    body: Body,
+) -> Result<StatusCode> {
+    server
+        .run(move |s| {
+            let transfer = s.visible(&me, &id)?;
+            if transfer.sender.as_deref() != Some(&me.id) {
+                return Err(ApiError::Forbidden("Only the sender can add to this."));
+            }
+            s.store.receive(&id, &chunk::decode(&body.0)?)?;
+            Ok(StatusCode::NO_CONTENT)
+        })
+        .await
+}
+
+async fn remove_transfer(
+    State(server): State<Arc<Server>>,
+    Paired(me): Paired,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    server
+        .run(move |s| {
+            let transfer = s.store.transfer(&id)?;
+            let allowed = me.owner
+                || transfer.sender.as_deref() == Some(&me.id)
+                || transfer.recipient == Recipient::Device(me.id.clone());
+            if !allowed {
+                return Err(match may_see(&me, &transfer) {
+                    true => ApiError::Forbidden("Only the sender can remove this."),
+                    false => ApiError::NOT_FOUND,
+                });
+            }
+            s.store.remove_transfer(&id)?;
+            lock(&s.zips).remove(&id);
+            Ok(StatusCode::NO_CONTENT)
+        })
+        .await
+}
+
+async fn files(
+    State(server): State<Arc<Server>>,
+    Paired(me): Paired,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    server
+        .run(move |s| {
+            s.visible(&me, &id)?;
+            Ok(Json(s.store.files(&id)?).into_response())
+        })
+        .await
+}
+
+async fn file(
+    State(server): State<Arc<Server>>,
+    Paired(me): Paired,
+    Path((id, index)): Path<(String, u32)>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    server
+        .run(move |s| {
+            s.readable(&me, &id)?;
+            let found = s.store.downloads(&id, Some(index))?.pop();
+            let found = found.ok_or(ApiError::NOT_FOUND)?;
+            let mut file = File::open(&found.location)?;
+            let metadata = file.metadata()?;
+            let changed = metadata.modified()?.duration_since(UNIX_EPOCH);
+            let changed = changed.map_or(0, |d| d.as_nanos());
+            let name = FilePath::new(&found.path).file_name().unwrap_or_default();
+            let download = Download {
+                name: name.to_string_lossy().into_owned(),
+                content_type: mime_guess::from_path(&found.path)
+                    .first_or_octet_stream()
+                    .to_string(),
+                size: metadata.len(),
+                etag: format!("{id}-{index}-{:x}-{changed:x}", metadata.len()),
+            };
+            Ok(download.respond(&headers, move |start| {
+                file.seek(SeekFrom::Start(start))?;
+                Ok(file)
+            })?)
+        })
+        .await
+}
+
+async fn zip(
+    State(server): State<Arc<Server>>,
+    Paired(me): Paired,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    server
+        .run(move |s| {
+            let transfer = s.readable(&me, &id)?;
+            if !transfer.complete {
+                return Err(ApiError::Invalid("These files are still arriving.".into()));
+            }
+            let mut zip = Arc::new(Zip::new(s.store.downloads(&id, None)?)?);
+            // Keep the one we had, with its checksums, as long as no file changed.
+            match lock(&s.zips).entry(id) {
+                Entry::Occupied(mut known) => {
+                    if known.get().etag() == zip.etag() {
+                        zip = known.get().clone();
+                    } else {
+                        known.insert(zip.clone());
+                    }
+                }
+                Entry::Vacant(free) => {
+                    free.insert(zip.clone());
+                }
+            }
+            let download = Download {
+                name: format!("{}.zip", transfer.label),
+                content_type: "application/zip".to_string(),
+                size: zip.size(),
+                etag: zip.etag().to_string(),
+            };
+            Ok(download.respond(&headers, |start| Ok(ZipReader::new(zip, start)))?)
+        })
+        .await
+}
+
+async fn settings(State(server): State<Arc<Server>>, _: Owner) -> Result<Json<Value>> {
+    server.run(|s| s.settings().map(Json)).await
+}
+
+async fn change_settings(
+    State(server): State<Arc<Server>>,
+    _: Owner,
+    body: Body,
+) -> Result<Json<Value>> {
+    let pin = match body.json::<Value>()?.get("pin") {
+        Some(Value::Null) => None,
+        Some(Value::String(pin)) => {
+            auth::check_pin(pin)?;
+            Some(pin.clone())
+        }
+        _ => return Err(ApiError::Invalid("The new PIN is missing.".into())),
+    };
+    server
+        .run(move |s| {
+            s.store
+                .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
+            *lock(&s.access) = Access::new(pin);
+            s.settings().map(Json)
+        })
+        .await
+}
+
+async fn remove_device(
+    State(server): State<Arc<Server>>,
+    _: Owner,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    server
+        .run(move |s| {
+            s.store.remove_device(&id)?;
+            lock(&s.last_seen).remove(&id);
+            s.introductions.remove_device(&id);
+            Ok(StatusCode::NO_CONTENT)
+        })
+        .await
+}
+
+async fn introduce_paired(
+    State(server): State<Arc<Server>>,
+    Paired(me): Paired,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    server
+        .introductions
+        .clone()
+        .connect(upgrade, from.ip(), Some(me.id))
+}

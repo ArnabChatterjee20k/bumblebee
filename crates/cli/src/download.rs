@@ -1,0 +1,184 @@
+//! Sending a file, or something that reads like one, with support for going on where it stopped.
+
+use std::io::{self, ErrorKind, Read};
+
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+const BLOCK: u64 = 1024 * 1024;
+/// Characters RFC 8187 allows as they are.
+const PLAIN: AsciiSet = NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+pub struct Download {
+    pub name: String,
+    pub content_type: String,
+    pub size: u64,
+    /// Changes whenever the contents do. Without the quotes.
+    pub etag: String,
+}
+
+impl Download {
+    /// `open` gives a reader that starts at the given position.
+    pub fn respond<R: Read + Send + 'static>(
+        self,
+        request: &HeaderMap,
+        open: impl FnOnce(u64) -> io::Result<R>,
+    ) -> io::Result<Response> {
+        let etag = format!("\"{}\"", self.etag);
+        let text = |name| request.get(name).and_then(|v| v.to_str().ok());
+        let unchanged = text(header::IF_RANGE).is_none_or(|known| known == etag);
+        let range = match text(header::RANGE) {
+            Some(range) if unchanged => parse_range(range, self.size),
+            _ => Range::Whole,
+        };
+        let (status, start, length) = match range {
+            Range::Whole => (StatusCode::OK, 0, self.size),
+            Range::Part { start, end } => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
+            Range::Outside => {
+                let headers = [(header::CONTENT_RANGE, format!("bytes */{}", self.size))];
+                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response());
+            }
+        };
+        let mut response = (
+            status,
+            [
+                (header::CONTENT_TYPE, self.content_type),
+                (header::CONTENT_LENGTH, length.to_string()),
+                (header::CONTENT_DISPOSITION, attachment(&self.name)),
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "private, no-cache".to_string()),
+            ],
+            stream(open(start)?, length),
+        )
+            .into_response();
+        if status == StatusCode::PARTIAL_CONTENT {
+            let range = format!("bytes {start}-{}/{}", start + length - 1, self.size);
+            response.headers_mut().insert(
+                header::CONTENT_RANGE,
+                range.parse().expect("digits are a valid header"),
+            );
+        }
+        Ok(response)
+    }
+}
+
+/// Always a download, never shown: a received page must not run as part of bumblebee.
+fn attachment(name: &str) -> String {
+    let simple: String = name
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '%' => '_',
+            ' '..='~' => c,
+            _ => '_',
+        })
+        .collect();
+    let encoded = utf8_percent_encode(name, &PLAIN);
+    format!("attachment; filename=\"{simple}\"; filename*=UTF-8''{encoded}")
+}
+
+#[derive(Debug, PartialEq)]
+enum Range {
+    Whole,
+    /// Both ends included.
+    Part {
+        start: u64,
+        end: u64,
+    },
+    Outside,
+}
+
+/// A header that makes no sense, or asks for several ranges, may be ignored (RFC 9110).
+fn parse_range(header: &str, size: u64) -> Range {
+    let parse = || {
+        let (first, last) = header.strip_prefix("bytes=")?.trim().split_once('-')?;
+        if first.is_empty() {
+            let length: u64 = last.parse().ok()?;
+            let start = size.saturating_sub(length);
+            return Some((start, size.saturating_sub(1), length > 0));
+        }
+        let start: u64 = first.parse().ok()?;
+        let end = match last {
+            "" => u64::MAX,
+            last => last.parse().ok()?,
+        };
+        (start <= end).then_some((start, end.min(size.saturating_sub(1)), true))
+    };
+    match parse() {
+        None => Range::Whole,
+        Some((start, end, true)) if start < size => Range::Part { start, end },
+        Some(_) => Range::Outside,
+    }
+}
+
+/// Reads ahead a little, off the async threads, and never holds more than a few blocks.
+fn stream(mut reader: impl Read + Send + 'static, mut left: u64) -> Body {
+    let (sender, blocks) = mpsc::channel(2);
+    tokio::spawn(async move {
+        while left > 0 {
+            let want = left.min(BLOCK);
+            let read = tokio::task::spawn_blocking(move || {
+                let mut block = Vec::with_capacity(want as usize);
+                let result = (&mut reader).take(want).read_to_end(&mut block);
+                (reader, result.map(|_| Bytes::from(block)))
+            });
+            let Ok((back, block)) = read.await else {
+                return;
+            };
+            reader = back;
+            let block = block.and_then(|block| match block.len() as u64 == want {
+                true => Ok(block),
+                false => Err(io::Error::from(ErrorKind::UnexpectedEof)),
+            });
+            left -= want;
+            // An error cuts the connection, so the browser knows the file is not whole.
+            let failed = block.is_err();
+            if sender.send(block).await.is_err() || failed {
+                return;
+            }
+        }
+    });
+    Body::from_stream(ReceiverStream::new(blocks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_ranges() {
+        let part = |start, end| Range::Part { start, end };
+        for (header, expected) in [
+            ("bytes=0-", part(0, 9)),
+            ("bytes=2-4", part(2, 4)),
+            ("bytes=2-400", part(2, 9)),
+            ("bytes=-3", part(7, 9)),
+            ("bytes=-30", part(0, 9)),
+            ("bytes=-0", Range::Outside),
+            ("bytes=10-", Range::Outside),
+            ("bytes=4-2", Range::Whole),
+            ("bytes=0-1,3-4", Range::Whole),
+            ("lines=0-1", Range::Whole),
+            ("bytes=a-b", Range::Whole),
+        ] {
+            assert_eq!(parse_range(header, 10), expected, "{header}");
+        }
+        assert_eq!(parse_range("bytes=0-", 0), Range::Outside);
+    }
+
+    #[test]
+    fn names_are_safe_in_headers() {
+        assert_eq!(
+            attachment("a \"b\"\r\nछ.txt"),
+            "attachment; filename=\"a _b____.txt\"; filename*=UTF-8''a%20%22b%22%0D%0A%E0%A4%9B.txt"
+        );
+    }
+}

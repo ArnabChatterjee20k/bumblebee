@@ -1,0 +1,197 @@
+use std::fs;
+
+use bumblebee_core::chunk::{self, CHUNK_SIZE};
+use serde_json::{Value, json};
+
+use crate::support::{Server, body, computer, data, error, everyone, folder, only, refused};
+
+#[tokio::test]
+async fn a_folder_sent_to_the_computer_lands_in_the_save_folder() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let big = data(CHUNK_SIZE as usize + 5);
+    let files: [(&str, &[u8]); 3] = [
+        ("trip/a.txt", b"hello"),
+        ("trip/deep/big", &big),
+        ("trip/empty", b""),
+    ];
+    let begun = phone.begin(computer(), &files).await;
+    assert_eq!(begun["chunkSize"], CHUNK_SIZE);
+    assert_eq!(begun["missing"], json!([[0, [0]], [1, [0, 1]]]));
+    assert_eq!(begun["transfer"]["label"], "trip");
+    assert_eq!(begun["transfer"]["recipient"], computer());
+    phone.upload(&begun, &files).await;
+
+    let transfer = &phone.state().await["transfers"][0];
+    assert_eq!(transfer["complete"], true);
+    assert_eq!(transfer["received"], transfer["size"]);
+    for (path, content) in files {
+        assert_eq!(fs::read(dir.path().join(path)).unwrap(), content);
+    }
+}
+
+#[tokio::test]
+async fn an_upload_goes_on_after_the_server_was_killed() {
+    let dir = folder();
+    let mut server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let big = data(3 * CHUNK_SIZE as usize + 9);
+    let files: [(&str, &[u8]); 1] = [("film.mp4", &big)];
+    let begun = phone.begin(computer(), &files).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(phone.send_chunk(id, 0, 2, &big).await.status(), 204);
+    server.kill();
+    assert!(!dir.path().join("film.mp4").exists());
+
+    let server = Server::start(dir.path());
+    // The browser's session still counts.
+    let phone = phone.moved_to(&server);
+    let again = phone.begin(computer(), &files).await;
+    assert_eq!(again["transfer"]["id"], id);
+    assert_eq!(again["missing"], json!([[0, [0, 1, 3]]]));
+    let progress = body(phone.get(&format!("/api/transfers/{id}")).await).await;
+    assert_eq!(progress["missing"], again["missing"]);
+    phone.upload(&again, &files).await;
+    assert_eq!(fs::read(dir.path().join("film.mp4")).unwrap(), big);
+}
+
+#[tokio::test]
+async fn many_small_files_fit_in_one_request_and_repeats_are_harmless() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let names: Vec<String> = (0..300).map(|i| format!("notes/{i}.txt")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), n.as_bytes())).collect();
+    let begun = phone.begin(computer(), &files).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    let mut frames = Vec::new();
+    for (index, (_, content)) in files.iter().enumerate() {
+        chunk::encode(index as u32, 0, content, &mut frames);
+    }
+    for _ in 0..2 {
+        assert_eq!(phone.send_frames(id, frames.clone()).await.status(), 204);
+    }
+    assert_eq!(
+        fs::read_to_string(dir.path().join("notes/299.txt")).unwrap(),
+        "notes/299.txt"
+    );
+    assert_eq!(fs::read_dir(dir.path().join("notes")).unwrap().count(), 300);
+}
+
+#[tokio::test]
+async fn bad_requests_are_explained() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let id = &phone.begin(computer(), &[("a", b"hello")]).await["transfer"]["id"];
+    let id = id.as_str().unwrap();
+    let mut damaged = Vec::new();
+    chunk::encode(0, 0, b"hello", &mut damaged);
+    *damaged.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        error(phone.send_frames(id, damaged).await).await,
+        refused(422, "checksum_mismatch")
+    );
+    for frames in [vec![1, 2, 3], vec![0; 9 * 1024 * 1024 + 1]] {
+        assert_eq!(
+            error(phone.send_frames(id, frames).await).await,
+            refused(400, "invalid")
+        );
+    }
+    for request in [
+        json!({"recipient": computer(), "files": []}),
+        json!({"recipient": computer(), "files": [{"path": "../a", "size": 1, "modified": 0}]}),
+        json!({"recipient": {"kind": "nobody"}, "files": []}),
+    ] {
+        assert_eq!(
+            error(phone.post("/api/transfers", request).await).await,
+            refused(400, "invalid")
+        );
+    }
+    let unknown = json!({"recipient": {"kind": "device", "id": "nobody"}, "files": [{"path": "a", "size": 1}]});
+    assert_eq!(
+        error(phone.post("/api/transfers", unknown).await).await,
+        refused(404, "not_found")
+    );
+    assert_eq!(
+        error(phone.get("/api/nothing").await).await,
+        refused(404, "not_found")
+    );
+    assert_eq!(
+        error(phone.get("/api/transfers/x").await).await,
+        refused(404, "not_found")
+    );
+}
+
+#[tokio::test]
+async fn a_third_device_cannot_touch_what_is_not_for_it() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let sender = server.device("sender").await;
+    let receiver = server.device("receiver").await;
+    let third = server.device("third").await;
+    let owner = server.owner().await;
+    let private = sender
+        .send(only(&receiver), &[("secret.txt", b"secret")])
+        .await;
+    let saved = sender.send(computer(), &[("report.txt", b"report")]).await;
+    let shared = sender.send(everyone(), &[("menu.txt", b"menu")]).await;
+
+    let sees = |state: Value| -> Vec<String> {
+        let transfers = state["transfers"].as_array().unwrap().clone();
+        let mut ids: Vec<String> = transfers
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let expect = |ids: &[&String]| {
+        let mut ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        sees(sender.state().await),
+        expect(&[&private, &saved, &shared])
+    );
+    assert_eq!(sees(receiver.state().await), expect(&[&private, &shared]));
+    assert_eq!(sees(third.state().await), expect(&[&shared]));
+    assert_eq!(sees(owner.state().await), expect(&[&saved, &shared]));
+
+    for path in ["", "/files", "/files/0", "/zip"] {
+        let answer = third.get(&format!("/api/transfers/{private}{path}")).await;
+        assert_eq!(error(answer).await, refused(404, "not_found"), "{path}");
+    }
+    let write = third.send_chunk(&private, 0, 0, b"hacked").await;
+    assert_eq!(error(write).await, refused(404, "not_found"));
+    let write = third.send_chunk(&shared, 0, 0, b"hacked").await;
+    assert_eq!(error(write).await, refused(403, "forbidden"));
+    let remove = third.delete(&format!("/api/transfers/{private}")).await;
+    assert_eq!(error(remove).await, refused(404, "not_found"));
+    let remove = third.delete(&format!("/api/transfers/{shared}")).await;
+    assert_eq!(error(remove).await, refused(403, "forbidden"));
+
+    // What the computer saved is the owner's now.
+    let read_back = sender.get(&format!("/api/transfers/{saved}/files/0")).await;
+    assert_eq!(error(read_back).await, refused(403, "forbidden"));
+    let read = owner.get(&format!("/api/transfers/{saved}/files/0")).await;
+    assert_eq!(read.text().await.unwrap(), "report");
+
+    let read = receiver
+        .get(&format!("/api/transfers/{private}/files/0"))
+        .await;
+    assert_eq!(read.text().await.unwrap(), "secret");
+    for (device, id) in [(&receiver, &private), (&sender, &shared), (&owner, &saved)] {
+        assert_eq!(
+            device
+                .delete(&format!("/api/transfers/{id}"))
+                .await
+                .status(),
+            204
+        );
+    }
+    assert!(dir.path().join("report.txt").exists());
+    assert_eq!(sees(sender.state().await), expect(&[]));
+}

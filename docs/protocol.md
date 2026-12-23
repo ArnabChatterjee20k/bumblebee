@@ -40,7 +40,8 @@ One binary, one web app:
   Accepts any one of: the PIN, the join token (in the QR code), the owner token (in the link printed on
   this computer), or nothing when the PIN is off. With a valid session already, a correct owner
   token upgrades that device; otherwise the existing device is returned.
-  At most 5 wrong tries a minute per address and 30 in total, then `too_many_attempts`.
+  At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
+  random bits, new on every start, and keep working meanwhile.
 - `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}]}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner.
@@ -54,7 +55,9 @@ One binary, one web app:
   Only the sender may do this.
 - `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete"}]`.
 - `GET /api/transfers/{id}/files/{index}` → the file as an attachment, with `Range`, `If-Range` and a strong `ETag`.
+  Files sent to the computer can only be downloaded by an owner.
 - `GET /api/transfers/{id}/zip` → every file as one uncompressed zip, with `Content-Length`, `Range` and `ETag`.
+  `invalid` while files are still arriving.
 - `DELETE /api/transfers/{id}` → 204. The sender, the one device it is for, or an owner.
 
 Owner only:
