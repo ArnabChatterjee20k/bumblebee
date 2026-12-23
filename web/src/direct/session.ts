@@ -5,6 +5,7 @@ import type { ControlStream } from "./link";
 import type { Control } from "./messages";
 
 type Stage = Exclude<DirectStatus, "paused">;
+export type End = "done" | "declined" | "cancelled" | "failed";
 
 /** One transfer as one of the two devices sees it. It outlives lost connections. */
 export abstract class Session {
@@ -97,7 +98,7 @@ export abstract class Session {
     this.changed();
   }
 
-  protected end(stage: Stage, message: string | null = null): void {
+  protected end(stage: End, message: string | null = null): void {
     this.hangUp();
     this.setStage(stage, message);
   }

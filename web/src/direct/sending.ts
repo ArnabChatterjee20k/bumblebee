@@ -1,5 +1,6 @@
 import { ChunkSender } from "./chunk-sender";
 import type { OutgoingFile } from "./index";
+import { forgetKey, keepKey } from "./kept-keys";
 import type { ControlStream } from "./link";
 import {
   type Accept,
@@ -9,16 +10,18 @@ import {
   type ReconnectKey,
 } from "./messages";
 import { randomId } from "./random";
-import { prove, Session } from "./session";
+import { type End, prove, Session } from "./session";
 
 /** How long to look for a device that maybe never accepted. */
 const GIVE_UP_AFTER = 20_000;
 
 export class Sending extends Session {
   readonly direction = "send";
-  private reconnectKey: ReconnectKey = { tag: randomId(), secret: randomId() };
-  /** The first connection. Only there the key itself is told. */
+  private reconnectKey = newKey();
+  /** The connection on which the key itself is told. On later ones it is only proven. */
   private first: ControlStream | null = null;
+  /** The key is from before this page was reloaded. */
+  private continues = false;
   private accepted = false;
   private givingUp: ReturnType<typeof setTimeout> | undefined;
   private chunks: ChunkSender | null = null;
@@ -42,6 +45,17 @@ export class Sending extends Session {
     return this.stage === "reconnecting" ? this.reconnectKey.tag : null;
   }
 
+  /** The other device knows this key from before the reload. */
+  continueWith(key: ReconnectKey): void {
+    this.reconnectKey = key;
+    this.continues = true;
+  }
+
+  /** The other device has ended what was before the reload, so it has to be asked anew. */
+  get asksAnew(): boolean {
+    return this.stage === "connecting";
+  }
+
   async attach(control: ControlStream): Promise<void> {
     if (this.ended) {
       control.send({ type: "cancel" });
@@ -49,7 +63,7 @@ export class Sending extends Session {
       return;
     }
     clearTimeout(this.givingUp);
-    this.first ??= control;
+    if (!this.continues) this.first ??= control;
     const { device, transfer, label, files, reconnectKey } = this;
     const introduction =
       control === this.first
@@ -90,7 +104,8 @@ export class Sending extends Session {
         this.end("declined");
         break;
       case "cancel":
-        this.end("cancelled");
+        if (this.continues && !this.accepted) this.startAnew();
+        else this.end("cancelled");
         break;
       case "pause":
       case "resume":
@@ -113,10 +128,23 @@ export class Sending extends Session {
     super.setPaused(paused);
   }
 
+  protected override end(stage: End, message?: string): void {
+    forgetKey(this.reconnectKey);
+    super.end(stage, message);
+  }
+
   protected override hangUp(): void {
     this.chunks?.stop();
     this.chunks = null;
     super.hangUp();
+  }
+
+  private startAnew(): void {
+    forgetKey(this.reconnectKey);
+    this.reconnectKey = newKey();
+    this.continues = false;
+    this.hangUp();
+    this.setStage("connecting");
   }
 
   private async start(control: ControlStream, accept: Accept): Promise<void> {
@@ -132,6 +160,7 @@ export class Sending extends Session {
     checkMissing(accept.missing, this.files);
     this.accepted = true;
     this.reconnectKey = accept.reconnect; // an earlier version of the page has its own
+    keepKey(this.transfer, this.reconnectKey);
     this.before = this.size - missingBytes(accept.missing, this.files);
     this.transferred = this.before;
     this.setStage("active");
@@ -144,6 +173,10 @@ export class Sending extends Session {
     this.chunks.setPaused(this.paused);
     await this.chunks.run();
   }
+}
+
+function newKey(): ReconnectKey {
+  return { tag: randomId(), secret: randomId() };
 }
 
 function toMeta({ path, file }: OutgoingFile) {
