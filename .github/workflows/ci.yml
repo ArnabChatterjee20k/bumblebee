@@ -14,10 +14,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [before, 2x512, 2x256, 2x128, 1x512, 1x1024]
+        megabits: [400, 2000]
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/browsers
-      VARIANT: ${{ matrix.variant }}
+      MEGABITS: ${{ matrix.megabits }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,20 +27,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Make the variant
-        run: |
-          if [ "$VARIANT" = before ]; then git checkout origin/fix-67-start-again -- web/src/direct
-          else sed -i "s/^const LANES = 2;/const LANES = ${VARIANT%x*};/; s/^const UNCONFIRMED_HIGH = 512 /const UNCONFIRMED_HIGH = ${VARIANT#*x} /; s/^const CONFIRM_EVERY = 128 /const CONFIRM_EVERY = 64 /" web/src/direct/connection.ts; fi
-          grep -nE "^const (LANES|UNCONF|CONFIRM)" web/src/direct/connection.ts
       - run: npm run build
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p bumblebee-share
       - run: npx playwright install --with-deps chromium firefox
       - run: >-
-          sudo env "PATH=$PATH" CI=true "VARIANT=$VARIANT" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
+          sudo env "PATH=$PATH" CI=true "MEGABITS=$MEGABITS" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           npm run e2e:wifi -- measure --retries=0
       - if: ${{ !cancelled() }}
         run: >-
-          sudo env "PATH=$PATH" CI=true "VARIANT=$VARIANT" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
+          sudo env "PATH=$PATH" CI=true "MEGABITS=$MEGABITS" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           HOME=/root WIFI_PHONE=firefox npm run e2e:wifi -- measure --retries=0
