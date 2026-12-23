@@ -279,11 +279,37 @@ fn ask_for_folder(can_ask: bool) -> anyhow::Result<Option<PathBuf>> {
 
 async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()> {
     let listener = listen(address).await?;
+    let port = listener.local_addr()?.port();
+    println!("\nbumblebee introduces devices to each other, and never sees their files.\n");
+    let everywhere = address.ip().is_unspecified();
+    if everywhere || address.ip().is_loopback() {
+        let here = match everywhere {
+            true => Ipv4Addr::LOCALHOST.into(),
+            false => address.ip(),
+        };
+        println!(
+            "  On this computer:   http://{}",
+            SocketAddr::new(here, port)
+        );
+    }
+    let others = match everywhere {
+        true => network::local_addresses()
+            .into_iter()
+            .map(IpAddr::V4)
+            .collect(),
+        false => vec![address.ip()],
+    };
+    for other in others.into_iter().filter(|other| !other.is_loopback()) {
+        println!(
+            "  On another device:  http://{}",
+            SocketAddr::new(other, port)
+        );
+    }
     println!(
-        "bumblebee introduces devices on http://{}",
-        listener.local_addr()?
+        "\nThese addresses work in your own network. For devices elsewhere, it needs a public address with https."
     );
-    println!("Press Ctrl-C to stop.");
+    println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
+    println!("\nPress Ctrl-C to stop.");
     let routes = http::introducer_routes(trust_proxy);
     network::serve(listener, None, routes, stop_signal()).await;
     Ok(())
