@@ -6,7 +6,7 @@ import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus, UnfinishedSendCard } from "./direct-transfers";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
-import { sentYou, useIncoming, useWithoutEnded, type Waiting, waitingFiles } from "./incoming";
+import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
 import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
@@ -54,9 +54,7 @@ export function Home(props: {
   }, [isSending]);
 
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
-  const waiting = useWithoutEnded(
-    waitingFiles(direct.state.transfers, session?.state ?? null, handled),
-  );
+  const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
   const asking = waiting.filter(({ asks }) => asks);
   const incoming = useIncoming(waiting);
   const directSends = useDirectSends(direct, session?.state ?? null);
@@ -149,8 +147,8 @@ export function Home(props: {
   );
 }
 
-/** More than these would push everything else off the screen. */
-const WAITING_SHOWN = 3;
+/** More accepted files than these would push everything else off the screen. */
+const ACCEPTED_SHOWN = 3;
 
 function Incoming(props: {
   waiting: Waiting[];
@@ -160,10 +158,12 @@ function Incoming(props: {
 }) {
   const { waiting, direct, state, onHandled } = props;
   const [all, setAll] = useState(false);
+  // What waits for an answer comes first, and is never hidden.
+  const limit = waiting.filter(({ asks }) => asks).length + ACCEPTED_SHOWN;
   return (
     <>
       <ul class="cards">
-        {(all ? waiting : waiting.slice(0, WAITING_SHOWN)).map((item) =>
+        {(all ? waiting : waiting.slice(0, limit)).map((item) =>
           "direct" in item ? (
             <DirectCard key={item.key} transfer={item.direct} direct={direct} />
           ) : (
@@ -179,9 +179,9 @@ function Incoming(props: {
           ),
         )}
       </ul>
-      {!all && waiting.length > WAITING_SHOWN && (
+      {!all && waiting.length > limit && (
         <button type="button" class="button quiet" onClick={() => setAll(true)}>
-          Show {waiting.length - WAITING_SHOWN} more
+          Show {waiting.length - limit} more
         </button>
       )}
     </>
