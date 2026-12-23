@@ -230,6 +230,9 @@ impl Server {
             Error::SaveFolderMissing(_) => Some(format!(
                 "Can’t reach the save folder {folder}. If it is on a drive, connect it again."
             )),
+            Error::DiskFull => Some(format!(
+                "The disk with the save folder {folder} is full. Free some space."
+            )),
             _ => Some(format!(
                 "Can’t save into {folder}. Allow bumblebee to write to it."
             )),

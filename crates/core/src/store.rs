@@ -33,7 +33,7 @@ pub struct Store {
     parts: RwLock<()>,
     /// The disk, or the system, refuses names that Windows does.
     windows_names: bool,
-    /// The save folder was missing or locked when something was to be saved.
+    /// The save folder was missing or locked, or the disk full, when something was to be saved.
     save_failed: AtomicBool,
     /// Transfers offered from this computer during this run.
     offered: Mutex<HashSet<String>>,

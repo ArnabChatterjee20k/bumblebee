@@ -1,3 +1,6 @@
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -70,9 +73,15 @@ impl IntoResponse for ApiError {
                         return answer(StatusCode::INTERNAL_SERVER_ERROR, "internal", message);
                     }
                 };
-                if status == StatusCode::SERVICE_UNAVAILABLE {
-                    // It has to be fixed on this computer.
-                    eprintln!("{error}");
+                // These have to be fixed on this computer.
+                match error {
+                    Error::DiskFull => {
+                        tell("The disk with the save folder is full. Free some space.");
+                    }
+                    Error::SaveFolderMissing(_) | Error::SaveFolderLocked => {
+                        tell(&error.to_string());
+                    }
+                    _ => {}
                 }
                 (status, code, error.to_string())
             }
@@ -84,5 +93,18 @@ impl IntoResponse for ApiError {
                 .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
         }
         response
+    }
+}
+
+/// Shows it in the terminal, but not again and again while devices keep trying.
+fn tell(problem: &str) {
+    static LAST: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = last
+        .as_ref()
+        .is_some_and(|(at, known)| known == problem && at.elapsed() < Duration::from_secs(60));
+    if !known {
+        eprintln!("{problem}");
+        *last = Some((Instant::now(), problem.to_string()));
     }
 }
