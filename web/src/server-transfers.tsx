@@ -201,6 +201,7 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
   const chosenAs = howChosen(stored ?? []);
   const isFolder = chosenAs === "folder";
   const recipient = recipientName(transfer.recipient, state);
+  const otherTab = session.otherTabSending(transfer.id);
 
   const continueWith = async (files: OutgoingFile[]) => {
     setChanged(null);
@@ -216,6 +217,8 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
       .then(() => session.refresh())
       .catch((error) => setProblem(errorText(error)));
   const status = () => {
+    if (otherTab?.paused) return "Paused in another tab of this browser. Resume it there.";
+    if (otherTab) return "Another tab of this browser is sending this. Keep that tab open.";
     if (changed) {
       return `“${transfer.label}” has changed since. What was sent before can’t be used. Send it as new?`;
     }
@@ -232,16 +235,16 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
       files={transfer.files}
       size={transfer.size}
       status={status()}
-      problem={problem !== null}
+      problem={problem !== null && !otherTab}
       progress={{
         done: transfer.received,
         size: transfer.size,
         speed: 0,
-        moving: false,
+        moving: otherTab?.paused === false,
       }}
     >
       <div class="actions">
-        {changed && (
+        {changed && !otherTab && (
           <button
             type="button"
             class="button primary"
@@ -250,7 +253,7 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
             Send as new
           </button>
         )}
-        {chosenAs !== "mixed" && !changed && (
+        {chosenAs !== "mixed" && !changed && !otherTab && (
           <ChooseButton
             key={chosenAs}
             folder={isFolder}
