@@ -26,8 +26,20 @@ export class AndroidPhone {
   private browser: Browser | null = null;
   private current: Device | null = null;
 
+  private constructor(private readonly serial: string) {}
+
+  /** The running emulator, also when somebody's own phone is plugged in. */
+  static async find(): Promise<AndroidPhone> {
+    const { stdout } = await run("adb", ["devices"]);
+    const serial = /^(emulator-\d+)\tdevice$/m.exec(stdout.replaceAll("\r", ""))?.[1];
+    if (!serial) throw new Error("No Android emulator is running.");
+    return new AndroidPhone(serial);
+  }
+
   async adb(...args: string[]): Promise<string> {
-    const { stdout } = await run("adb", args, { maxBuffer: 64 * 1024 * 1024 });
+    const { stdout } = await run("adb", ["-s", this.serial, ...args], {
+      maxBuffer: 64 * 1024 * 1024,
+    });
     return stdout.trim();
   }
 
@@ -53,7 +65,6 @@ export class AndroidPhone {
     );
     await this.shell(`am start -a android.intent.action.VIEW -d about:blank ${CHROME}`);
     const page = await this.connect();
-    await watchPage(page, true, this.problems);
     this.current = new Device(page, name);
     return this.current;
   }
@@ -79,6 +90,8 @@ export class AndroidPhone {
     }).toPass({ timeout: 60_000 });
     const page = this.browser?.contexts()[0]?.pages()[0];
     if (!page) throw new Error("Chrome has no page open");
+    // Whoever watched before left with the last connection.
+    await watchPage(page, true, this.problems);
     return page;
   }
 
@@ -226,7 +239,7 @@ export class AndroidPhone {
   }
 
   async screenshot(folder: string, name: string): Promise<void> {
-    const { stdout } = await run("adb", ["exec-out", "screencap", "-p"], {
+    const { stdout } = await run("adb", ["-s", this.serial, "exec-out", "screencap", "-p"], {
       encoding: "buffer",
       maxBuffer: 64 * 1024 * 1024,
     });

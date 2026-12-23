@@ -24,7 +24,7 @@ export const test = base.extend<Fixtures>({
 
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names of the fixtures here.
   bare: async ({}, use, info) => {
-    const phone = new AndroidPhone();
+    const phone = await AndroidPhone.find();
     // Everything below deletes files and Chrome's data. Never do that to somebody's own phone.
     if ((await phone.shell("getprop ro.boot.qemu")) !== "1") {
       throw new Error("These tests empty the phone first, so they only run on an emulator.");
