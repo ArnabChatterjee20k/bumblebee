@@ -201,6 +201,40 @@ async fn removing_the_last_offer_lets_running_transfers_finish() {
     assert!(server.wait().success());
 }
 
+#[tokio::test]
+async fn an_upload_that_nobody_continues_does_not_keep_send_open() {
+    let (dir, source) = (folder(), folder());
+    let mut before = Server::start(dir.path());
+    let tablet = before.device("tablet").await;
+    let photos: [(&str, &[u8]); 2] = [("a", b"1"), ("b", b"2")];
+    let begun = tablet.begin(computer(), &photos).await;
+    let upload = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(tablet.send_chunk(upload, 0, 0, b"1").await.status(), 204);
+    before.kill();
+
+    let film = source.path().join("film");
+    fs::write(&film, b"film").unwrap();
+    let (film, dir) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::run(&["send", film, "--dir", dir]);
+    let tablet = tablet.moved_to(&server);
+    let owner = server.owner().await;
+    // Its page is open and asks for news.
+    let transfers = tablet.state().await["transfers"].clone();
+    let offer = transfers.as_array().unwrap().iter();
+    let offer = offer
+        .map(|t| t["id"].as_str().unwrap())
+        .find(|id| *id != upload);
+    owner
+        .delete(&format!("/api/transfers/{}", offer.unwrap()))
+        .await;
+    while !server.next_line().starts_with("film was removed") {}
+    assert_eq!(
+        server.next_line(),
+        "Nothing is offered any more, so bumblebee stops"
+    );
+    assert!(server.wait().success());
+}
+
 #[test]
 fn with_tls_it_says_that_the_browser_will_warn() {
     let dir = folder();
