@@ -113,6 +113,17 @@ fn count(files: u64) -> String {
     }
 }
 
+fn current_pin(computer: &Computer, choice: &PinChoice) -> bumblebee_core::Result<Option<String>> {
+    Ok(match choice {
+        PinChoice::Off => None,
+        PinChoice::Given(pin) => Some(pin.clone()),
+        PinChoice::Kept => {
+            let kept = computer.setting(PIN_SETTING)?;
+            kept.filter(|pin| pin != PIN_OFF)
+        }
+    })
+}
+
 /// Offers files or folders from this computer until the store is opened again.
 pub fn offer(store: &Store, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
     let (transfer, skipped) = store.offer(paths)?;
@@ -165,6 +176,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Who asks. It comes from one look at the PIN, which may change at any moment.
 struct Caller {
     pin: Option<String>,
+    join: String,
     known: Option<Device>,
     /// Otherwise it has to enter the PIN first, also when it is known.
     connected: bool,
@@ -182,8 +194,9 @@ impl Server {
         computer: Computer,
         mut options: Options,
     ) -> anyhow::Result<Arc<Self>> {
-        let pin = std::mem::replace(&mut options.pin, PinChoice::Kept);
+        let choice = std::mem::replace(&mut options.pin, PinChoice::Kept);
         computer.setting_or(PIN_SETTING, &secret::pin())?;
+        let pin = current_pin(&computer, &choice)?;
         let server_id = computer.setting_or(SERVER_ID_SETTING, &secret::id())?;
         // A browser that was connected to several folders has a cookie for each, and its
         // transfers here belong to the one for this folder.
@@ -195,7 +208,7 @@ impl Server {
             options,
             store,
             computer,
-            access: Mutex::new(Access::new(pin)),
+            access: Mutex::new(Access::new(choice, pin)),
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
             last_seen: Mutex::default(),
@@ -212,18 +225,17 @@ impl Server {
         Ok(server)
     }
 
-    /// The PIN for new devices. Read each time, because another bumblebee on this computer may
-    /// have changed it.
-    fn pin(&self) -> bumblebee_core::Result<Option<String>> {
-        let choice = lock(&self.access).pin.clone();
-        Ok(match choice {
-            PinChoice::Off => None,
-            PinChoice::Given(pin) => Some(pin),
-            PinChoice::Kept => {
-                let kept = self.computer.setting(PIN_SETTING)?;
-                kept.filter(|pin| pin != PIN_OFF)
-            }
-        })
+    /// The PIN for new devices, and the secret of the link that goes with it. Looked up each time,
+    /// because another bumblebee on this computer may have changed the PIN. That ends the link
+    /// here too.
+    fn access(&self) -> bumblebee_core::Result<(Option<String>, String)> {
+        let mut access = lock(&self.access);
+        let pin = current_pin(&self.computer, &access.choice)?;
+        if pin != access.pin {
+            *access = Access::new(access.choice.clone(), pin);
+            self.announce(Event::InvitationChanged);
+        }
+        Ok((access.pin.clone(), access.join.clone()))
     }
 
     /// Lets go of what belongs to devices that were removed, here or by another bumblebee.
@@ -239,7 +251,7 @@ impl Server {
 
     /// Ends the introductions that were open when the PIN was turned on.
     fn leave_out_those_without_pin(&self) -> bumblebee_core::Result<()> {
-        let pin = self.pin()?;
+        let (pin, _) = self.access()?;
         for device in self.computer.devices()? {
             if !counts(&device, pin.as_deref()) {
                 self.introductions.remove_device(&device.id);
@@ -266,10 +278,11 @@ impl Server {
 
     pub fn invitation(&self) -> bumblebee_core::Result<Invitation> {
         let origin = self.origin([127, 0, 0, 1].into());
+        let (pin, join) = self.access()?;
         Ok(Invitation {
             owner_link: format!("{origin}/#owner={}", self.owner_token),
-            join_link: self.join_links().swap_remove(0),
-            pin: self.pin()?,
+            join_link: self.join_links(&join).swap_remove(0),
+            pin,
         })
     }
 
@@ -408,7 +421,7 @@ impl Server {
     }
 
     /// Links for other devices, the most likely to work first. Falls back to this computer only.
-    fn join_links(&self) -> Vec<String> {
+    fn join_links(&self, join: &str) -> Vec<String> {
         let mut addresses: Vec<IpAddr> = network::local_addresses()
             .into_iter()
             .map(IpAddr::V4)
@@ -416,10 +429,9 @@ impl Server {
         if addresses.is_empty() {
             addresses.push([127, 0, 0, 1].into());
         }
-        let access = lock(&self.access);
         addresses
             .into_iter()
-            .map(|address| format!("{}/#join={}", self.origin(address), access.join))
+            .map(|address| format!("{}/#join={}", self.origin(address), join))
             .collect()
     }
 
@@ -477,7 +489,7 @@ impl Server {
     async fn caller(self: &Arc<Self>, headers: &HeaderMap) -> Result<Caller> {
         let sessions = auth::sessions_of(headers, &self.session_cookies, self.options.tls);
         self.run(move |server| {
-            let pin = server.pin()?;
+            let (pin, join) = server.access()?;
             let mut known = None;
             for session in sessions {
                 let Some(device) = server.computer.device_by_session(&session)? else {
@@ -486,6 +498,7 @@ impl Server {
                 if counts(&device, pin.as_deref()) {
                     return Ok(Caller {
                         pin,
+                        join,
                         known: Some(device),
                         connected: true,
                     });
@@ -494,6 +507,7 @@ impl Server {
             }
             Ok(Caller {
                 pin,
+                join,
                 known,
                 connected: false,
             })
@@ -541,13 +555,14 @@ impl Server {
     }
 
     fn settings(&self) -> Result<Value> {
-        let urls = self.join_links();
+        let (pin, join) = self.access()?;
+        let urls = self.join_links(&join);
         let code = qr_code(&urls[0])?;
         let image = code.render::<svg::Color>().min_dimensions(240, 240).build();
         // Without the XML declaration it can go straight into a page.
         let qr = image.find("<svg").map_or("", |start| &image[start..]);
         Ok(json!({
-            "pin": self.pin()?,
+            "pin": pin,
             "saveDir": self.store.save_dir(),
             "urls": urls,
             "qr": qr,
@@ -557,18 +572,12 @@ impl Server {
 
 /// Notices what another bumblebee on this computer changed: devices it removed, and the PIN.
 async fn follow_others(server: Weak<Server>) {
-    let mut before = None;
     loop {
         let Some(server) = server.upgrade() else {
             return;
         };
         let _ = server.run(|s| Ok(s.forget_removed()?)).await;
-        if let Ok(pin) = server.run(|s| Ok(s.pin()?)).await {
-            if before.as_ref().is_some_and(|before| *before != pin) {
-                server.announce(Event::InvitationChanged);
-            }
-            before = Some(pin);
-        }
+        let _ = server.run(|s| Ok(s.access()?)).await;
         drop(server);
         tokio::time::sleep(LOOK_AT_OTHERS).await;
     }
@@ -784,8 +793,7 @@ async fn let_in(
         return Ok(Json(json!({"device": server.describe(device)})).into_response());
     }
 
-    let pin = caller.pin;
-    let join = lock(&server.access).join.clone();
+    let (pin, join) = (caller.pin, caller.join);
     // Links hold far too much randomness to guess, so only guesses at the PIN are counted, and
     // someone else's guessing never locks out a scanned QR code.
     let without_pin = pin.is_none() && !owner;
@@ -1108,9 +1116,13 @@ async fn change_settings(
     };
     server
         .run(move |s| {
-            s.computer
-                .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
-            *lock(&s.access) = Access::new(PinChoice::Kept);
+            {
+                // Held, so that nobody takes this for a change by another bumblebee.
+                let mut access = lock(&s.access);
+                s.computer
+                    .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
+                *access = Access::new(PinChoice::Kept, pin);
+            }
             s.leave_out_those_without_pin()?;
             s.announce(Event::InvitationChanged);
             s.settings().map(Json)
