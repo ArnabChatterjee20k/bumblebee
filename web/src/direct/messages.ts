@@ -37,7 +37,8 @@ export type Control =
   | { type: "pin"; pin: string }
   | { type: "stored"; bytes: number }
   | { type: "resend"; file: number; chunk: number }
-  | { type: "decline" | "done" | "pause" | "resume" | "cancel" };
+  | { type: "cancel"; reason?: "full" }
+  | { type: "decline" | "done" | "pause" | "resume" };
 
 export const MAX_FILES = 100_000;
 const MAX_TEXT = 32 * 1024 * 1024;
@@ -141,8 +142,9 @@ function check(message: Fields): Control {
     case "done":
     case "pause":
     case "resume":
-    case "cancel":
       return { type };
+    case "cancel":
+      return { type, reason: message.reason === "full" ? "full" : undefined };
     default:
       throw new ProtocolError();
   }

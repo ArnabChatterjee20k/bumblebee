@@ -103,7 +103,8 @@ export class Sending extends Session {
       case "cancel":
         // An earlier version of the page does this when it has ended the earlier try.
         if (!this.accepted) this.forget(this.earlierKey);
-        this.end("cancelled");
+        if (message.reason === "full") this.end("failed", isFull(this.peer.name));
+        else this.end("cancelled");
         break;
       case "pause":
       case "resume":
@@ -169,6 +170,9 @@ export class Sending extends Session {
     await this.chunks.run();
   }
 }
+
+const isFull = (name: string) =>
+  `${name} is out of space. Free some up there and send the same files again: what has arrived is kept.`;
 
 function toMeta({ path, file }: OutgoingFile) {
   return { path, size: file.size, modified: file.lastModified };

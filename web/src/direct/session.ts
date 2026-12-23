@@ -15,6 +15,8 @@ export abstract class Session {
   protected transferred = 0;
   protected message: string | null = null;
   protected paused = false;
+  /** What the other device should hear about the end. */
+  protected reason: "full" | undefined;
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
   private checkNumber: string | null = null;
@@ -80,8 +82,13 @@ export abstract class Session {
 
   fail(error: unknown): void {
     if (this.ended) return;
-    this.control?.send({ type: "cancel" });
+    if (error instanceof Error && error.name === "QuotaExceededError") this.reason = "full";
+    this.control?.send(this.goodbye);
     this.end("failed", explain(error));
+  }
+
+  protected get goodbye(): Control {
+    return { type: "cancel", reason: this.reason };
   }
 
   protected abstract handle(message: Control): void;

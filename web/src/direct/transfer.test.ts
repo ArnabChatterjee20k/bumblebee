@@ -157,6 +157,27 @@ test("a connection that damages everything ends the transfer", async () => {
   await reaches(sending, "cancelled");
 });
 
+test("a device that got full without a connection says so when it is back", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving, links } = await connect(sending);
+  let fill = () => {};
+  store.putChunks = () =>
+    new Promise((_, reject) => {
+      fill = () => reject(new DOMException("", "QuotaExceededError"));
+    });
+  await receiving.accept();
+  await reaches(sending, "active");
+  await until(() => links[0].dataSent > 3 * CHUNK_SIZE);
+  links[0].cut();
+  await reaches(sending, "reconnecting");
+  await reaches(receiving, "reconnecting");
+  fill();
+  await reaches(receiving, "failed");
+  await connect(sending, receiving);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/out of space/);
+});
+
 test.each([0, 1, 100, 129, 300])("continues after a drop at message %i", async (cutAt) => {
   const content = noise(3 * CHUNK_SIZE);
   const sending = await makeSending([file("a", content), file("b", "bee")]);
@@ -559,7 +580,7 @@ test("the sender hears that all is well only after saving", async () => {
   const { receiving } = await connect(sending);
   await receiving.accept(folder.handle);
   await reaches(receiving, "failed");
-  await reaches(sending, "cancelled");
+  await reaches(sending, "failed");
 });
 
 test("a transfer never ends well when stored chunks are gone", async () => {
@@ -591,8 +612,9 @@ test("full storage gives a clear message and keeps what arrived", async () => {
   };
   await receiving.accept();
   await reaches(receiving, "failed");
-  expect(receiving.snapshot.message).toMatch(/out of space/);
-  await reaches(sending, "cancelled");
+  expect(receiving.snapshot.message).toMatch(/This device is out of space/);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/ is out of space. Free some up there/);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
 });
 

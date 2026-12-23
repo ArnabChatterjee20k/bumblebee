@@ -72,10 +72,10 @@ export class Receiving extends Session {
         await this.converse(control);
         return;
       }
-      control.send({ type: this.stage === "done" ? "done" : "cancel" });
+      control.send(this.stage === "done" ? { type: "done" } : this.goodbye);
       control.close();
     } else if (this.ended) {
-      control.send({ type: "cancel" });
+      control.send(this.goodbye);
       control.close();
     } else {
       this.background(this.begin(control));
