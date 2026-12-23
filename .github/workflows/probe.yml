@@ -1,0 +1,49 @@
+name: Probe
+'on':
+  push:
+    branches:
+    - probe-firefox-direct
+permissions:
+  contents: read
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: npm
+    - run: npm ci
+    - run: npm run build
+    - uses: actions/upload-artifact@v7
+      with:
+        name: web-dist
+        path: web/dist
+        if-no-files-found: error
+        retention-days: 3
+  wifi:
+    needs: page
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /tmp/browsers
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: npm
+    - uses: actions/download-artifact@v8
+      with:
+        name: web-dist
+        path: web/dist
+    - run: rustup toolchain install stable --profile minimal
+    - run: rustup default stable
+    - uses: Swatinem/rust-cache@v2
+    - run: cargo build --release --locked -p bumblebee-share
+    - run: npm ci
+    - run: npx playwright install --with-deps chromium firefox
+    - run: sudo env "PATH=$PATH" HOME=/root "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
+        WIFI_OTHER_PHONE=firefox npm run e2e:wifi -- probe --reporter=list
