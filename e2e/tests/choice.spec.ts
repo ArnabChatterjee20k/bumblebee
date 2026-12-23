@@ -257,6 +257,12 @@ test("devices that are away take one row, and the chosen one stays on the screen
   await expect(radio("Emil")).toBeChecked();
   await expect(radio("Emil")).toBeFocused();
   await expect(chooseFiles(phone)).toHaveAccessibleDescription("To Emil");
+  // Also when it moves up because it is back.
+  await away[2]?.page.goBack();
+  await expect(page.getByRole("button", { name: "Not here right now (2)" })).toBeVisible();
+  await expect(radio("Emil")).toBeChecked();
+  await expect(radio("Emil")).toBeFocused();
+  await away[2]?.leave();
   await page.getByRole("button", { name: /Not here right now/ }).click();
   await expect(radio("Emil")).toBeChecked();
   await expect(radio("Dora")).toHaveCount(0);

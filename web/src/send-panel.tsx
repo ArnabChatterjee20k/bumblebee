@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ChooseComputer } from "./choose-computer";
 import { onComputer } from "./device-name";
 import type { OutgoingFile, Peer } from "./direct";
@@ -164,10 +164,19 @@ export function SendPanel(props: {
 
   // One that was picked in the open fold keeps its place there until the fold is closed.
   const folded = foldAway(targets, target?.key === pickedInFold ? undefined : target?.key);
+  // Its row is another one when it moves into the fold or out of it, and the keyboard was on it.
+  const list = useRef<HTMLDivElement>(null);
+  const hadFocus = list.current?.querySelector("input:focus")?.id;
+  useLayoutEffect(() => {
+    if (hadFocus && document.activeElement === document.body) {
+      document.getElementById(hadFocus)?.focus({ preventScroll: true });
+    }
+  });
   const row = (option: Target) => (
     <label class="target" key={option.key}>
       <input
         type="radio"
+        id={`${id}-${option.key}-choice`}
         name={`${id}-target`}
         checked={option.key === target?.key}
         aria-labelledby={`${id}-${option.key}`}
@@ -202,7 +211,7 @@ export function SendPanel(props: {
             : "Open this page on your other device too. If it doesn’t show up here, tap “Add device”."}
         </p>
       ) : (
-        <div class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
+        <div ref={list} class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
           {targets.filter((option) => !folded.includes(option)).map(row)}
           {folded.length > 0 && (
             <button
