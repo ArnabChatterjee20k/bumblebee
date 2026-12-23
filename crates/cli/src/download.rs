@@ -11,6 +11,8 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::network::TakesItsTime;
+
 const BLOCK: u64 = 1024 * 1024;
 /// Characters RFC 8187 allows as they are.
 const PLAIN: AsciiSet = NON_ALPHANUMERIC
@@ -63,6 +65,7 @@ impl Download {
             stream(open(start)?, start, length, sent),
         )
             .into_response();
+        response.extensions_mut().insert(TakesItsTime);
         if status == StatusCode::PARTIAL_CONTENT {
             let range = format!("bytes {start}-{}/{}", start + length - 1, self.size);
             response.headers_mut().insert(
