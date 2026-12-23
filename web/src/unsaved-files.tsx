@@ -8,9 +8,12 @@ const PAGE = 100;
 /** A longer list is folded. */
 const FEW = 5;
 
-/** What the computer says about it now, for a page that finished sending a while ago. */
+/**
+ * What the computer says about it now, for a page that finished sending a while ago. Just after the
+ * end, the list is still from before and knows less than the page.
+ */
 export const latest = (transfer: Transfer, state: ServerState): Transfer =>
-  state.transfers.find(({ id }) => id === transfer.id) ?? transfer;
+  state.transfers.find(({ id, complete }) => complete && id === transfer.id) ?? transfer;
 
 /** What to say instead of "Saved" when files are missing in the save folder. Null when none are. */
 export function unsavedText(

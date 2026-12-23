@@ -3,7 +3,7 @@ import type { ServerState, Transfer } from "./api";
 import { latest, unsavedText } from "./unsaved-files";
 
 const transfer = (files: number, problems: number) =>
-  ({ id: "t", sender: "phone", files, problems }) as Transfer;
+  ({ id: "t", sender: "phone", files, problems, complete: true }) as Transfer;
 const state = (id: string, transfers: Transfer[] = []) =>
   ({ me: { id }, computer: "desk", transfers }) as unknown as ServerState;
 
@@ -26,4 +26,9 @@ test("a page that sent them hears when it worked later", () => {
   const sent = transfer(5, 2);
   expect(latest(sent, state("phone", [transfer(5, 0)])).problems).toBe(0);
   expect(latest(sent, state("phone")).problems).toBe(2);
+});
+
+test("a list from before the end does not hide what could not be saved", () => {
+  const before = { ...transfer(5, 0), complete: false };
+  expect(latest(transfer(5, 2), state("phone", [before])).problems).toBe(2);
 });
