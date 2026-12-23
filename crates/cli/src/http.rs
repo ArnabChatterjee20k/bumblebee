@@ -69,7 +69,6 @@ pub struct Options {
 }
 
 pub struct Server {
-    /// Named after this save folder, because browsers share cookies between the ports of a computer.
     session_cookie: String,
     options: Options,
     store: Store,
@@ -112,7 +111,7 @@ impl Server {
             }
         };
         Ok(Arc::new(Self {
-            session_cookie: format!("bumblebee_session_{server_id}"),
+            session_cookie: auth::cookie_name(&server_id, options.tls),
             options,
             store,
             access: Mutex::new(Access::new(pin)),
@@ -267,10 +266,10 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
     let introduce = async move |ConnectInfo(from): ConnectInfo<SocketAddr>,
                                 headers: HeaderMap,
                                 upgrade: WebSocketUpgrade| {
-        let address = trust_proxy
-            .then(|| forwarded_for(&headers))
-            .flatten()
-            .unwrap_or(from.ip());
+        let address = match trust_proxy {
+            true => forwarded_for(&headers),
+            false => Some(from.ip()),
+        };
         introductions.connect(upgrade, address, None)
     };
     let info = async || Json(info("introducer", "bumblebee", false));
@@ -284,7 +283,11 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
 /// The last address in the list is the one our own proxy added; visitors can make up the rest.
 fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     let list = headers.get_all("x-forwarded-for").iter().next_back()?;
-    list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+    let address = list.to_str().ok()?.rsplit(',').next()?.trim();
+    // Some proxies add the port.
+    let with_port = || Some(address.parse::<SocketAddr>().ok()?.ip());
+    let bare = address.trim_start_matches('[').trim_end_matches(']');
+    bare.parse().ok().or_else(with_port)
 }
 
 fn with_web_app(api: Router) -> Router {
@@ -591,6 +594,14 @@ async fn files(
         .await
 }
 
+/// A finished file that was moved or deleted since is simply not there any more.
+fn missing_file(error: std::io::Error) -> ApiError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => ApiError::NOT_FOUND,
+        _ => error.into(),
+    }
+}
+
 async fn file(
     State(server): State<Arc<Server>>,
     Paired(me): Paired,
@@ -602,7 +613,7 @@ async fn file(
             s.readable(&me, &id)?;
             let found = s.store.downloads(&id, Some(index))?.pop();
             let found = found.ok_or(ApiError::NOT_FOUND)?;
-            let mut file = File::open(&found.location)?;
+            let mut file = File::open(&found.location).map_err(missing_file)?;
             let metadata = file.metadata()?;
             let changed = metadata.modified()?.duration_since(UNIX_EPOCH);
             let changed = changed.map_or(0, |d| d.as_nanos());
@@ -635,7 +646,7 @@ async fn zip(
             if !transfer.complete {
                 return Err(ApiError::Invalid("These files are still arriving.".into()));
             }
-            let mut zip = Arc::new(Zip::new(s.store.downloads(&id, None)?)?);
+            let mut zip = Arc::new(Zip::new(s.store.downloads(&id, None)?).map_err(missing_file)?);
             // Keep the one we had, with its checksums, as long as no file changed.
             match lock(&s.zips).entry(id) {
                 Entry::Occupied(mut known) => {
@@ -694,9 +705,11 @@ async fn remove_device(
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
-            s.store.remove_device(&id)?;
+            let removed = s.store.remove_device(&id);
+            // Its open connection ends even if the store had trouble.
             lock(&s.last_seen).remove(&id);
             s.introductions.remove_device(&id);
+            removed?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -711,12 +724,31 @@ async fn introduce_paired(
     server
         .introductions
         .clone()
-        .connect(upgrade, from.ip(), Some(me.id))
+        .connect(upgrade, Some(from.ip()), Some(me.id))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Browsers do not let a page on http replace a cookie that was set over https.
+    #[test]
+    fn http_and_https_use_different_cookies() {
+        let folder = tempfile::tempdir().unwrap();
+        let cookie = |tls| {
+            let options = Options {
+                name: "desk".into(),
+                port: 0,
+                pin: PinChoice::Kept,
+                tls,
+                discovery: None,
+            };
+            let store = Store::open(folder.path()).unwrap();
+            Server::new(store, options).unwrap().session_cookie.clone()
+        };
+        assert_eq!(cookie(false), cookie(false));
+        assert_ne!(cookie(false), cookie(true));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn an_upload_that_stops_is_given_up_but_a_slow_one_is_not() {
