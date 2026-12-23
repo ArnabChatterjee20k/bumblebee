@@ -118,6 +118,13 @@ pub fn session_of<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a s
         .find_map(|(name, value)| (name == cookie_name).then_some(value))
 }
 
+/// Browsers share cookies between the ports of a computer, so each save folder has its own. They
+/// also keep a cookie set over https from being used or replaced over http, so that has another.
+pub fn cookie_name(server_id: &str, tls: bool) -> String {
+    let kind = if tls { "secure_session" } else { "session" };
+    format!("bumblebee_{kind}_{server_id}")
+}
+
 pub fn session_cookie(name: &str, session: &str, secure: bool) -> String {
     let secure = if secure { "; Secure" } else { "" };
     format!("{name}={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age={YEAR}{secure}")
