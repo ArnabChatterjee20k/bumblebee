@@ -1,0 +1,152 @@
+import { useCallback, useEffect, useState } from "preact/hooks";
+import { type AddressLink, takeAddressLink } from "./address-link";
+import { type Credentials, getInfo, type Info } from "./api";
+import { loadName, saveName } from "./device-name";
+import { createDirect } from "./direct";
+import { Home } from "./home";
+import { useChanges } from "./observable";
+import { Pairing } from "./pairing";
+import { Session } from "./session";
+import { errorText } from "./ui";
+
+const RETRY_MS = 2000;
+
+export function App() {
+  const [info, setInfo] = useState<Info | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const load = () =>
+      getInfo().then(setInfo, (error) => {
+        setProblem(errorText(error));
+        timer = setTimeout(load, RETRY_MS);
+      });
+    void load();
+    return () => clearTimeout(timer);
+  }, []);
+  if (!info) return <Splash text={problem} />;
+  return info.mode === "server" ? <ServerApp info={info} /> : <IntroducerApp />;
+}
+
+const Splash = ({ text }: { text: string | null }) => (
+  <main class="splash">
+    <img src="/icon.svg" alt="bumblebee" />
+    <p class="splash-text" role="status">
+      {text}
+    </p>
+  </main>
+);
+
+const useDirect = (computer?: string) =>
+  useState(() => createDirect({ name: loadName(computer) }))[0];
+
+/** Handles the link this page was opened with, also when a new one is opened in the same tab. */
+function useAddressLink(open: (link: AddressLink) => void): void {
+  useEffect(() => {
+    const check = () => {
+      const link = takeAddressLink();
+      if (link) open(link);
+    };
+    check();
+    addEventListener("hashchange", check);
+    return () => removeEventListener("hashchange", check);
+  }, [open]);
+}
+
+function ServerApp({ info }: { info: Info }) {
+  const [session] = useState(() => new Session());
+  const direct = useDirect(info.name);
+  const [pinRequired, setPinRequired] = useState(info.pinRequired);
+  // What to pair with once the server says it does not know us.
+  const [credentials, setCredentials] = useState<Credentials | null>(info.pinRequired ? null : {});
+  const [room, setRoom] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useChanges(session);
+  const { state, signedOut } = session;
+  const ready = state !== null && !signedOut;
+
+  const openLink = useCallback(({ kind, secret }: AddressLink) => {
+    if (kind === "pair") setRoom(secret);
+    else setCredentials({ [kind]: secret });
+  }, []);
+  useAddressLink(openLink);
+  useEffect(() => session.start(), []);
+
+  useEffect(() => {
+    // The owner link also upgrades a device that is already paired.
+    if (!credentials || !(signedOut || (ready && credentials.owner))) return;
+    setCredentials(null);
+    session.pair(state?.me.name ?? loadName(), credentials).catch((error) => {
+      const linkFailed = "This link no longer works. Enter the PIN instead.";
+      setProblem(credentials.join || credentials.owner ? linkFailed : errorText(error));
+    });
+  }, [credentials, signedOut, ready]);
+
+  useEffect(() => {
+    if (signedOut) {
+      direct.stop();
+      getInfo().then(
+        (latest) => setPinRequired(latest.pinRequired),
+        () => {},
+      );
+    }
+    if (ready) direct.start();
+  }, [ready, signedOut]);
+
+  useEffect(() => {
+    if (ready) direct.setName(state.me.name);
+  }, [ready, state?.me.name]);
+
+  useEffect(() => {
+    if (!ready || !room) return;
+    setRoom(null);
+    void direct.useLink(room);
+  }, [ready, room]);
+
+  if (signedOut && !credentials) {
+    return (
+      <Pairing
+        key={problem}
+        computer={info.name}
+        pinRequired={pinRequired}
+        name={loadName()}
+        problem={problem}
+        onPair={(name, typed) => session.pair(name, typed)}
+      />
+    );
+  }
+  if (!ready) return <Splash text={session.reachable ? null : `Looking for ${info.name}…`} />;
+  return (
+    <Home
+      session={session}
+      direct={direct}
+      name={state.me.name}
+      onRename={(name) => session.rename(name)}
+    />
+  );
+}
+
+function IntroducerApp() {
+  const direct = useDirect();
+  const [name, setName] = useState(loadName);
+  const openLink = useCallback(({ kind, secret }: AddressLink) => {
+    if (kind === "pair") void direct.useLink(secret);
+  }, []);
+  useEffect(() => {
+    direct.start();
+    return () => direct.stop();
+  }, []);
+  useAddressLink(openLink);
+  return (
+    <Home
+      session={null}
+      direct={direct}
+      name={name}
+      onRename={async (changed) => {
+        saveName(changed);
+        direct.setName(changed);
+        setName(changed);
+      }}
+    />
+  );
+}

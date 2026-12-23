@@ -1,3 +1,5 @@
+import { DirectMode } from "./direct";
+
 /**
  * Direct mode: devices send to each other over WebRTC. See docs/protocol.md.
  *
@@ -85,4 +87,6 @@ export interface Direct {
   dismiss(id: string): Promise<void>;
 }
 
-// createDirect(options: { name: string }): Direct
+export function createDirect({ name }: { name: string }): Direct {
+  return new DirectMode(name);
+}

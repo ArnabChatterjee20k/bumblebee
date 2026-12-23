@@ -1,0 +1,215 @@
+import "fake-indexeddb/auto";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { CHUNK_SIZE } from "../chunk";
+import { DirectMode } from "./direct";
+import type { DirectTransfer } from "./index";
+import { withAddress } from "./lane";
+import { Store } from "./store";
+import { FakePeerConnection, FakeServer } from "./testing";
+
+let server: FakeServer;
+let downloads: { content: Blob; name: string }[];
+let started: DirectMode[];
+let databases = 0;
+
+beforeEach(() => {
+  server = new FakeServer();
+  downloads = [];
+  started = [];
+  FakePeerConnection.reachable = true;
+  vi.stubGlobal("WebSocket", server.socketClass);
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+});
+
+afterEach(() => {
+  for (const device of started) device.stop();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const eventually = (check: () => void | Promise<void>) =>
+  vi.waitFor(check, { timeout: 8000, interval: 2 });
+
+function start(name: string, store = new Store(`direct${++databases}`)) {
+  const device = new DirectMode(name, store, (content, name) => {
+    downloads.push({ content, name });
+    return () => {};
+  });
+  device.start();
+  started.push(device);
+  const first = (): DirectTransfer => {
+    const [transfer] = device.state.transfers;
+    if (!transfer) throw new Error("no transfer");
+    return transfer;
+  };
+  return { device, store, first, is: (status: string) => expect(first().status).toBe(status) };
+}
+
+async function twoDevices() {
+  const phone = start("Phone");
+  const tablet = start("Tablet");
+  await eventually(() => expect(phone.device.state.peers[0]?.name).toBe("Tablet"));
+  const tabletId = () => phone.device.state.peers[0]?.id ?? "";
+  return { phone, tablet, tabletId };
+}
+
+const file = (path: string, size: number) => ({
+  path,
+  file: new File([new Uint8Array(size).fill(7)], path, { lastModified: 1 }),
+});
+
+test("devices see each other and send a file", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const seen: string[] = [];
+  phone.device.subscribe(() => seen.push(phone.device.state.transfers[0]?.status ?? ""));
+  await phone.device.send(tabletId(), [file("a.txt", 10)]);
+  await eventually(() => tablet.is("waiting"));
+  expect(tablet.first()).toMatchObject({ direction: "receive", peer: { name: "Phone" }, size: 10 });
+  expect(tablet.first().checkNumber).toMatch(/^\d{6}$/);
+  expect(phone.first().checkNumber).toBe(tablet.first().checkNumber);
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("done"));
+  await eventually(() => tablet.is("done"));
+  expect(downloads).toMatchObject([{ name: "a.txt", content: { size: 10 } }]);
+  expect(new Set(seen)).toEqual(new Set(["connecting", "waiting", "active", "done"]));
+  await tablet.device.dismiss(tablet.first().id);
+  expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test("a lost connection comes back by itself, also under new peer ids", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  for (const socket of [...server.sockets]) socket.close();
+  for (const connection of FakePeerConnection.all) connection.cut();
+  await eventually(() => phone.is("done"));
+  await eventually(() => tablet.is("done"));
+  expect(downloads).toMatchObject([{ content: { size: 4 * CHUNK_SIZE } }]);
+  expect(phone.device.state.transfers).toHaveLength(1);
+  expect(tablet.device.state.transfers).toHaveLength(1);
+  expect(phone.first().peer.id).toBe(tabletId());
+});
+
+test("after the receiver reloads its page, the sender finds it and it asks again", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  const reloaded = start("Tablet", tablet.store);
+  await eventually(() => reloaded.is("waiting"));
+  await eventually(() => expect(reloaded.first().transferred).toBeGreaterThan(0));
+  await reloaded.device.accept(reloaded.first().id);
+  await eventually(() => phone.is("done"));
+  await eventually(() => reloaded.is("done"));
+});
+
+test("choosing the same files again replaces the row", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => phone.is("waiting"));
+  await eventually(() => tablet.is("waiting"));
+  expect(phone.device.state.transfers).toHaveLength(1);
+  expect(tablet.device.state.transfers).toHaveLength(1);
+});
+
+test("a PIN guards the receiver, with five tries across connections", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await tablet.device.setReceivePin("2468");
+  expect(await tablet.device.getReceivePin()).toBe("2468");
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => phone.is("pinNeeded"));
+  expect(phone.first().message).toBeNull();
+  expect(tablet.device.state.transfers).toEqual([]);
+  phone.device.submitPin(phone.first().id, "0000");
+  await eventually(() => expect(phone.first().message).toMatch(/not right/));
+  phone.device.submitPin(phone.first().id, "2468");
+  await eventually(() => tablet.is("waiting"));
+
+  for (let i = 0; i < 4; i++) {
+    await phone.device.send(tabletId(), [file(`b${i}`, 5)]);
+    await eventually(() => phone.is("pinNeeded"));
+    phone.device.submitPin(phone.first().id, "0000");
+    await eventually(() => phone.is(i < 3 ? "pinNeeded" : "declined"));
+  }
+  await phone.device.send(tabletId(), [file("c", 5)]);
+  await eventually(() => phone.is("declined"));
+  await tablet.device.setReceivePin(null);
+  await phone.device.send(tabletId(), [file("d", 5)]);
+  await eventually(() => phone.is("waiting"));
+});
+
+test("a code pairs two devices until one forgets the other", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  expect(phone.device.state.peers[0]?.paired).toBe(false);
+  await expect(tablet.device.useCode("111111")).rejects.toThrow("Wrong code.");
+  const { code, link } = await phone.device.createCode();
+  expect(link).toBe("http://bee/#pair=a-room-from-a-code");
+  await tablet.device.useCode(`${code.slice(0, 3)} ${code.slice(3)}`);
+  await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
+  await eventually(async () => expect((await phone.store.rooms())[0]?.used).toBe(true));
+  await phone.device.unpair(tabletId());
+  await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(false));
+  expect(await phone.store.rooms()).toEqual([]);
+  await expect(phone.device.useLink("too short")).rejects.toThrow(/link/);
+});
+
+test("devices that cannot reach each other", async () => {
+  FakePeerConnection.reachable = false;
+  const { phone, tablet, tabletId } = await twoDevices();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await vi.advanceTimersByTimeAsync(21_000);
+  phone.is("failed");
+  expect(phone.first().message).toMatch(/use a computer running bumblebee/);
+  expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test("a browser without WebRTC", async () => {
+  const { phone, tabletId } = await twoDevices();
+  vi.stubGlobal("RTCPeerConnection", undefined);
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/Use another browser/);
+});
+
+test("old transfers and unused rooms are cleaned up", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const store = new Store(`direct${++databases}`);
+  const reconnect = { tag: "", secret: "" };
+  const put = async (id: string, age: number, downloaded: boolean) => {
+    await store.putTransfer({ id, reconnect, updated: now - age, downloaded });
+    await store.putChunks(id, [{ file: 0, chunk: 0, data: new Uint8Array(1) }]);
+  };
+  await put("new", 6 * day, false);
+  await put("old", 8 * day, false);
+  await put("fresh download", 60_000, true);
+  await put("old download", day, true);
+  await store.putRoom({ room: "met", created: 0, used: true });
+  await store.putRoom({ room: "never met", created: 0, used: false });
+  await store.cleanUp(now);
+  expect((await store.transfers()).map(({ id }) => id)).toEqual(["fresh download", "new"]);
+  expect((await store.arrived("old")).chunks.size).toBe(0);
+  expect((await store.arrived("new")).chunks.size).toBe(1);
+  expect((await store.rooms()).map(({ room }) => room)).toEqual(["met"]);
+});
+
+test("a hidden address is replaced by the one the server sees", () => {
+  const candidate = "candidate:1 1 udp 2113937151 1f4-5a.local 53124 typ host generation 0";
+  expect(withAddress({ candidate, sdpMid: "0" }, "192.168.1.7")).toEqual({
+    candidate: "candidate:1 1 udp 2113937151 192.168.1.7 53124 typ host generation 0",
+    sdpMid: "0",
+  });
+  expect(withAddress({ candidate: candidate.replace("1f4-5a.local", "10.0.0.1") }, "x")).toBeNull();
+});

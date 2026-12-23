@@ -1,0 +1,167 @@
+import { useEffect, useState } from "preact/hooks";
+import { forgetDevice, type ServerState, type Settings, setPin } from "./api";
+import type { Direct } from "./direct";
+import type { Session } from "./session";
+import { ConfirmButton, Dialog, errorText, FieldForm } from "./ui";
+
+const MIN_PIN = 4;
+const MAX_PIN = 12;
+
+function checkPin(pin: string): string {
+  if (pin.length < MIN_PIN) throw new Error(`Use at least ${MIN_PIN} characters.`);
+  return pin;
+}
+
+export function SettingsDialog(props: {
+  session: Session | null;
+  direct: Direct;
+  name: string;
+  settings: Settings | null;
+  onRename: (name: string) => Promise<void>;
+  onSettings: (settings: Settings) => void;
+  onClose: () => void;
+}) {
+  const { session, direct, settings } = props;
+  const state = session?.state ?? null;
+  return (
+    <Dialog title="Settings" onClose={props.onClose}>
+      <FieldForm
+        label="This device’s name"
+        value={props.name}
+        action="Save"
+        done="Saved"
+        maxLength={60}
+        onSubmit={props.onRename}
+      />
+      {state && settings && (
+        <PinSetting
+          label={`PIN to connect to ${state.computer}`}
+          hint="New devices have to enter it. Devices that are already connected stay connected."
+          offHint="Anyone on this Wi-Fi can connect."
+          pin={settings.pin}
+          onChange={async (pin) => props.onSettings(await setPin(pin))}
+        />
+      )}
+      <ReceivePin direct={direct} />
+      {session && state?.me.owner && <ConnectedDevices session={session} state={state} />}
+      {!session && <RememberedDevices direct={direct} />}
+    </Dialog>
+  );
+}
+
+function PinSetting(props: {
+  label: string;
+  hint: string;
+  offHint: string;
+  pin: string | null;
+  onChange: (pin: string | null) => Promise<void>;
+}) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const turnOff = () => {
+    setProblem(null);
+    props.onChange(null).catch((error) => setProblem(errorText(error)));
+  };
+  return (
+    <section class="pin-setting">
+      <FieldForm
+        key={props.pin}
+        label={props.label}
+        hint={props.pin ? props.hint : `Off. ${props.offHint}`}
+        value={props.pin ?? ""}
+        action={props.pin ? "Change" : "Turn on"}
+        maxLength={MAX_PIN}
+        onSubmit={(pin) => props.onChange(checkPin(pin))}
+      />
+      {props.pin && (
+        <button type="button" class="button quiet flush" onClick={turnOff}>
+          Turn off PIN
+        </button>
+      )}
+      {problem && (
+        <p class="error" role="alert">
+          {problem}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function ReceivePin({ direct }: { direct: Direct }) {
+  const [pin, setPin] = useState<string | null>(null);
+  useEffect(() => {
+    void direct.getReceivePin().then(setPin);
+  }, [direct]);
+  return (
+    <PinSetting
+      label="PIN to send to this device directly"
+      hint="You are still asked before anything is saved."
+      offHint="You are asked before anything is saved."
+      pin={pin}
+      onChange={async (changed) => {
+        await direct.setReceivePin(changed);
+        setPin(changed);
+      }}
+    />
+  );
+}
+
+function ConnectedDevices({ session, state }: { session: Session; state: ServerState }) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const others = state.devices.filter(({ id }) => id !== state.me.id);
+  const forget = (id: string) =>
+    forgetDevice(id)
+      .then(() => session.refresh())
+      .catch((error) => setProblem(errorText(error)));
+  return (
+    <DeviceRows
+      title="Connected devices"
+      empty="No other devices yet."
+      devices={others}
+      problem={problem}
+      onForget={forget}
+    />
+  );
+}
+
+function RememberedDevices({ direct }: { direct: Direct }) {
+  const [problem, setProblem] = useState<string | null>(null);
+  return (
+    <DeviceRows
+      title="Remembered devices"
+      empty="None are here right now."
+      devices={direct.state.peers.filter(({ paired }) => paired)}
+      problem={problem}
+      onForget={(id) => direct.unpair(id).catch((error) => setProblem(errorText(error)))}
+    />
+  );
+}
+
+const DeviceRows = (props: {
+  title: string;
+  empty: string;
+  devices: { id: string; name: string }[];
+  problem: string | null;
+  onForget: (id: string) => void;
+}) => (
+  <section>
+    <h3>{props.title}</h3>
+    {props.devices.length === 0 && <p class="hint">{props.empty}</p>}
+    <ul class="rows">
+      {props.devices.map(({ id, name }) => (
+        <li key={id} aria-label={name}>
+          <span class="untrusted">{name}</span>
+          <ConfirmButton
+            label="Forget"
+            question="Forget it?"
+            onConfirm={() => props.onForget(id)}
+          />
+        </li>
+      ))}
+    </ul>
+    {props.problem && (
+      <p class="error" role="alert">
+        {props.problem}
+      </p>
+    )}
+  </section>
+);

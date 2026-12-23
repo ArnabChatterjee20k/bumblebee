@@ -1,0 +1,117 @@
+import type { Recipient, ServerState } from "./api";
+import type { Peer } from "./direct";
+
+/** Someone files can be sent to, through the computer, directly, or both. */
+export interface Target {
+  key: string;
+  kind: "computer" | "device" | "everyone";
+  name: string;
+  recipient: Recipient | null;
+  peerId: string | null;
+  online: boolean;
+}
+
+const named = <T extends { name: string }>(list: T[], name: string) =>
+  list.filter((item) => item.name === name);
+
+/**
+ * One entry per real device. The server and direct mode use different ids, so a device and a peer
+ * are joined by name, but only when no other device or peer has it.
+ */
+export function listTargets(state: ServerState | null, peers: Peer[]): Target[] {
+  if (!state) return tellApart(peers.map(directTarget));
+  const others = state.devices.filter((device) => device.id !== state.me.id);
+  const twin = (name: string) => {
+    const matches = named(peers, name);
+    return matches.length === 1 && named(others, name).length === 1 ? matches[0] : undefined;
+  };
+  // The page open on the computer itself is not a second place to send to.
+  const owners = others.filter((device) => device.owner);
+  const onComputer = owners.find(({ name }) => twin(name)) ?? owners[0];
+  const devices = others
+    .filter((device) => device !== onComputer)
+    .map(
+      (device): Target => ({
+        key: `device:${device.id}`,
+        kind: device.owner ? "computer" : "device",
+        name: device.name,
+        recipient: { kind: "device", id: device.id },
+        peerId: twin(device.name)?.id ?? null,
+        online: device.online || twin(device.name) !== undefined,
+      }),
+    )
+    // Pages on the computer come last.
+    .sort((a, b) => Number(a.kind === "computer") - Number(b.kind === "computer"));
+  const computer: Target = {
+    key: COMPUTER,
+    kind: "computer",
+    name: state.computer,
+    recipient: { kind: "computer" },
+    peerId: (onComputer && twin(onComputer.name)?.id) ?? null,
+    online: true,
+  };
+  const everyone: Target = {
+    key: "everyone",
+    kind: "everyone",
+    name: "Everyone",
+    recipient: { kind: "everyone" },
+    peerId: null,
+    online: true,
+  };
+  // A single peer with our own name is this device in another tab.
+  const ownPeers = named(peers, state.me.name);
+  const ownTab = ownPeers.length === 1 && named(others, state.me.name).length === 0;
+  const used = new Set([computer, ...devices].map(({ peerId }) => peerId));
+  const directOnly = peers
+    .filter((peer) => !used.has(peer.id) && !(ownTab && peer === ownPeers[0]))
+    .map(directTarget);
+  return tellApart([
+    computer,
+    ...devices,
+    ...directOnly,
+    ...(devices.length > 0 ? [everyone] : []),
+  ]);
+}
+
+export const COMPUTER = "computer";
+
+const directTarget = (peer: Peer): Target => ({
+  key: `peer:${peer.id}`,
+  kind: "device",
+  name: peer.name,
+  recipient: null,
+  peerId: peer.id,
+  online: true,
+});
+
+/** A short mark that a device with a common name also shows about itself. */
+export const mark = (id: string) => `#${id.slice(0, 4).toUpperCase()}`;
+
+function tellApart(targets: Target[]): Target[] {
+  return targets.map((target) => {
+    if (named(targets, target.name).length === 1) return target;
+    const id = target.recipient?.kind === "device" ? target.recipient.id : target.peerId;
+    return id ? { ...target, name: `${target.name} ${mark(id)}` } : target;
+  });
+}
+
+/** This device's name as others see it in their list. */
+export function ownName({ me, devices }: ServerState): string {
+  return named(devices, me.name).length > 1 ? `${me.name} ${mark(me.id)}` : me.name;
+}
+
+/** Keeps the choice while it exists. Peer ids change on every connection, so names help. */
+export function findTarget(targets: Target[], chosen: Target | null): Target | undefined {
+  if (!chosen) return undefined;
+  const same = targets.find((target) => target.key === chosen.key);
+  if (same || chosen.recipient) return same;
+  const matches = named(targets, chosen.name);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Phones usually send to the computer; the computer itself sends to a phone. */
+export function defaultTarget(targets: Target[], onComputer: boolean): Target | undefined {
+  if (!onComputer) return targets[0];
+  const devices = targets.filter((target) => target.kind === "device");
+  return devices.find((device) => device.online) ?? devices[0];
+}

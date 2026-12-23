@@ -1,0 +1,475 @@
+import { fileListHash } from "../chunk";
+import { Observable } from "../observable";
+import { Connection, type ConnectionSignal } from "./connection";
+import type { Direct, DirectState, OutgoingFile } from "./index";
+import { type IntroducedPeer, Introducer } from "./introducer";
+import { ControlStream } from "./link";
+import { MAX_FILES, type Offer, type ReconnectKey } from "./messages";
+import { PinGuard } from "./pin-guard";
+import { randomId } from "./random";
+import { type Download, Receiving } from "./receiving";
+import { download } from "./save";
+import { Sending } from "./sending";
+import { prove } from "./session";
+import { Store } from "./store";
+import { WakeLock } from "./wake-lock";
+
+/** What devices send each other through the introducer. */
+type Signal =
+  | ({ connection: string } & ConnectionSignal)
+  /** "Did we lose each other?" The tag is only known to the two devices of a transfer. */
+  | { looking: string }
+  | { here: string };
+
+const REDRAW_EVERY = 250;
+const LOOK_EVERY = 3000;
+const OFFER_TIMEOUT = 20_000;
+const PIN_TIMEOUT = 5 * 60_000;
+const MAX_ROOMS = 32;
+/** Connections and unanswered offers one device may have open here. */
+const MAX_PER_PEER = 20;
+
+export class DirectMode extends Observable implements Direct {
+  private readonly introducer = new Introducer({
+    greeting: () => ({ name: this.name, rooms: this.rooms }),
+    onChange: () => this.peersChanged(),
+    onSignal: (from, data) => this.receiveSignal(from, data as Signal),
+  });
+  private readonly connections = new Map<string, { peer: string; connection: Connection }>();
+  /** Incoming connections that have not become a transfer yet, by peer. */
+  private readonly arriving = new Map<string, number>();
+  /** Newest first, as shown. */
+  private transfers: (Sending | Receiving)[] = [];
+  private readonly seeking = new Set<Sending>();
+  private readonly pinGuard = new PinGuard();
+  private readonly wakeLock = new WakeLock();
+  private rooms: string[] = [];
+  private redraw: ReturnType<typeof setInterval> | undefined;
+  private look: ReturnType<typeof setInterval> | undefined;
+  private device: Promise<string> | null = null;
+
+  constructor(
+    private name: string,
+    private readonly store = new Store(),
+    private readonly downloadFile: Download = download,
+  ) {
+    super();
+  }
+
+  get state(): DirectState {
+    return {
+      online: this.introducer.online,
+      peers: this.introducer.peers.map(({ id, name, nearby, rooms }) => ({
+        id,
+        name,
+        nearby,
+        paired: rooms.some((room) => this.rooms.includes(room)),
+      })),
+      transfers: this.transfers.map((transfer) => transfer.snapshot),
+    };
+  }
+
+  start(): void {
+    if (this.look !== undefined) return;
+    this.look = setInterval(() => this.lookForLost(), LOOK_EVERY);
+    addEventListener("online", this.onWake);
+    addEventListener("pagehide", this.onPageHide);
+    document.addEventListener("visibilitychange", this.onWake);
+    this.store
+      .cleanUp()
+      .then(() => this.loadRooms())
+      .catch(() => {}) // without storage, devices nearby still work
+      .finally(() => {
+        if (this.look !== undefined) this.introducer.connect();
+      });
+  }
+
+  stop(): void {
+    clearInterval(this.look);
+    this.look = undefined;
+    removeEventListener("online", this.onWake);
+    removeEventListener("pagehide", this.onPageHide);
+    document.removeEventListener("visibilitychange", this.onWake);
+    this.introducer.disconnect();
+    this.dropConnections();
+  }
+
+  setName(name: string): void {
+    this.name = name;
+    this.introducer.greet();
+  }
+
+  setReceivePin(pin: string | null): Promise<void> {
+    return this.store.setSetting("pin", pin);
+  }
+
+  getReceivePin(): Promise<string | null> {
+    return this.store.setting("pin");
+  }
+
+  async createCode(): Promise<{ code: string; link: string }> {
+    const { code, room } = await this.introducer.createCode();
+    await this.useLink(room);
+    return { code, link: `${location.origin}/#pair=${room}` };
+  }
+
+  async useCode(code: string): Promise<void> {
+    const { room } = await this.introducer.useCode(code.replace(/\s/g, ""));
+    await this.useLink(room);
+  }
+
+  async useLink(room: string): Promise<void> {
+    if (!/^[\w-]{16,128}$/.test(room)) throw new Error("This link does not work. Make a new one.");
+    if (!this.rooms.includes(room)) {
+      await this.store.putRoom({ room, created: Date.now(), used: false });
+      await this.loadRooms();
+    }
+    this.introducer.greet();
+  }
+
+  async unpair(peerId: string): Promise<void> {
+    const shared = this.peer(peerId)?.rooms ?? [];
+    await this.store.deleteRooms(shared);
+    await this.loadRooms();
+    this.introducer.greet();
+  }
+
+  async send(peerId: string, files: OutgoingFile[]): Promise<void> {
+    const peer = this.peer(peerId);
+    if (!peer) throw new Error("That device is not connected any more.");
+    if (files.length === 0) throw new Error("There are no files to send.");
+    if (files.length > MAX_FILES) {
+      throw new Error(
+        `Send at most ${MAX_FILES.toLocaleString()} files at once. A zip of them works too.`,
+      );
+    }
+    const metas = files.map(({ path, file }) => ({
+      path,
+      size: file.size,
+      modified: file.lastModified,
+    }));
+    const transfer = await fileListHash(metas);
+    this.replaceEarlier(peer, transfer);
+    const sending = new Sending(
+      randomId(),
+      { id: peer.id, name: peer.name },
+      files,
+      transfer,
+      await this.deviceId(),
+      () => this.transferChanged(),
+    );
+    this.show(sending);
+    this.connect(sending, peer);
+  }
+
+  async accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void> {
+    await this.receiving(id)?.accept(folder);
+  }
+
+  decline(id: string): void {
+    this.receiving(id)?.decline();
+  }
+
+  submitPin(id: string, pin: string): void {
+    const transfer = this.transfer(id);
+    if (transfer instanceof Sending) transfer.submitPin(pin);
+  }
+
+  pause(id: string): void {
+    this.transfer(id)?.pause();
+  }
+
+  resume(id: string): void {
+    this.transfer(id)?.resume();
+  }
+
+  cancel(id: string): void {
+    this.transfer(id)?.cancel();
+  }
+
+  async dismiss(id: string): Promise<void> {
+    const transfer = this.transfer(id);
+    if (!transfer) return;
+    this.hide(transfer);
+    if (transfer instanceof Receiving) await transfer.dismiss();
+    else transfer.cancel();
+  }
+
+  // Sending
+
+  private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
+    try {
+      const connection = this.openConnection(randomId(), peer);
+      await connection.offer();
+      await connection.opened;
+      sending.peer = { id: peer.id, name: peer.name };
+      await sending.attach(new ControlStream(connection));
+    } catch (error) {
+      // While reconnecting there will be another try.
+      if (!sending.searchTag) sending.fail(error);
+    } finally {
+      this.seeking.delete(sending);
+    }
+  }
+
+  /** The same files to the same device continue, so an earlier row would be a second copy. */
+  private replaceEarlier(peer: IntroducedPeer, transfer: string): void {
+    for (const earlier of this.transfers) {
+      if (!(earlier instanceof Sending) || earlier.transfer !== transfer) continue;
+      const lostSameName = earlier.searchTag !== null && earlier.peer.name === peer.name;
+      if (earlier.peer.id !== peer.id && !lostSameName) continue;
+      earlier.cancel();
+      this.hide(earlier);
+    }
+  }
+
+  private lookForLost(): void {
+    for (const transfer of this.transfers) {
+      if (!(transfer instanceof Sending) || !transfer.searchTag) continue;
+      if (this.seeking.has(transfer)) continue;
+      for (const { id } of this.introducer.peers) {
+        this.sendSignal(id, { looking: transfer.searchTag });
+      }
+    }
+  }
+
+  private found(tag: string, peer: IntroducedPeer): void {
+    const sending = this.transfers.find((t) => t instanceof Sending && t.searchTag === tag);
+    if (!(sending instanceof Sending) || this.seeking.has(sending)) return;
+    this.seeking.add(sending);
+    this.connect(sending, peer);
+  }
+
+  // Receiving
+
+  private async answer(peer: IntroducedPeer, id: string, signal: ConnectionSignal): Promise<void> {
+    const open = this.arriving.get(peer.id) ?? 0;
+    const unanswered = this.transfers.filter(
+      (t) => t.peer.id === peer.id && t.status === "waiting",
+    );
+    if (open + unanswered.length >= MAX_PER_PEER) return;
+    this.arriving.set(peer.id, open + 1);
+    let connection: Connection | undefined;
+    try {
+      connection = this.openConnection(id, peer);
+      connection.receive(signal);
+      const control = new ControlStream(connection);
+      await connection.opened;
+      const offer = await within(OFFER_TIMEOUT, control.next());
+      if (offer?.type === "offer") await this.receiveOffer(peer, control, offer);
+      else control.close();
+    } catch {
+      connection?.drop(); // a stranger that does not follow the rules gets no attention
+    } finally {
+      const left = (this.arriving.get(peer.id) ?? 1) - 1;
+      if (left > 0) this.arriving.set(peer.id, left);
+      else this.arriving.delete(peer.id);
+    }
+  }
+
+  private async receiveOffer(
+    peer: IntroducedPeer,
+    control: ControlStream,
+    offer: Offer,
+  ): Promise<void> {
+    // The name of the transfer must fit its files, or stored chunks could be mixed up.
+    if (offer.transfer !== (await fileListHash(offer.files))) {
+      control.close();
+      return;
+    }
+    const id = `${offer.device}-${offer.transfer}`;
+    const key = await this.provenKey(id, control, offer);
+    const earlier = this.receiving(id);
+    if (key && earlier?.accepted) {
+      earlier.peer = { id: peer.id, name: peer.name };
+      earlier.continue(control).catch((error) => earlier.fail(error));
+      return;
+    }
+    if (!key && !(await this.checkPin([peer.id, offer.device], control))) return;
+    if (earlier) {
+      earlier.cancel();
+      this.hide(earlier);
+    }
+    // Nobody can fill the list with offers that came to nothing.
+    for (const old of this.transfers) {
+      if (old instanceof Receiving && old.peer.id === peer.id && old.ended && !old.accepted) {
+        this.hide(old);
+      }
+    }
+    const receiving = new Receiving(
+      id,
+      { id: peer.id, name: peer.name },
+      offer,
+      this.store,
+      this.downloadFile,
+      key,
+      () => this.transferChanged(),
+    );
+    this.show(receiving);
+    receiving.ask(control);
+  }
+
+  /** The reconnect key, when the sender shows that it knows it too. */
+  private async provenKey(
+    id: string,
+    control: ControlStream,
+    offer: Offer,
+  ): Promise<ReconnectKey | null> {
+    if (!offer.proof) return null;
+    const key = this.receiving(id)?.reconnectKey ?? (await this.store.transfer(id))?.reconnect;
+    return key && offer.proof === (await prove(key.secret, "sender", control)) ? key : null;
+  }
+
+  private async checkPin(names: string[], control: ControlStream): Promise<boolean> {
+    const pin = await this.getReceivePin();
+    if (pin === null) return true;
+    let wrong = false;
+    while (!this.pinGuard.isBlocked(names)) {
+      control.send({ type: "pinNeeded", wrong });
+      const answer = await within(PIN_TIMEOUT, control.next());
+      if (answer?.type !== "pin") {
+        control.close();
+        return false;
+      }
+      if (answer.pin === pin) return true;
+      this.pinGuard.countWrong(names);
+      wrong = true;
+    }
+    control.send({ type: "decline" });
+    control.close();
+    return false;
+  }
+
+  /** Someone lost us in the middle of a transfer. */
+  private async answerLooking(tag: string, peer: IntroducedPeer): Promise<void> {
+    const known =
+      this.transfers.some((t) => t instanceof Receiving && t.reconnectKey.tag === tag) ||
+      (await this.store.transfers()).some(({ reconnect }) => reconnect.tag === tag);
+    if (known) this.sendSignal(peer.id, { here: tag });
+  }
+
+  // Connections
+
+  private openConnection(id: string, peer: IntroducedPeer): Connection {
+    const connection: Connection = new Connection(
+      (signal) => this.sendSignal(peer.id, { connection: id, ...signal }),
+      peer.address,
+      () => this.connections.delete(id),
+    );
+    this.connections.set(id, { peer: peer.id, connection });
+    return connection;
+  }
+
+  private dropConnections(): void {
+    for (const { connection } of [...this.connections.values()]) connection.drop();
+  }
+
+  private sendSignal(to: string, signal: Signal): void {
+    this.introducer.signal(to, signal);
+  }
+
+  private receiveSignal(from: string, signal: Signal): void {
+    const peer = this.peer(from);
+    if (!peer || typeof signal !== "object" || signal === null) return;
+    if ("looking" in signal) this.answerLooking(signal.looking, peer).catch(() => {});
+    else if ("here" in signal) this.found(signal.here, peer);
+    else if ("connection" in signal) {
+      const known = this.connections.get(signal.connection);
+      if (known?.peer === from) known.connection.receive(signal);
+      else if (!known && "description" in signal) this.answer(peer, signal.connection, signal);
+    }
+  }
+
+  // Rooms and peers
+
+  private async loadRooms(): Promise<void> {
+    const rooms = await this.store.rooms();
+    rooms.sort((a, b) => Number(b.used) - Number(a.used) || b.created - a.created);
+    this.rooms = rooms.slice(0, MAX_ROOMS).map(({ room }) => room);
+  }
+
+  private peersChanged(): void {
+    const met = new Set(this.introducer.peers.flatMap(({ rooms }) => rooms));
+    this.markUsed(met).catch(() => {});
+    this.lookForLost();
+    this.changed();
+  }
+
+  private async markUsed(met: Set<string>): Promise<void> {
+    if (met.size === 0) return;
+    for (const room of await this.store.rooms()) {
+      if (!room.used && met.has(room.room)) await this.store.putRoom({ ...room, used: true });
+    }
+  }
+
+  private peer(id: string): IntroducedPeer | undefined {
+    return this.introducer.peers.find((peer) => peer.id === id);
+  }
+
+  private deviceId(): Promise<string> {
+    this.device ??= this.loadDeviceId();
+    return this.device;
+  }
+
+  private async loadDeviceId(): Promise<string> {
+    const known = await this.store.setting("device");
+    if (known) return known;
+    const device = randomId();
+    await this.store.setSetting("device", device);
+    return device;
+  }
+
+  // The list of transfers
+
+  private transfer(id: string): Sending | Receiving | undefined {
+    return this.transfers.find((transfer) => transfer.id === id);
+  }
+
+  private receiving(id: string): Receiving | undefined {
+    const transfer = this.transfer(id);
+    return transfer instanceof Receiving ? transfer : undefined;
+  }
+
+  private show(transfer: Sending | Receiving): void {
+    this.transfers = [transfer, ...this.transfers];
+    this.changed();
+  }
+
+  private hide(transfer: Sending | Receiving): void {
+    this.transfers = this.transfers.filter((other) => other !== transfer);
+    this.changed();
+  }
+
+  /** Something other than progress changed. Progress is shown by a timer. */
+  private transferChanged(): void {
+    const busy = this.transfers.some(({ status }) => status === "active" || status === "saving");
+    this.wakeLock.hold(busy);
+    if (busy) this.redraw ??= setInterval(() => this.showProgress(), REDRAW_EVERY);
+    else {
+      clearInterval(this.redraw);
+      this.redraw = undefined;
+    }
+    this.changed();
+  }
+
+  private showProgress(): void {
+    for (const transfer of this.transfers) transfer.measure();
+    this.changed();
+  }
+
+  private readonly onWake = () => {
+    if (document.visibilityState === "hidden") return;
+    this.introducer.hurry();
+    this.wakeLock.renew();
+  };
+
+  private readonly onPageHide = () => this.dropConnections();
+}
+
+async function within<T>(time: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("There was no answer in time.")), time);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
