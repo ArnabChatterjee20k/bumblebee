@@ -228,22 +228,38 @@ fn side_by_side(left: &[String], right: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Breaks a word only when it is longer than a line, as the name of a folder can be.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match lines.last_mut() {
-            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
-                line.push(' ');
-                line.push_str(word);
+            Some(line) if columns(line) + 1 + columns(word) <= width => line.push(' '),
+            _ => lines.push(String::new()),
+        }
+        for letter in word.chars() {
+            match lines.last_mut() {
+                Some(line) if columns(line) + columns_of(letter) <= width => line.push(letter),
+                _ => lines.push(letter.to_string()),
             }
-            _ => lines.push(word.to_string()),
         }
     }
     lines
 }
 
 fn rows_of(line: &str, width: usize) -> usize {
-    line.chars().count().div_ceil(width).max(1)
+    columns(line).div_ceil(width).max(1)
+}
+
+fn columns(text: &str) -> usize {
+    text.chars().map(columns_of).sum()
+}
+
+/// Chinese, Japanese and Korean characters and emoji take two columns.
+fn columns_of(letter: char) -> usize {
+    match letter {
+        '\u{1100}'..='\u{115f}' | '\u{2e80}'..='\u{ffff}' | '\u{1f000}'.. => 2,
+        _ => 1,
+    }
 }
 
 /// The QR code, two rows of modules to a line. Terminals are mostly dark, so the light modules are
@@ -328,6 +344,40 @@ mod tests {
                 assert!(shown.contains(part), "{part} is missing:\n{shown}");
             }
             assert_eq!(shown.contains("Your browser will warn"), scheme == "https");
+        }
+    }
+
+    #[test]
+    fn a_long_folder_beside_the_code_stays_in_its_column() {
+        let screen = Screen {
+            size: None,
+            with_code: true,
+        };
+        let size = Size {
+            width: 80,
+            height: 24,
+        };
+        let long = "a".repeat(80);
+        for folder in [
+            &long[..44],
+            &long,
+            "/家族/照片/从手机收到的文件/二〇二六年十二月",
+        ] {
+            let start = Start {
+                title: format!("bumblebee is already running for {folder}, and offers your files."),
+                saved_in: None,
+                ..start()
+            };
+            let shown = screen.compact(size, &invitation("http", "192.168.1.5"), &start);
+            let beside: Vec<_> = shown.lines().filter(|l| l.contains(['█', '▀'])).collect();
+            assert!(!beside.is_empty());
+            for line in beside {
+                // Chinese characters are two columns wide.
+                let wide = line.chars().filter(|c| ('一'..='龥').contains(c)).count();
+                assert!(line.chars().count() + wide <= 80, "{line}");
+            }
+            let shown: String = shown.split([' ', '\n', '█', '▀', '▄']).collect();
+            assert!(shown.contains(folder), "{shown}");
         }
     }
 
