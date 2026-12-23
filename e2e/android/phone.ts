@@ -22,7 +22,7 @@ interface Item {
   y: number;
 }
 
-/** An Android phone with Chrome, used through `adb`. */
+/** An emulated Android phone with Chrome, used through `adb`. */
 export class AndroidPhone {
   readonly problems: string[] = [];
   private browser: Browser | null = null;
@@ -166,8 +166,8 @@ export class AndroidPhone {
     await this.tap(name);
     await this.tap("Use this folder");
     await this.tap("Allow");
-    await wait(2000);
-    console.log(`--- allowed\n${await this.readScreen()}`);
+    // Chrome asks once more: “Upload 4 files to this site?”
+    await this.tap("Upload");
   }
 
   /** SHA-256 of a file on the phone, once it is there under its own name. */

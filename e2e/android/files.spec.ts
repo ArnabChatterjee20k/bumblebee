@@ -22,12 +22,10 @@ test("what Chrome on Android offers on plain http", async ({ android }) => {
     subtle: Boolean(crypto.subtle),
     randomUUID: "randomUUID" in crypto,
     clipboard: "clipboard" in navigator,
-    share: "share" in navigator,
-    browser: navigator.userAgent,
   }));
-  console.log(offers, await android.shell("dumpsys package com.android.chrome | grep versionName"));
+  console.log(await android.shell("dumpsys package com.android.chrome | grep -m1 versionName"));
   // If one of these turns up some day, the page has a better way that needs a test.
-  expect(offers).toMatchObject({
+  expect(offers).toEqual({
     secure: false,
     folderPicker: false,
     folderInput: true,

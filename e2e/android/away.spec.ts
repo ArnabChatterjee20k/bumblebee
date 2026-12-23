@@ -4,7 +4,7 @@ import { wait } from "./phone";
 import { expect, test } from "./test";
 
 const FILM = 10 * CHUNK;
-/** The film takes about a minute, so 20 seconds away are in the middle of it. */
+/** The film would take a minute, so 20 seconds away are in the middle of it. */
 const SLOW = 1_400_000;
 const AWAY = 20_000;
 /** For everything that isn't the film: polls, the page, headers. */
@@ -29,11 +29,22 @@ for (const how of ["screen off", "another app"] as const) {
     await android.chooseFiles(["film.mp4"]);
     await expect.poll(stored).toBeGreaterThanOrEqual(2 * CHUNK);
     const left = await stored();
-    await android.away(how, () => wait(AWAY));
+    await android.away(how, async () => {
+      await wait(AWAY);
+      const uid = /\d+/.exec(
+        await android.shell("pm list packages -U com.android.chrome | sed s/.*uid://"),
+      )?.[0];
+      console.log(
+        await android.shell(
+          `dumpsys netpolicy | grep -E "UID=${uid}|uid=${uid}|${uid}:" | head -20; dumpsys activity processes | grep -E "Proc # .*chrome" | head`,
+        ),
+      );
+    });
     const back = await stored();
     const sentBefore = road.up;
     console.log(`${how}: ${left / MIB} MiB there when leaving, ${back / MIB} when back`);
     expect(back).toBeLessThan(FILM);
+    road.bytesPerSecond = Number.POSITIVE_INFINITY;
 
     await expect(android.device.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`, {
       timeout: 90_000,
@@ -64,6 +75,7 @@ for (const how of ["screen off", "another app"] as const) {
     const back = road.down - before;
     console.log(`${how}: ${left / MIB} MiB there when leaving, ${back / MIB} when back`);
     expect(back).toBeLessThan(FILM);
+    road.bytesPerSecond = Number.POSITIVE_INFINITY;
 
     expect(await android.hashDownload("film.mp4", 90_000)).toBe(await hashFile(film));
     expect(road.down - before).toBeLessThan(FILM + EXTRA);
@@ -80,18 +92,18 @@ for (const how of ["screen off", "another app"] as const) {
     await laptop.pair(server.address, PIN);
     const film = await makeFile(scratch, "film.mp4", FILM);
     await laptop.sendTo("Anna’s phone", "Directly");
-    await laptop.stallDirectAfter(3 * CHUNK);
+    await laptop.stallDirectAfter(3.5 * CHUNK);
     await laptop.chooseFiles(film);
     const card = bare.device.transfer("film.mp4");
     await card.getByRole("button", { name: "Accept", exact: true }).click();
-    await expect.poll(() => laptop.sentDirectly()).toBeGreaterThan(3 * CHUNK);
-    await bare.away(how, async () => {
-      await wait(AWAY);
-      console.log(`${how}, laptop: ${await laptop.transfer("film.mp4").innerText()}`);
-      await laptop.letDirectGoOn();
-    });
-    console.log(`${how}, phone: ${await bare.device.transfer("film.mp4").innerText()}`);
-    expect(await bare.hashDownload("film.mp4", 60_000)).toBe(await hashFile(film));
-    expect(await laptop.sentDirectly()).toBeLessThan(FILM + EXTRA);
+    await expect.poll(() => bare.device.progress("film.mp4")).toBe(30);
+    await bare.away(how, () => wait(AWAY));
+    const before = await laptop.sentDirectly();
+    console.log(`${how}: ${await laptop.transfer("film.mp4").innerText()}`);
+    await laptop.letDirectGoOn();
+
+    expect(await bare.hashDownload("film.mp4", 90_000)).toBe(await hashFile(film));
+    await expect(laptop.transfer("film.mp4")).toContainText("Anna’s phone has it");
+    expect((await laptop.sentDirectly()) - before).toBeLessThan(FILM - 3 * CHUNK + EXTRA);
   });
 }

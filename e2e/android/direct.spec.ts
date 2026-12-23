@@ -1,7 +1,6 @@
 import { join } from "node:path";
 import { contentsOf, hashFile, inFolder, makeFile, makeFiles, unzip } from "../support/files";
 import { PIN } from "../support/test";
-import { wait } from "./phone";
 import { expect, test } from "./test";
 
 test("a file and a folder sent directly from a computer's browser end up in Downloads", async ({
@@ -28,11 +27,6 @@ test("a file and a folder sent directly from a computer's browser end up in Down
   await laptop.chooseFolder(trip);
   const folder = bare.device.transfer("Goa trip");
   await folder.getByRole("button", { name: "Accept", exact: true }).click();
-  await wait(8000);
-  console.log(
-    `--- before Keep: phone\n${await folder.innerText()}\n--- laptop\n${await laptop.transfer("Goa trip").innerText()}`,
-  );
-  console.log(await bare.readScreen(), await bare.shell("ls -la /sdcard/Download"));
   await bare.tap("Keep");
   const zip = await bare.pullDownload("Goa trip.zip", scratch);
   expect(await unzip(zip, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
