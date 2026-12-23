@@ -1,5 +1,6 @@
 import { fileListHash } from "../chunk";
 import { Observable } from "../observable";
+import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
@@ -39,6 +40,8 @@ export class DirectMode extends Observable implements Direct {
     onSignal: (from, data) => this.receiveSignal(from, data as Signal),
   });
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
+  /** For every transfer that is being connected. */
+  private readonly chosen = new Map<Sending, ChosenDevice>();
   /** Incoming connections that have not become a transfer yet, by peer. */
   private readonly arriving = new Map<string, number>();
   /** While offers of a transfer wait for an earlier try to stop: the last one that came. */
@@ -220,15 +223,26 @@ export class DirectMode extends Observable implements Direct {
       if (!sending.searchTag) sending.fail(error);
     } finally {
       this.seeking.delete(sending);
+      this.chosen.delete(sending);
     }
   }
 
   /** A lost signal or a hiccup of the browser stops a connection from forming. So this tries again. */
   private async reach(sending: Sending, peer: IntroducedPeer): Promise<Connection> {
+    const chosen = new ChosenDevice(peer, this.ownRoom, this.introducer.peers);
+    this.chosen.set(sending, chosen);
     for (let tries = 1; ; tries++) {
-      const { id, name, address } = this.current(peer);
+      const { peers } = this.introducer;
+      // An empty list says nothing: this page may just be connecting to the server again.
+      const now = peers.length > 0 ? chosen.find(peers) : peer;
+      if (!now) {
+        throw new Error(
+          `The connection to ${peer.name} was interrupted. Choose it again, so that the files go to the right device.`,
+        );
+      }
+      const { id, name } = now;
       try {
-        const connection = this.openConnection(randomId(), { ...peer, id, address });
+        const connection = this.openConnection(randomId(), now);
         await connection.offer();
         await connection.opened;
         sending.peer = { id, name };
@@ -238,21 +252,6 @@ export class DirectMode extends Observable implements Direct {
         if (tries === CONNECT_TRIES || sending.ended) throw error;
       }
     }
-  }
-
-  /**
-   * A device gets a new id when its page connects again. It is the same one when nobody else has
-   * its name, and when it knows a secret room as before, if it did.
-   */
-  private current(peer: IntroducedPeer): IntroducedPeer {
-    const known = this.peer(peer.id);
-    if (known) return known;
-    const [found, second] = this.introducer.peers.filter(
-      ({ name, nearby, rooms }) =>
-        name === peer.name &&
-        (peer.rooms.length > 0 ? rooms.some((room) => peer.rooms.includes(room)) : nearby),
-    );
-    return found && !second ? found : peer;
   }
 
   /** The same files to the same device continue, so an earlier row would be a second copy. */
@@ -448,6 +447,7 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private peersChanged(): void {
+    for (const chosen of this.chosen.values()) chosen.look(this.introducer.peers);
     const met = new Set(this.introducer.peers.flatMap(({ rooms }) => rooms));
     this.markUsed(met).catch(() => {});
     this.lookForLost();
