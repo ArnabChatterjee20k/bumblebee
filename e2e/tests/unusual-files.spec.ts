@@ -76,7 +76,7 @@ test("a single file keeps its unusual name, and an empty one arrives too", async
       const name = file.slice(scratch.length + 1);
       await phone.chooseFiles(file);
       const received = otherPhone.transfer(name).filter({
-        hasText: route === "Directly" ? "directly" : "Ready to download",
+        hasText: route === "Directly" ? "wants to send you" : "sent you",
       });
       const download = await otherPhone.download(
         route === "Directly"
@@ -126,7 +126,7 @@ test("a large file arrives whole both ways", async ({ pc, phone, saveDir, scratc
 
   await pc.sendTo(phone.name, "Directly");
   await pc.chooseFiles(film);
-  const received = phone.transfer("film.mkv").filter({ hasText: "From" });
+  const received = phone.transfer("film.mkv").filter({ hasText: "wants to send you" });
   const download = await phone.download(received.getByRole("button", { name: "Accept" }));
   expect(await hashFile(download.path)).toBe(hash);
 });

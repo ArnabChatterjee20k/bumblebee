@@ -3,6 +3,8 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -16,6 +18,7 @@ pub struct Server {
     pub join_token: String,
     pub pin: Option<String>,
     pub output: Vec<String>,
+    later: Receiver<String>,
 }
 
 pub struct Device {
@@ -67,9 +70,16 @@ impl Server {
         let mut command = command(&[arguments, quiet].concat());
         change(&mut command);
         let mut child = command.stderr(Stdio::inherit()).spawn().unwrap();
+        let (sender, later) = mpsc::channel();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
         let mut output = Vec::new();
-        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
-            output.push(line.unwrap());
+        for line in &later {
+            output.push(line);
             if output.last().unwrap().contains("Ctrl-C") {
                 break;
             }
@@ -81,10 +91,7 @@ impl Server {
         let owner_link = after("On this computer:").unwrap_or_default();
         let (url, owner_token) = match owner_link.split_once("/#owner=") {
             Some((url, token)) => (url.to_string(), token.to_string()),
-            None => {
-                let url = after("devices on ").expect("no address was printed");
-                (url.replace("0.0.0.0", "127.0.0.1"), String::new())
-            }
+            None => (owner_link, String::new()),
         };
         let join_link = after("On another device:").unwrap_or_default();
         Self {
@@ -94,7 +101,20 @@ impl Server {
             join_token: join_link.split("#join=").last().unwrap().to_string(),
             pin: after("PIN:").filter(|pin| !pin.starts_with("off")),
             output,
+            later,
         }
+    }
+
+    /// The next line printed after the start, without the time in front.
+    pub fn next_line(&self) -> String {
+        let line = self.later.recv_timeout(Duration::from_secs(10));
+        let line = line.expect("nothing was printed");
+        let (time, text) = line.split_once("  ").expect("a time comes first");
+        assert!(
+            time.len() == 5 && time.as_bytes()[2] == b':',
+            "no time: {line}"
+        );
+        text.to_string()
     }
 
     /// Kills it without a chance to clean up.
@@ -109,6 +129,20 @@ impl Server {
         let id = self.child.id().to_string();
         Command::new("kill").args(["-INT", &id]).status().unwrap();
         self.child.wait().unwrap()
+    }
+
+    /// Waits until it ends by itself.
+    pub fn wait(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+
+    /// In bytes, since it started.
+    #[cfg(target_os = "linux")]
+    pub fn peak_memory(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+        let peak = peak.unwrap().trim().trim_end_matches(" kB");
+        peak.parse::<u64>().unwrap() * 1024
     }
 
     pub fn stranger(&self) -> Device {

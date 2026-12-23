@@ -1,12 +1,15 @@
 //! The bumblebee server: receives, keeps and hands out files, and introduces devices to each other.
 
 pub mod auth;
+pub mod control;
 pub mod discovery;
 mod download;
 pub mod error;
+pub mod event;
 pub mod http;
 mod introductions;
 pub mod network;
 pub mod save_folder;
+pub mod screen;
 mod web;
 mod zip;

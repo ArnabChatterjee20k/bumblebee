@@ -1,10 +1,10 @@
 import type { Device } from "../support/device";
 import { CHUNK, hashFile, makeFile } from "../support/files";
-import { expect, test } from "../support/test";
+import { expect, PIN, test } from "../support/test";
 
 test.use({ connectionLossExpected: true });
 
-/** More than the sender may have on its way without an answer. */
+/** More than the sender may have on its way before it is stored. */
 const PIECES = 16;
 const SIZE = PIECES * CHUNK;
 const ARRIVED = 3 * CHUNK;
@@ -35,9 +35,11 @@ test("either side can pause a direct transfer", async ({ phone, otherPhone, scra
   await received.getByRole("button", { name: "Pause" }).click();
   await expect(sent).toContainText("Paused");
   const before = await phone.sentDirectly();
+  // Little is on its way at any time, so pausing stops almost at once.
+  expect(before).toBeLessThan(ARRIVED + CHUNK);
   await phone.letDirectGoOn();
-  // What was on its way still arrives, but nothing new follows.
-  await expect.poll(() => otherPhone.progress(FILM)).toBeGreaterThan(40);
+  // Time enough for more to follow, if pausing did not work.
+  await phone.page.waitForTimeout(500);
   expect(await phone.sentDirectly()).toBe(before);
   await expect(received).toContainText("Paused");
 
@@ -78,7 +80,7 @@ test("a direct transfer continues after the receiver reloaded the page", async (
   const film = await makeFile(scratch, FILM, SIZE);
   await sendPart(phone, otherPhone, film);
   await otherPhone.page.reload();
-  await expect(otherPhone.transfer(FILM)).toContainText("wants to send you this");
+  await expect(otherPhone.transfer(FILM)).toContainText("wants to send you");
   const before = await phone.sentDirectly();
   await phone.letDirectGoOn();
   const download = await otherPhone.accept(FILM);
@@ -101,4 +103,114 @@ test("a direct transfer continues when the sender chooses the same file after a 
   expect(await hashFile(download.path)).toBe(await hashFile(film));
   await expect(otherPhone.transfer(FILM)).toHaveCount(1);
   expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
+});
+
+test("a sender who reloaded the page is told how to go on", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, FILM, SIZE);
+  await sendPart(phone, otherPhone, film);
+  await phone.page.reload();
+  const sent = phone.transfer(FILM);
+  await expect(sent).toContainText("Not finished. Choose the same files again to continue.");
+  await phone.chooseFiles(await makeFile(scratch, "other.mp4", 1000), "Choose the same files");
+  await expect(sent).toContainText("Those are different files.");
+  await phone.chooseFiles(film, "Choose the same files");
+  // The other person learns that it is not a new file.
+  await expect(otherPhone.transfer(FILM)).toContainText("18% of it is here already.");
+  const download = await otherPhone.accept(FILM);
+  expect(await hashFile(download.path)).toBe(await hashFile(film));
+  await expect(sent).toHaveCount(1);
+  await expect(sent).toContainText("Ravi’s phone has it");
+  expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
+
+  await phone.page.reload();
+  await phone.isReady();
+  await expect(sent).toHaveCount(0);
+});
+
+test("after a reload, unfinished files are not offered to someone else with the same name", async ({
+  phone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  const maria = await newDevice("phone", "Maria");
+  await maria.pair(server.address, PIN);
+  const film = await makeFile(scratch, FILM, SIZE);
+  await sendPart(phone, maria, film);
+  await phone.page.reload();
+  const again = phone.page.getByRole("button", { name: "Choose the same files" });
+  await expect(again).toBeVisible();
+  await maria.leave();
+  await expect(again).toHaveCount(0);
+  await expect(phone.transfer(FILM)).toContainText("open bumblebee on Maria too");
+  const other = await newDevice("computer", "Maria");
+  await other.pair(server.address, PIN);
+  // Both as the computer knows them, and the one that is here.
+  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(3);
+  await expect(phone.transfer(FILM)).toContainText("Not finished.");
+  await expect(again).toHaveCount(0);
+});
+
+test("without a computer that knows the devices, the person says who goes on receiving", async ({
+  start,
+  newDevice,
+  scratch,
+}) => {
+  const { address } = await start("introduce", "--port", "0");
+  const phones: Device[] = [];
+  for (const name of ["Anna’s phone", "Ravi’s phone"]) {
+    const device = await newDevice("phone", name);
+    await device.page.goto(address);
+    await device.isReady();
+    const settings = await device.openSettings();
+    await settings.getByLabel("This device’s name").fill(name);
+    await settings.getByRole("button", { name: "Save" }).first().click();
+    await device.closeDialog();
+    phones.push(device);
+  }
+  const [from, to] = phones as [Device, Device];
+  const film = await makeFile(scratch, FILM, SIZE);
+  await from.stallDirectAfter(ARRIVED + CHUNK / 2);
+  await from.sendTo(to.name);
+  await from.chooseFiles(film);
+  await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
+  await expect.poll(() => to.progress(FILM)).toBeGreaterThan(10);
+  await from.page.reload();
+  const sent = from.transfer(FILM);
+  await expect(sent).toContainText(
+    "To continue, choose Ravi’s phone under “Send to”, then choose the same files again.",
+  );
+  await from.sendTo(to.name);
+  await from.chooseFiles(film);
+  await to.accept(FILM);
+  await expect(sent).toHaveCount(1);
+  await expect(sent).toContainText("Ravi’s phone has it");
+});
+
+test("a direct transfer goes on in the list after the sender connected again", async ({
+  pc,
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  // The whole file goes over the network after the wait for the new connection.
+  test.slow();
+  const film = await makeFile(scratch, FILM, SIZE);
+  await sendPart(phone, otherPhone, film);
+  const row = (await pc.openSettings()).getByRole("listitem", { name: phone.name });
+  await row.getByRole("button", { name: "Forget" }).click();
+  await row.getByRole("button", { name: "Forget it?" }).click();
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await phone.isReady();
+  const sent = phone.transfer(FILM);
+  await expect(sent).toHaveCount(1);
+  await expect(sent.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await phone.letDirectGoOn();
+  await expect(sent).toContainText("Ravi’s phone has it", { timeout: 60_000 });
+  await expect(sent).toHaveCount(1);
 });
