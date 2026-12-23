@@ -20,10 +20,8 @@ const named = <T extends { name: string }>(list: T[], name: string) =>
  */
 export function listTargets(state: ServerState | null, peers: Peer[]): Target[] {
   const pageOf = (device: string) => peers.find((peer) => peer.device === device);
-  if (!state) {
-    const inUse = peers.filter((peer) => !peer.device || pageOf(peer.device) === peer);
-    return tellApart(inUse.map(directTarget));
-  }
+  const inUse = peers.filter((peer) => !peer.device || pageOf(peer.device) === peer);
+  if (!state) return tellApart(inUse.map(directTarget));
   const others = state.devices.filter((device) => device.id !== state.me.id);
   // The page open on the computer itself is not a second place to send to.
   const owners = others.filter((device) => device.owner);
@@ -58,7 +56,15 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
     peerId: null,
     online: true,
   };
-  return tellApart([computer, ...devices, ...(devices.length > 0 ? [everyone] : [])]);
+  // A page that opens is known here before the computer lists its device.
+  const listed = new Set(state.devices.map(({ id }) => id)).add(state.me.id);
+  const justOpened = inUse.filter(({ device }) => !device || !listed.has(device));
+  return tellApart([
+    computer,
+    ...devices,
+    ...justOpened.map(directTarget),
+    ...(devices.length > 0 ? [everyone] : []),
+  ]);
 }
 
 export const COMPUTER = "computer";
