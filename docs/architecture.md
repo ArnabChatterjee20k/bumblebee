@@ -46,7 +46,8 @@ through a computer is the faster way, with 37 to 39 MB/s.
 
 **A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
 happen to be there, and tries are limited. Direct mode is always encrypted by the browser. Both people can compare a
-six-digit number to be sure nobody sits in between, not even the server that introduced them.
+six-digit number and so notice others in between. It can't protect from the computer that delivers the page, or on plain http from
+someone who controls the network: a changed page can show any number. So that computer has to be one they trust.
 
 ## Where things are
 

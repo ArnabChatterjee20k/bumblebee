@@ -83,8 +83,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
         <p class="check-number">
           <strong>{checkNumber.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</strong>
           <span>
-            {peer.name} should show the same number. If the network or the computer running
-            bumblebee is not yours, compare them before{" "}
+            {peer.name} should show the same number. If you want to check, compare them before{" "}
             {sending ? `${peer.name} accepts` : "you accept"}. If they differ, someone may be in
             between: press {sending ? "Cancel" : "Decline"}.
           </span>

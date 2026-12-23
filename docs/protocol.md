@@ -167,7 +167,9 @@ A sender that cancels an accepted transfer can't know whether `cancel` arrived. 
 
 `cancel` from the receiver has `"reason": "full"` when that device has no space left, or `"tries"`, see the check number below. A page of an earlier version doesn't send it and ignores it.
 
-Both sides show the same 6-digit check number, so people can see that nobody sits in between:
+Both sides show the same 6-digit check number, so people notice others in between. It protects only while both run the real page: whoever delivers the page, or can change it on plain http, can show any number.
+
+How it is made:
 
 1. The sender picks 32 random hex digits, its part, and puts `"commitment"` in the offer: blake3 hex of `part:<both DTLS fingerprints>`.
 2. The receiver answers at once with a part of its own: `{"type": "random", "part"}`.
