@@ -61,12 +61,13 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
 
   return (
     <TransferCard
+      intro={asksMe ? `${peer.name} wants to send you` : undefined}
       label={transfer.label}
-      who={`${sending ? "To" : "From"} ${peer.name}, directly`}
+      who={asksMe ? undefined : `${sending ? "To" : "From"} ${peer.name}, directly`}
       files={transfer.files}
       size={transfer.size}
       reveal={sending}
-      status={problem ?? directStatus(transfer)}
+      status={problem ?? (asksMe ? null : directStatus(transfer))}
       problem={problem !== null || status === "failed" || status === "reconnecting"}
       progress={
         started
