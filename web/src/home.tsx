@@ -10,6 +10,7 @@ import { ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { ownName } from "./targets";
+import { errorText } from "./ui";
 
 export function Home(props: {
   /** null when the server only introduces devices to each other. */
@@ -23,9 +24,12 @@ export function Home(props: {
   useChanges(direct);
   const [open, setOpen] = useState<"add" | "settings" | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [settingsProblem, setSettingsProblem] = useState<string | null>(null);
   const isOwner = session?.state?.me.owner ?? false;
   useEffect(() => {
-    if (isOwner) getSettings().then(setSettings, () => {});
+    if (!isOwner) return;
+    setSettingsProblem(null);
+    getSettings().then(setSettings, (error) => setSettingsProblem(errorText(error)));
   }, [isOwner, open]);
 
   const isSending =
@@ -77,7 +81,13 @@ export function Home(props: {
         <Transfers session={session} direct={direct} saveDir={settings?.saveDir ?? null} />
       </main>
       {open === "add" && (
-        <AddDevice session={session} direct={direct} settings={settings} onClose={close} />
+        <AddDevice
+          session={session}
+          direct={direct}
+          settings={settings}
+          settingsProblem={settingsProblem}
+          onClose={close}
+        />
       )}
       {open === "settings" && (
         <SettingsDialog {...props} settings={settings} onSettings={setSettings} onClose={close} />
