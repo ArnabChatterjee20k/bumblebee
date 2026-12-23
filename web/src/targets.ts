@@ -103,7 +103,7 @@ export function ownName({ me, devices }: ServerState): string {
 /** Who files go to. It stays as it is while the device is away. */
 export interface Choice {
   target: Target;
-  /** The person picked the direct way. */
+  /** The person picked the direct way, or a device that was only there directly. */
   direct: boolean;
   /** Its place in the list. */
   position: number;

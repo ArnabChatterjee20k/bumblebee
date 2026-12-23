@@ -177,3 +177,36 @@ test("a PIN may have letters", async ({ start, saveDir, newDevice }) => {
   await expect(phone.page.getByLabel("PIN")).toHaveAttribute("autocorrect", "off");
   await phone.pair(server.address, "bees");
 });
+
+test("a known device that comes back does not take the code off the screen", async ({
+  start,
+  newDevice,
+}) => {
+  const { address } = await start("introduce", "--port", "0");
+  const phone = await newDevice("phone", "Anna’s phone");
+  const laptop = await newDevice("computer", "Ravi’s laptop");
+  for (const { page } of [phone, laptop]) await page.goto(address);
+  const openInvitation = async () => {
+    await phone.page.getByRole("button", { name: "Add device" }).click();
+    return phone.page.getByRole("dialog").getByText(/^\d{3} \d{3}$/);
+  };
+  await laptop.page.getByRole("button", { name: "Add device" }).click();
+  const code = await (await openInvitation()).innerText();
+  await laptop.page.getByLabel("Code from the other device").fill(code);
+  await laptop.page.getByRole("button", { name: "Connect", exact: true }).click();
+  const connected = phone.page.getByText("Connected to");
+  await expect(connected).toBeVisible();
+  await phone.closeDialog();
+
+  await laptop.leave();
+  await expect(phone.page.getByRole("radio")).toHaveCount(0);
+  // Also when this page was opened again in the meantime.
+  await phone.page.reload();
+  const shown = await openInvitation();
+  await expect(shown).toBeVisible();
+  await laptop.page.goto(address);
+  await expect(phone.page.locator(".target")).toHaveCount(1);
+  await phone.page.waitForTimeout(500);
+  await expect(connected).toHaveCount(0);
+  await expect(shown).toBeVisible();
+});

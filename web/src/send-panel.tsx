@@ -81,6 +81,13 @@ export function SendPanel(props: {
   const showsWays =
     target?.recipient && (target.peerId || choice?.direct || target.key === waysUsedFor);
 
+  /**
+   * "Online, direct" on the screen is a choice of the way too. While the computer can't be asked it
+   * only means that the device is not listed yet.
+   */
+  const isOnlyDirect = ({ recipient }: Target) =>
+    recipient === null && (session === null || session.reachable);
+
   const pick = (option: Choice) => {
     setChosen(option);
     rememberChoice(option);
@@ -172,7 +179,7 @@ export function SendPanel(props: {
                 checked={option.key === target?.key}
                 aria-labelledby={`${id}-${option.key}`}
                 aria-describedby={`${id}-${option.key}-about`}
-                onChange={() => pick({ ...choose(option), position })}
+                onChange={() => pick({ ...choose(option, isOnlyDirect(option)), position })}
               />
               <span class={option.online ? "cell" : "cell offline"}>
                 <Icon name={option.kind} />

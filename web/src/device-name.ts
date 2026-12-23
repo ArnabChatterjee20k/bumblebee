@@ -43,8 +43,13 @@ function commonName(userAgent: string): string {
 }
 
 /** Where people find what the browser downloaded. */
-export function downloadsPlace(userAgent = navigator.userAgent): string {
-  if (/iPhone|iPad/.test(userAgent)) return "Downloads in the Files app";
+export function downloadsPlace(
+  userAgent = navigator.userAgent,
+  touchPoints = navigator.maxTouchPoints,
+): string {
+  // An iPad says that it is a Mac, but no Mac has a touch screen.
+  const isIpad = /iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
+  if (isIpad || /iPhone/.test(userAgent)) return "Downloads in the Files app";
   return `this ${commonName(userAgent)}’s Downloads`;
 }
 
