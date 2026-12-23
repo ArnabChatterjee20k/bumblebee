@@ -129,11 +129,11 @@ jobs:
       - run: >-
           sudo env "PATH=$PATH" CI=true "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY"
           npm run e2e:wifi
-      - name: Again with Firefox on the second phone
+      - name: Again with Firefox on the phone
         if: ${{ !cancelled() }}
         run: >-
           sudo env "PATH=$PATH" CI=true "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY"
-          HOME=/root WIFI_OTHER_PHONE=firefox npm run e2e:wifi -- transfers guest interrupted --output test-results-firefox
+          HOME=/root WIFI_PHONE=firefox npm run e2e:wifi -- transfers guest interrupted --output test-results-firefox
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:

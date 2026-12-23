@@ -17,9 +17,9 @@ interface WifiFixtures {
 }
 
 const missing = whyNoWifi();
-/** The second phone can run Firefox, to see that the two understand each other. */
-const OTHER_PHONE = "Ravi’s phone";
-const firefoxToo = process.env.WIFI_OTHER_PHONE === "firefox";
+/** The phone that sends can run Firefox, to see that different browsers understand each other. */
+export const phoneIsFirefox = process.env.WIFI_PHONE === "firefox";
+const PHONE = "Anna’s phone";
 
 /** The computer and every phone are separate browser programs, each on its own network address. */
 export const test = base.extend<WifiOptions & WifiFixtures>({
@@ -51,7 +51,7 @@ export const test = base.extend<WifiOptions & WifiFixtures>({
     await use(async (name) => {
       const device = wifi.device(name, name === COMPUTER ? "computer" : "phone");
       // No switches for the network or for security: real phones don't have them either.
-      const kind = firefoxToo && name === OTHER_PHONE ? firefox : chromium;
+      const kind = phoneIsFirefox && name === PHONE ? firefox : chromium;
       const browser = await kind.launch({
         executablePath: device.startScript(kind.executablePath()),
         env: browserEnv(),
