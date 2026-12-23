@@ -37,6 +37,7 @@ test.each<[string, object]>([
   ],
   ["a file that is null", { ...offer, files: [null] }],
   ["a bad device id", { ...offer, device: "../../x" }],
+  ["a bad reconnect key", { ...offer, reconnect: { tag: "x", secret: "y" } }],
   ["an unknown type", { type: "toString" }],
   ["a list", [1]],
   ["a stored count that is no number", { type: "stored", bytes: "1" }],

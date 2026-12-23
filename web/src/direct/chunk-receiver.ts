@@ -17,47 +17,68 @@ export interface ChunkHandlers {
   onError(error: unknown): void;
 }
 
+/** A frame that is still coming in. */
+interface Incoming {
+  header: Uint8Array;
+  headerLength: number;
+  frame: (Chunk & { hash: Uint8Array }) | null;
+  dataLength: number;
+}
+
 /** Puts the frames of one link back together, checks them, and has them stored. */
 export class ChunkReceiver {
-  private readonly header = new Uint8Array(FRAME_HEADER);
-  private headerLength = 0;
-  private current: (Chunk & { hash: Uint8Array }) | null = null;
-  private currentLength = 0;
-
-  /** Where the sender is in `missing`. */
-  private entry = 0;
-  private entryChunk = 0;
-  private readonly resends = new Map<string, number>();
+  private readonly incoming: Incoming[];
+  /** What the sender may still send. */
   private readonly awaited = new Set<string>();
-
+  private readonly resends = new Map<string, number>();
   private readonly queue: { chunk: Chunk; intact: Promise<boolean> }[] = [];
   private unstored = 0;
   private storing: Promise<void> | null = null;
 
   constructor(
     private readonly files: FileMeta[],
-    private readonly missing: Missing,
+    missing: Missing,
+    lanes: number,
     private readonly handlers: ChunkHandlers,
-  ) {}
+  ) {
+    for (const [file, chunks] of missing) {
+      for (const chunk of chunks) this.awaited.add(`${file}/${chunk}`);
+    }
+    this.incoming = Array.from({ length: lanes }, () => ({
+      header: new Uint8Array(FRAME_HEADER),
+      headerLength: 0,
+      frame: null,
+      dataLength: 0,
+    }));
+  }
 
-  receive(bytes: Uint8Array): void {
+  receive(lane: number, bytes: Uint8Array): void {
+    const incoming = this.incoming[lane] as Incoming;
     let at = 0;
     while (at < bytes.length) {
-      if (!this.current) {
-        const piece = bytes.subarray(at, at + FRAME_HEADER - this.headerLength);
-        this.header.set(piece, this.headerLength);
-        this.headerLength += piece.length;
+      if (!incoming.frame) {
+        const piece = bytes.subarray(at, at + FRAME_HEADER - incoming.headerLength);
+        incoming.header.set(piece, incoming.headerLength);
+        incoming.headerLength += piece.length;
         at += piece.length;
-        if (this.headerLength === FRAME_HEADER) this.begin();
+        if (incoming.headerLength === FRAME_HEADER) this.begin(incoming);
         continue;
       }
-      const { data } = this.current;
-      const piece = bytes.subarray(at, at + data.length - this.currentLength);
-      data.set(piece, this.currentLength);
-      this.currentLength += piece.length;
+      const { data } = incoming.frame;
+      const piece = bytes.subarray(at, at + data.length - incoming.dataLength);
+      data.set(piece, incoming.dataLength);
+      incoming.dataLength += piece.length;
       at += piece.length;
-      if (this.currentLength === data.length) this.complete(this.current);
+      if (incoming.dataLength === data.length) this.complete(incoming.frame, incoming);
     }
+  }
+
+  /** Bytes that are here but not stored yet. */
+  get arriving(): number {
+    const toCome = this.incoming.map(({ frame, dataLength }) =>
+      frame ? frame.data.length - dataLength : 0,
+    );
+    return this.unstored - toCome.reduce((sum, bytes) => sum + bytes, 0);
   }
 
   /** Resolves when everything received so far is stored. */
@@ -65,31 +86,23 @@ export class ChunkReceiver {
     await this.storing;
   }
 
-  private begin(): void {
-    const { file, chunk, length, hash } = decodeHeader(this.header);
-    if (!this.awaited.delete(`${file}/${chunk}`)) this.advance(file, chunk);
+  private begin(incoming: Incoming): void {
+    const { file, chunk, length, hash } = decodeHeader(incoming.header);
     this.unstored += length;
-    if (length !== chunkLength(this.files[file]?.size ?? 0, chunk) || this.unstored > WINDOW) {
+    if (
+      !this.awaited.delete(`${file}/${chunk}`) ||
+      length !== chunkLength(this.files[file]?.size ?? 0, chunk) ||
+      this.unstored > WINDOW
+    ) {
       throw new ProtocolError();
     }
-    this.headerLength = 0;
-    this.current = { file, chunk, hash, data: new Uint8Array(length) };
-    this.currentLength = 0;
+    incoming.frame = { file, chunk, hash, data: new Uint8Array(length) };
+    incoming.dataLength = 0;
   }
 
-  /** Chunks must come in the order they were asked for. */
-  private advance(file: number, chunk: number): void {
-    const next = this.missing[this.entry];
-    if (next?.[0] !== file || next[1][this.entryChunk] !== chunk) throw new ProtocolError();
-    this.entryChunk++;
-    if (this.entryChunk === next[1].length) {
-      this.entry++;
-      this.entryChunk = 0;
-    }
-  }
-
-  private complete({ hash: expected, ...chunk }: Chunk & { hash: Uint8Array }): void {
-    this.current = null;
+  private complete({ hash: expected, ...chunk }: Chunk & { hash: Uint8Array }, incoming: Incoming) {
+    incoming.frame = null;
+    incoming.headerLength = 0;
     const intact = hash(chunk.data).then((actual) =>
       actual.every((byte, i) => byte === expected[i]),
     );

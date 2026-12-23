@@ -17,15 +17,17 @@ export interface Offer {
   transfer: string;
   label: string;
   files: FileMeta[];
-  /** Shows that the sender knows the reconnect secret. */
+  /** In the first offer. */
+  reconnect?: ReconnectKey;
+  /** In later ones: shows that the sender knows the secret, without telling it to a stranger. */
   proof?: string;
 }
 
 export interface Accept {
   type: "accept";
   missing: Missing;
-  reconnect: ReconnectKey;
-  proof?: string;
+  /** Shows that the receiver knows the reconnect secret. */
+  proof: string;
 }
 
 export type Control =
@@ -34,6 +36,8 @@ export type Control =
   | { type: "pinNeeded"; wrong: boolean }
   | { type: "pin"; pin: string }
   | { type: "stored"; bytes: number }
+  /** Only for showing: also counts what is not stored yet. */
+  | { type: "received"; bytes: number }
   | { type: "resend"; file: number; chunk: number }
   | { type: "decline" | "done" | "pause" | "resume" | "cancel" };
 
@@ -93,6 +97,9 @@ export class ControlReader {
   }
 }
 
+const isReconnectKey = (value: unknown): value is ReconnectKey =>
+  isFields(value) && isHex(value.tag, 32) && isHex(value.secret, 32);
+
 type Fields = Record<string, unknown>;
 
 function parse(text: string): Fields {
@@ -120,11 +127,9 @@ function check(message: Fields): Control {
     case "offer":
       return checkOffer(message);
     case "accept": {
-      const { missing, reconnect, proof } = message;
-      insist(Array.isArray(missing) && isFields(reconnect));
-      const { tag, secret } = reconnect;
-      insist(isHex(tag, 32) && isHex(secret, 32) && (proof === undefined || isHex(proof, 64)));
-      return { type, missing: missing as Missing, reconnect: { tag, secret }, proof };
+      const { missing, proof } = message;
+      insist(Array.isArray(missing) && isHex(proof, 64));
+      return { type, missing: missing as Missing, proof };
     }
     case "pinNeeded":
       return { type, wrong: message.wrong === true };
@@ -132,6 +137,7 @@ function check(message: Fields): Control {
       insist(typeof message.pin === "string");
       return { type, pin: message.pin };
     case "stored":
+    case "received":
       insist(isCount(message.bytes));
       return { type, bytes: message.bytes };
     case "resend":
@@ -148,9 +154,10 @@ function check(message: Fields): Control {
   }
 }
 
-function checkOffer({ device, transfer, label, files, proof }: Fields): Offer {
+function checkOffer({ device, transfer, label, files, reconnect, proof }: Fields): Offer {
   insist(isHex(device, 32) && isHex(transfer, 64) && typeof label === "string");
   insist(proof === undefined || isHex(proof, 64));
+  insist(reconnect === undefined || isReconnectKey(reconnect));
   insist(Array.isArray(files) && files.length > 0 && files.length <= MAX_FILES);
   let total = 0;
   const checked = files.map((file: unknown) => {
@@ -163,7 +170,15 @@ function checkOffer({ device, transfer, label, files, proof }: Fields): Offer {
     return { path, size, modified };
   });
   insist(Number.isSafeInteger(total));
-  return { type: "offer", device, transfer, label: label.slice(0, 200), files: checked, proof };
+  return {
+    type: "offer",
+    device,
+    transfer,
+    label: label.slice(0, 200),
+    files: checked,
+    reconnect,
+    proof,
+  };
 }
 
 function isSafePath(path: string): boolean {

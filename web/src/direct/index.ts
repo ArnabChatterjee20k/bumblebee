@@ -35,7 +35,7 @@ export interface DirectTransfer {
   label: string;
   files: number;
   size: number;
-  /** Bytes safely stored by the receiver, including earlier sessions. */
+  /** Bytes that have reached the receiver, including earlier sessions. */
   transferred: number;
   /** Bytes per second over the last few seconds. */
   speed: number;

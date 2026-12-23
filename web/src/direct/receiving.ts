@@ -15,7 +15,6 @@ export type Download = (content: Blob, name: string) => () => void;
 
 export class Receiving extends Session {
   readonly direction = "receive";
-  readonly reconnectKey: ReconnectKey;
   /** The person said yes since this page was opened. */
   accepted = false;
   private chunks: ChunkReceiver | null = null;
@@ -25,6 +24,10 @@ export class Receiving extends Session {
   private readonly toSave: number[] = [];
   private readonly givenToSave = new Set<number>();
   private readonly savers = new Set<Promise<void>>();
+  private readonly owner = randomId();
+  private finishing: Promise<void> | null = null;
+  /** Stored before this connection opened, and since. */
+  private storedBefore = 0;
   private storedNow = 0;
   private releaseDownload = () => {};
 
@@ -34,12 +37,10 @@ export class Receiving extends Session {
     offer: Offer,
     private readonly store: Store,
     private readonly download: Download,
-    /** Known when the sender proved that it is continuing. */
-    knownKey: ReconnectKey | null,
+    readonly reconnectKey: ReconnectKey,
     changed: () => void,
   ) {
     super(id, peer, offer.label, offer.files, changed);
-    this.reconnectKey = knownKey ?? { tag: randomId(), secret: randomId() };
     this.stage = "waiting";
   }
 
@@ -59,7 +60,11 @@ export class Receiving extends Session {
   async continue(control: ControlStream): Promise<void> {
     if (this.stage === "saving" || this.stage === "done") {
       control.send(await this.acceptance(control, []));
-      control.send({ type: "done" });
+      if (this.status === "saving") {
+        await this.converse(control);
+        return;
+      }
+      control.send({ type: this.stage === "done" ? "done" : "cancel" });
       control.close();
     } else if (this.ended) {
       control.send({ type: "cancel" });
@@ -84,12 +89,28 @@ export class Receiving extends Session {
     this.end("declined");
   }
 
-  async dismiss(): Promise<void> {
+  /** After this, nothing here touches the stored chunks any more. */
+  async stop(): Promise<void> {
     this.cancel();
     await this.chunks?.settled();
     await Promise.all(this.savers);
+    await this.finishing;
+  }
+
+  async dismiss(): Promise<void> {
+    await this.stop();
     this.releaseDownload();
-    await this.store.forget(this.id);
+    await this.store.forget(this.id, this.owner);
+  }
+
+  /** A chunk can take seconds on a slow network, so both sides also see it coming in. */
+  override measure(): void {
+    if (this.status === "active" && this.chunks) {
+      const bytes = this.storedNow + this.chunks.arriving;
+      this.transferred = this.storedBefore + bytes;
+      this.control?.send({ type: "received", bytes });
+    }
+    super.measure();
   }
 
   protected handle(message: Control): void {
@@ -116,31 +137,28 @@ export class Receiving extends Session {
 
   private async begin(control: ControlStream): Promise<void> {
     await this.chunks?.settled();
+    // First take over, then look: from now on nobody else deletes what is here.
+    await this.remember({ downloaded: false });
     const missing = await this.findMissing();
-    await this.store.putTransfer({
-      id: this.id,
-      reconnect: this.reconnectKey,
-      updated: Date.now(),
-      downloaded: false,
-    });
     const acceptance = await this.acceptance(control, missing);
     if (this.control !== control) return;
 
-    this.transferred = this.size - missingBytes(missing, this.files);
+    this.storedBefore = this.size - missingBytes(missing, this.files);
+    this.transferred = this.storedBefore;
     this.storedNow = 0;
     this.remaining.clear();
     for (const [file, chunks] of missing) this.remaining.set(file, chunks.length);
-    const chunks = new ChunkReceiver(this.files, missing, {
+    const chunks = new ChunkReceiver(this.files, missing, control.link.lanes, {
       store: (chunks) => this.store.putChunks(this.id, chunks),
       onStored: (chunks) => this.onStored(chunks),
       onDamaged: ({ file, chunk }) => this.control?.send({ type: "resend", file, chunk }),
       onError: (error) => this.fail(error),
     });
     this.chunks = chunks;
-    control.link.onData = (bytes) => {
+    control.link.onData = (lane, bytes) => {
       if (this.control !== control) return;
       try {
-        chunks.receive(bytes);
+        chunks.receive(lane, bytes);
       } catch (error) {
         this.fail(error);
       }
@@ -152,9 +170,14 @@ export class Receiving extends Session {
     if (this.remaining.size === 0) this.allStored();
   }
 
+  private remember({ downloaded }: { downloaded: boolean }): Promise<void> {
+    const { id, reconnectKey: reconnect, owner } = this;
+    return this.store.putTransfer({ id, reconnect, owner, downloaded, updated: Date.now() });
+  }
+
   private async acceptance(control: ControlStream, missing: Missing): Promise<Control> {
     const proof = await prove(this.reconnectKey.secret, "receiver", control);
-    return { type: "accept", missing, reconnect: this.reconnectKey, proof };
+    return { type: "accept", missing, proof };
   }
 
   private async findMissing(): Promise<Missing> {
@@ -179,7 +202,6 @@ export class Receiving extends Session {
   private onStored(chunks: Chunk[]): void {
     for (const { file, data } of chunks) {
       this.storedNow += data.length;
-      this.transferred += data.length;
       const left = (this.remaining.get(file) ?? 0) - 1;
       if (left > 0) {
         this.remaining.set(file, left);
@@ -188,50 +210,57 @@ export class Receiving extends Session {
       this.remaining.delete(file);
       if (this.folder) this.saveIfComplete(file);
     }
+    this.transferred = this.storedBefore + this.storedNow + (this.chunks?.arriving ?? 0);
     this.control?.send({ type: "stored", bytes: this.storedNow });
-    if (this.remaining.size === 0 && !this.ended) this.allStored();
+    if (this.remaining.size === 0 && this.stage !== "saving" && !this.ended) this.allStored();
   }
 
   private allStored(): void {
-    this.control?.send({ type: "done" });
-    this.hangUp();
     this.setStage("saving");
-    this.background(this.finish());
+    this.finishing = this.finish().catch((error) => this.fail(error));
   }
 
+  /** The sender hears "done" only when the files are where they should be. */
   private async finish(): Promise<void> {
     if (this.folder) {
       await Promise.all([...this.savers, this.saveFiles()]);
       if (this.ended) return;
-      await this.store.forget(this.id);
+      await this.store.forget(this.id, this.owner);
     } else {
       const { content, name } = await this.collect();
       if (this.ended) return;
       this.releaseDownload = this.download(content, name);
-      await this.store.putTransfer({
-        id: this.id,
-        reconnect: this.reconnectKey,
-        updated: Date.now(),
-        downloaded: true,
-      });
+      await this.remember({ downloaded: true });
     }
-    this.setStage("done");
+    if (this.ended) return;
+    this.transferred = this.size;
+    this.control?.send({ type: "done" });
+    this.end("done");
   }
 
   /** The one file, or a zip of several. */
   private async collect(): Promise<{ content: Blob; name: string }> {
     const [first] = this.files;
     if (first && this.files.length === 1) {
-      const content = await this.store.file(this.id, 0);
+      const content = await this.arrivedFile(0);
       return { content, name: cleanPath(first.path).split("/").pop() ?? "" };
     }
     const names = new FreeNames();
     const entries = [];
     for (const [file, { path, modified }] of this.files.entries()) {
-      const content = await this.store.file(this.id, file);
+      const content = await this.arrivedFile(file);
       entries.push({ path: names.take(cleanPath(path)), modified, content });
     }
     return { content: await zip(entries), name: `${this.label.replace(/[/\\]/g, "_")}.zip` };
+  }
+
+  /** Never hands over a file that is not whole, whatever happened to the storage. */
+  private async arrivedFile(file: number): Promise<Blob> {
+    const content = await this.store.file(this.id, file);
+    if (content.size !== this.files[file]?.size) {
+      throw new Error("Part of what arrived is gone from this browser. Send the same files again.");
+    }
+    return content;
   }
 
   private saveIfComplete(file: number): void {
@@ -249,8 +278,8 @@ export class Receiving extends Session {
         const file = this.toSave.shift();
         const path = file !== undefined && this.files[file]?.path;
         if (!path) return;
-        await this.folder?.save(path, await this.store.file(this.id, file));
-        await this.store.markSaved(this.id, file);
+        await this.folder?.save(path, await this.arrivedFile(file));
+        await this.store.markSaved(this.id, file, this.owner);
       }
     } catch (error) {
       this.fail(error);
