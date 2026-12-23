@@ -1,19 +1,26 @@
 import type { Link } from "./link";
 
-/** Two connected links. Whatever is sent arrives a moment later, in order per channel. */
+/** Two connected links. Whatever is sent arrives a moment later, in order per lane. */
 export class FakeLink implements Link {
   readonly checkNumber = "123456";
   readonly maxMessage = 64 * 1024;
+  readonly lanes = 2;
   onControl: Link["onControl"] = () => {};
   onData: Link["onData"] = () => {};
   onClose: Link["onClose"] = () => {};
   /** Every control message sent, for looking at afterwards. */
   readonly controlSent: string[] = [];
   dataSent = 0;
+  /** Data beyond this many bytes never arrives, so a test can cut a transfer that is not over. */
+  stopAfter = Number.POSITIVE_INFINITY;
+  /** Milliseconds the next message takes. */
+  delay: () => number = () => 0;
   /** Changes data on its way. */
   tamper: (bytes: Uint8Array) => void = () => {};
   private other!: FakeLink;
   private open = true;
+  /** When the last message of each lane arrives. The control lane is -1. */
+  private readonly last = new Map<number, Promise<void>>();
 
   private constructor(readonly binding: string) {}
 
@@ -26,23 +33,31 @@ export class FakeLink implements Link {
 
   sendControl(text: string): void {
     this.controlSent.push(text);
-    setImmediate(() => {
+    this.arrive(-1).then(() => {
       if (this.open && this.other.open) this.other.onControl(text);
     });
   }
 
-  async sendData(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
+  async sendData(lane: number, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
     const copy = bytes.slice();
     this.tamper(copy);
-    await new Promise(setImmediate);
-    if (!this.open || !this.other.open) return;
+    if (this.dataSent + copy.length > this.stopAfter) await new Promise(() => {});
     this.dataSent += copy.length;
-    this.other.onData(copy);
+    await this.arrive(lane);
+    if (this.open && this.other.open) this.other.onData(lane, copy);
+  }
+
+  /** Lanes keep their own order, and overtake each other. */
+  private arrive(lane: number): Promise<void> {
+    const milliseconds = this.delay();
+    const arrived = (this.last.get(lane) ?? Promise.resolve()).then(() => pause(milliseconds));
+    this.last.set(lane, arrived);
+    return arrived;
   }
 
   close(): void {
-    // Later than what was sent just before.
-    setImmediate(() => setImmediate(() => this.cut()));
+    // What was sent before still arrives.
+    Promise.all(this.last.values()).then(() => setImmediate(() => this.cut()));
   }
 
   cut(): void {
@@ -52,6 +67,13 @@ export class FakeLink implements Link {
     this.onClose();
     this.other.onClose();
   }
+}
+
+export function pause(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (milliseconds > 0) setTimeout(resolve, milliseconds);
+    else setImmediate(resolve);
+  });
 }
 
 /** A folder in memory that behaves like the browser's. */
@@ -87,6 +109,7 @@ export class FakeFolder {
     }
     return {
       name,
+      getFile: async () => this.files.get(name),
       createWritable: async () => ({
         write: async (content: Blob) => {
           const error = this.writeError ?? this.top?.writeError;
@@ -118,6 +141,8 @@ type Listener = { onmessage?: (event: { data: string }) => void; onclose?: () =>
 /** Stands in for the server: one room called nearby, codes, and signals. */
 export class FakeServer {
   readonly sockets = new Set<FakeSocket>();
+  /** How many of the next signals never arrive. */
+  signalsToLose = 0;
   private count = 0;
 
   /** Give this to `vi.stubGlobal("WebSocket", …)`. */
@@ -161,7 +186,8 @@ class FakeSocket implements Listener {
     readonly id: string,
   ) {
     setImmediate(() => {
-      this.readyState = 1;
+      if (this.readyState === FakeSocket.CLOSED) return;
+      this.readyState = FakeSocket.OPEN;
       server.sockets.add(this);
       this.onopen?.();
     });
@@ -186,13 +212,17 @@ class FakeSocket implements Listener {
       if (right) this.deliver({ type: "codeAccepted", room: "a-room-from-a-code" });
       else this.deliver({ type: "error", code: "wrong_code", message: "Wrong code." });
     } else if (message.type === "signal") {
+      if (this.server.signalsToLose > 0) {
+        this.server.signalsToLose--;
+        return;
+      }
       const to = [...this.server.sockets].find(({ id }) => id === message.to);
       to?.deliver({ type: "signal", from: this.id, data: message.data });
     }
   }
 
   close(): void {
-    this.readyState = 3;
+    this.readyState = FakeSocket.CLOSED;
     this.server.sockets.delete(this);
     this.server.publishPeers();
     setImmediate(() => this.onclose?.());
@@ -204,6 +234,8 @@ export class FakePeerConnection {
   static readonly all: FakePeerConnection[] = [];
   /** False: like a network that keeps devices apart. */
   static reachable = true;
+  /** Data beyond this many bytes per lane never arrives. Counts for connections made from now on. */
+  static dataLimit = Number.POSITIVE_INFINITY;
   connectionState = "new";
   localDescription: (RTCSessionDescriptionInit & { toJSON(): RTCSessionDescriptionInit }) | null =
     null;
@@ -215,7 +247,7 @@ export class FakePeerConnection {
   private readonly number = FakePeerConnection.all.push(this);
 
   createDataChannel(): FakeChannel {
-    const channel = new FakeChannel();
+    const channel = new FakeChannel(FakePeerConnection.dataLimit);
     this.channels.push(channel);
     return channel;
   }
@@ -256,6 +288,9 @@ class FakeChannel {
   onmessage: (event: { data: unknown }) => void = () => {};
   onbufferedamountlow: () => void = () => {};
   private other: FakeChannel | undefined;
+  private sent = 0;
+
+  constructor(private readonly dataLimit: number) {}
 
   connect(other: FakeChannel | undefined): void {
     if (!other || this.other) return;
@@ -271,6 +306,8 @@ class FakeChannel {
     const size = data.length;
     const copy = typeof data === "string" ? data : data.slice().buffer;
     this.bufferedAmount += size;
+    if (typeof data !== "string") this.sent += size;
+    if (this.sent > this.dataLimit) return;
     setImmediate(() => {
       this.bufferedAmount -= size;
       if (this.other?.readyState === "open") this.other.onmessage({ data: copy });

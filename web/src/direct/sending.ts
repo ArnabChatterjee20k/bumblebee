@@ -8,11 +8,17 @@ import {
   missingBytes,
   type ReconnectKey,
 } from "./messages";
+import { randomId } from "./random";
 import { prove, Session } from "./session";
+
+/** How long to look for a device that had not accepted yet when it was lost. */
+const GIVE_UP_AFTER = 20_000;
 
 export class Sending extends Session {
   readonly direction = "send";
-  private reconnectKey: ReconnectKey | null = null;
+  private readonly reconnectKey: ReconnectKey = { tag: randomId(), secret: randomId() };
+  private offered = false;
+  private accepted = false;
   private chunks: ChunkSender | null = null;
   /** What the receiver already had when this connection opened. */
   private before = 0;
@@ -31,7 +37,7 @@ export class Sending extends Session {
 
   /** Set while the other device should be looked for. */
   get searchTag(): string | null {
-    return this.stage === "reconnecting" ? (this.reconnectKey?.tag ?? null) : null;
+    return this.stage === "reconnecting" ? this.reconnectKey.tag : null;
   }
 
   async attach(control: ControlStream): Promise<void> {
@@ -40,11 +46,12 @@ export class Sending extends Session {
       control.close();
       return;
     }
-    const proof = this.reconnectKey
-      ? await prove(this.reconnectKey.secret, "sender", control)
-      : undefined;
-    const { device, transfer, label, files } = this;
-    control.send({ type: "offer", device, transfer, label, files, proof });
+    const { device, transfer, label, files, reconnectKey } = this;
+    const introduction = this.offered
+      ? { proof: await prove(reconnectKey.secret, "sender", control) }
+      : { reconnect: reconnectKey };
+    this.offered = true;
+    control.send({ type: "offer", device, transfer, label, files, ...introduction });
     this.setStage("waiting");
     await this.converse(control);
   }
@@ -66,7 +73,10 @@ export class Sending extends Session {
         break;
       case "stored":
         this.chunks?.confirm(message.bytes);
-        this.transferred = this.before + message.bytes;
+        this.showReceived(message.bytes);
+        break;
+      case "received":
+        this.showReceived(message.bytes);
         break;
       case "resend":
         this.chunks?.resend(message.file, message.chunk);
@@ -89,8 +99,12 @@ export class Sending extends Session {
   }
 
   protected lost(): void {
-    if (this.reconnectKey) this.setStage("reconnecting");
-    else this.end("failed", `The connection to ${this.peer.name} was lost. Send again.`);
+    this.setStage("reconnecting");
+    if (this.accepted) return;
+    setTimeout(() => {
+      if (this.stage !== "reconnecting") return;
+      this.end("failed", `The connection to ${this.peer.name} was lost. Send again.`);
+    }, GIVE_UP_AFTER);
   }
 
   protected override setPaused(paused: boolean): void {
@@ -104,18 +118,20 @@ export class Sending extends Session {
     super.hangUp();
   }
 
+  private showReceived(bytes: number): void {
+    this.transferred = Math.min(this.size, Math.max(this.transferred, this.before + bytes));
+  }
+
   private async start(control: ControlStream, accept: Accept): Promise<void> {
-    if (this.reconnectKey) {
-      const expected = await prove(this.reconnectKey.secret, "receiver", control);
-      if (this.control !== control) return;
-      if (accept.proof !== expected) {
-        this.hangUp();
-        this.lost();
-        return;
-      }
+    const expected = await prove(this.reconnectKey.secret, "receiver", control);
+    if (this.control !== control) return;
+    if (accept.proof !== expected) {
+      this.hangUp();
+      this.lost();
+      return;
     }
+    this.accepted = true;
     checkMissing(accept.missing, this.files);
-    this.reconnectKey = accept.reconnect;
     this.before = this.size - missingBytes(accept.missing, this.files);
     this.transferred = this.before;
     this.setStage("active");

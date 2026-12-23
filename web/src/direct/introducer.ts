@@ -39,12 +39,15 @@ export class Introducer {
   constructor(private readonly handlers: IntroducerHandlers) {}
 
   connect(): void {
-    clearTimeout(this.retry);
+    // A second open connection would show up on other devices as a peer that never answers.
+    this.disconnect();
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const socket = new WebSocket(`${scheme}://${location.host}/api/introduce`);
     this.socket = socket;
     socket.onopen = () => this.greet();
-    socket.onmessage = ({ data }) => this.receive(JSON.parse(data));
+    socket.onmessage = ({ data }) => {
+      if (this.socket === socket) this.receive(JSON.parse(data));
+    };
     socket.onclose = () => {
       if (this.socket !== socket) return;
       this.disconnected();

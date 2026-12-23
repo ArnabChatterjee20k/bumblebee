@@ -19,6 +19,11 @@ export interface TransferRecord {
   reconnect: ReconnectKey;
   updated: number;
   downloaded: boolean;
+  /**
+   * The try that works on it, on any tab. Only this one may delete stored chunks, or it would take
+   * them away from a newer try that counts on them.
+   */
+  owner: string;
 }
 
 /** What has arrived: whole files in a folder, and chunks by file. */
@@ -53,6 +58,18 @@ export class Store {
 
   putRoom(room: Room): Promise<void> {
     return this.write(["rooms"], (store) => store("rooms").put(room));
+  }
+
+  markUsed(met: Set<string>): Promise<void> {
+    return this.write(["rooms"], (store) => {
+      const rooms = store("rooms");
+      const request: IDBRequest<Room[]> = rooms.getAll();
+      request.onsuccess = () => {
+        for (const room of request.result) {
+          if (!room.used && met.has(room.room)) rooms.put({ ...room, used: true });
+        }
+      };
+    });
   }
 
   deleteRooms(rooms: string[]): Promise<void> {
@@ -99,15 +116,15 @@ export class Store {
   }
 
   /** The file is safe in the chosen folder, so its chunks can go. */
-  markSaved(id: string, file: number): Promise<void> {
-    return this.write(["saved", "chunks"], (store) => {
+  markSaved(id: string, file: number, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store) => {
       store("saved").put(true, [id, file]);
       store("chunks").delete(within(id, file));
     });
   }
 
-  forget(id: string): Promise<void> {
-    return this.write(["transfers", "saved", "chunks"], (store) => {
+  forget(id: string, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store) => {
       store("transfers").delete(id);
       store("saved").delete(within(id));
       store("chunks").delete(within(id));
@@ -115,8 +132,9 @@ export class Store {
   }
 
   async cleanUp(now = Date.now()): Promise<void> {
-    for (const { id, updated, downloaded } of await this.transfers()) {
-      if (now - updated > (downloaded ? DOWNLOADED_AFTER : ABANDONED_AFTER)) await this.forget(id);
+    for (const { id, updated, downloaded, owner } of await this.transfers()) {
+      if (now - updated > (downloaded ? DOWNLOADED_AFTER : ABANDONED_AFTER))
+        await this.forget(id, owner);
     }
     const unused = (await this.rooms()).filter(
       (r) => !r.used && now - r.created > UNUSED_ROOM_AFTER,
@@ -147,6 +165,20 @@ export class Store {
       const request = ask(database.transaction(name).objectStore(name));
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
+    });
+  }
+
+  /** Checks and changes in one transaction, so no other tab gets in between. */
+  private writeAsOwner(
+    id: string,
+    owner: string,
+    change: (store: (name: string) => IDBObjectStore) => void,
+  ): Promise<void> {
+    return this.write(["transfers", "saved", "chunks"], (store) => {
+      const request: IDBRequest<TransferRecord | undefined> = store("transfers").get(id);
+      request.onsuccess = () => {
+        if (request.result?.owner === owner) change(store);
+      };
     });
   }
 

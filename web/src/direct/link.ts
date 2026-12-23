@@ -1,16 +1,18 @@
 import { type Control, ControlReader, encodeControl, ProtocolError } from "./messages";
 
-/** An open connection to one device: ordered text and ordered bytes. */
+/** An open connection to one device: ordered text, and lanes that each carry ordered bytes. */
 export interface Link {
   /** Differs for every connection, and is the same on both sides only when nobody sits in between. */
   readonly binding: string;
   readonly checkNumber: string;
   readonly maxMessage: number;
   sendControl(text: string): void;
-  /** Copies the bytes. Waits while too much is on its way. */
-  sendData(bytes: Uint8Array<ArrayBuffer>): Promise<void>;
+  /** How many lanes there are. */
+  readonly lanes: number;
+  /** Copies the bytes. Waits while the lane has too much on its way. */
+  sendData(lane: number, bytes: Uint8Array<ArrayBuffer>): Promise<void>;
   onControl: (text: string) => void;
-  onData: (bytes: Uint8Array) => void;
+  onData: (lane: number, bytes: Uint8Array) => void;
   onClose: () => void;
   /** What was sent before still arrives. */
   close(): void;

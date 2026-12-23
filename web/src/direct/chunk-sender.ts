@@ -12,17 +12,24 @@ interface Reading {
   frame: Promise<Uint8Array>;
 }
 
-/** Streams the missing chunks over one link. */
+/** A message being filled for one lane. */
+interface Outgoing {
+  lane: number;
+  message: Uint8Array<ArrayBuffer>;
+  length: number;
+}
+
+/** Streams the missing chunks over one link. Each chunk stays on one lane. */
 export class ChunkSender {
   private readonly missing: Iterator<[number, number], undefined>;
   private readonly resends: [number, number][] = [];
-  private readonly message: Uint8Array<ArrayBuffer>;
-  private messageLength = 0;
+  private readonly readings: Reading[] = [];
+  private readAhead = 0;
   private sent = 0;
   private stored = 0;
   private paused = false;
   private stopped = false;
-  private wake = () => {};
+  private waiting: (() => void)[] = [];
 
   constructor(
     private readonly link: Link,
@@ -30,31 +37,37 @@ export class ChunkSender {
     missing: Missing,
   ) {
     this.missing = positions(missing);
-    this.message = new Uint8Array(link.maxMessage);
   }
 
   /** Ends only through `stop`, because chunks may be asked for again until the very end. */
   async run(): Promise<void> {
-    const readings: Reading[] = [];
-    let readAhead = 0;
+    await Promise.all(Array.from({ length: this.link.lanes }, (_, lane) => this.fill(lane)));
+  }
+
+  private async fill(lane: number): Promise<void> {
+    const out: Outgoing = { lane, message: new Uint8Array(this.link.maxMessage), length: 0 };
     while (!this.stopped) {
-      while (readings.length < READ_AHEAD_FILES && readAhead < READ_AHEAD_BYTES) {
-        const reading = this.readNext();
-        if (!reading) break;
-        readings.push(reading);
-        readAhead += reading.length;
-      }
-      const reading = readings[0];
-      if (!reading || this.sent + reading.length - this.stored > WINDOW) {
-        if (this.messageLength > 0) await this.flush();
-        else await this.change();
-        continue;
-      }
-      readings.shift();
-      readAhead -= reading.length;
-      this.sent += reading.length;
-      await this.write(await reading.frame);
+      const reading = this.take();
+      if (reading) await this.write(await reading.frame, out);
+      else if (out.length > 0) await this.flush(out);
+      else await this.change();
     }
+  }
+
+  /** The next chunk, or null when nothing may be sent right now. */
+  private take(): Reading | null {
+    while (this.readings.length < READ_AHEAD_FILES && this.readAhead < READ_AHEAD_BYTES) {
+      const reading = this.readNext();
+      if (!reading) break;
+      this.readings.push(reading);
+      this.readAhead += reading.length;
+    }
+    const [reading] = this.readings;
+    if (!reading || this.sent + reading.length - this.stored > WINDOW) return null;
+    this.readings.shift();
+    this.readAhead -= reading.length;
+    this.sent += reading.length;
+    return reading;
   }
 
   /** `bytes` is the total since this link opened. */
@@ -94,29 +107,31 @@ export class ChunkSender {
   }
 
   /** Joins small frames and cuts big ones into full messages. */
-  private async write(frame: Uint8Array): Promise<void> {
+  private async write(frame: Uint8Array, out: Outgoing): Promise<void> {
     let at = 0;
     while (at < frame.length && !this.stopped) {
-      const piece = frame.subarray(at, at + this.message.length - this.messageLength);
-      this.message.set(piece, this.messageLength);
-      this.messageLength += piece.length;
+      const piece = frame.subarray(at, at + out.message.length - out.length);
+      out.message.set(piece, out.length);
+      out.length += piece.length;
       at += piece.length;
-      if (this.messageLength === this.message.length) await this.flush();
+      if (out.length === out.message.length) await this.flush(out);
     }
   }
 
-  private async flush(): Promise<void> {
+  private async flush(out: Outgoing): Promise<void> {
     while (this.paused && !this.stopped) await this.change();
-    if (this.stopped || this.messageLength === 0) return;
-    const message = this.message.subarray(0, this.messageLength);
-    this.messageLength = 0;
-    await this.link.sendData(message);
+    if (this.stopped) return;
+    const message = out.message.subarray(0, out.length);
+    out.length = 0;
+    await this.link.sendData(out.lane, message);
   }
 
   private change(): Promise<void> {
-    return new Promise((resolve) => {
-      this.wake = resolve;
-    });
+    return new Promise((resolve) => this.waiting.push(resolve));
+  }
+
+  private wake(): void {
+    for (const resume of this.waiting.splice(0)) resume();
   }
 }
 

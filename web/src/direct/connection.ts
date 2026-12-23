@@ -1,18 +1,18 @@
 import { hashText } from "../chunk";
-import { WINDOW } from "./chunk-sender";
 import { Lane, type LaneSignal } from "./lane";
 import type { Link } from "./link";
 
 export type ConnectionSignal = { lane: number } & LaneSignal;
 
-/** One WebRTC connection slows down after every lost packet. Two carry about a third more. */
+/**
+ * Lost packets slow one WebRTC connection down, or stop it for seconds. Another beside it keeps
+ * the files moving.
+ */
 const LANES = 2;
-const CONNECT_TIMEOUT = 20_000;
+const CONNECT_TIMEOUT = 7000;
 /** Time for the last messages to leave. */
 const LINGER = 2000;
 const MAX_MESSAGE = 64 * 1024;
-/** The place of a message in the stream. */
-const NUMBER_LENGTH = 4;
 const DATA_HIGH = 4 * 1024 * 1024;
 const DATA_LOW = 1024 * 1024;
 const CONTROL_HIGH = 1024 * 1024;
@@ -27,22 +27,18 @@ export class Connection implements Link {
   readonly opened: Promise<void>;
   binding = "";
   checkNumber = "";
-  maxMessage = 0;
+  maxMessage = MAX_MESSAGE;
+  readonly lanes = LANES;
   onControl: Link["onControl"] = () => {};
   onData: Link["onData"] = () => {};
   onClose: Link["onClose"] = () => {};
 
-  private readonly lanes: Lane[] = [];
+  private readonly connections: Lane[] = [];
   private readonly control: RTCDataChannel;
   private readonly data: RTCDataChannel[] = [];
   private readonly controlQueue: string[] = [];
-  private nextToSend = 0;
-  private nextToDeliver = 0;
-  /** Messages that overtook others on the other lane. */
-  private readonly early = new Map<number, ArrayBuffer>();
-  private earlyBytes = 0;
   private closed = false;
-  private wakeData = () => {};
+  private readonly waiting = new Map<number, () => void>();
   private failOpening: (error: Error) => void = () => {};
 
   constructor(
@@ -58,16 +54,16 @@ export class Connection implements Link {
     }
     for (let lane = 0; lane < LANES; lane++) {
       const send = (message: LaneSignal) => signal({ lane, ...message });
-      this.lanes.push(new Lane(send, address, () => this.drop()));
+      this.connections.push(new Lane(send, address, () => this.drop()));
     }
-    const [first] = this.lanes as [Lane];
+    const [first] = this.connections as [Lane];
     this.control = first.openChannel("control", CONTROL_LOW);
     this.control.onmessage = ({ data }) => this.onControl(String(data));
     this.control.onbufferedamountlow = () => this.sendQueuedControl();
-    for (const lane of this.lanes) {
-      const data = lane.openChannel("data", DATA_LOW);
-      data.onmessage = (event) => this.receiveData(event.data);
-      data.onbufferedamountlow = () => this.wakeData();
+    for (const [lane, connection] of this.connections.entries()) {
+      const data = connection.openChannel("data", DATA_LOW);
+      data.onmessage = (event) => this.onData(lane, new Uint8Array(event.data));
+      data.onbufferedamountlow = () => this.waiting.get(lane)?.();
       this.data.push(data);
     }
     this.opened = this.open();
@@ -75,11 +71,11 @@ export class Connection implements Link {
   }
 
   async offer(): Promise<void> {
-    for (const lane of this.lanes) await lane.offer();
+    for (const lane of this.connections) await lane.offer();
   }
 
   receive({ lane, ...signal }: ConnectionSignal): void {
-    this.lanes[lane]?.receive(signal);
+    this.connections[lane]?.receive(signal);
   }
 
   sendControl(text: string): void {
@@ -88,40 +84,34 @@ export class Connection implements Link {
     this.sendQueuedControl();
   }
 
-  async sendData(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
-    if (this.closed) return;
-    const channel = this.emptiest();
-    if (channel.readyState !== "open") return;
-    const message = new Uint8Array(NUMBER_LENGTH + bytes.length);
-    new DataView(message.buffer).setUint32(0, this.nextToSend++, true);
-    message.set(bytes, NUMBER_LENGTH);
-    channel.send(message);
-    if (this.emptiest().bufferedAmount < DATA_HIGH) return;
-    await new Promise<void>((resolve) => {
-      this.wakeData = resolve;
-    });
+  async sendData(lane: number, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
+    const channel = this.data[lane];
+    if (this.closed || channel?.readyState !== "open") return;
+    channel.send(bytes);
+    if (channel.bufferedAmount < DATA_HIGH) return;
+    await new Promise<void>((resolve) => this.waiting.set(lane, resolve));
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.wakeData();
+    for (const resume of this.waiting.values()) resume();
     setTimeout(() => this.drop(), LINGER);
   }
 
   /** Closes at once, for when the page goes away. */
   drop(): void {
-    for (const { rtc } of this.lanes) rtc.close();
+    for (const { rtc } of this.connections) rtc.close();
     this.onGone();
     this.failOpening(new Error(UNREACHABLE));
     if (this.closed) return;
     this.closed = true;
-    this.wakeData();
+    for (const resume of this.waiting.values()) resume();
     this.onClose();
   }
 
   private async open(): Promise<void> {
-    const channels = this.lanes.flatMap((lane) => lane.channels);
+    const channels = this.connections.flatMap((lane) => lane.channels);
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error(UNREACHABLE)), CONNECT_TIMEOUT);
       this.failOpening = (error) => {
@@ -136,38 +126,16 @@ export class Connection implements Link {
         };
       }
     });
-    const sides = this.lanes.map((lane) => lane.fingerprints);
+    const sides = this.connections.map((lane) => lane.fingerprints);
     this.binding = [0, 1]
       .map((side) => sides.map((lane) => lane[side]).join(" "))
       .sort()
       .join(" ");
     const digits = Number.parseInt((await hashText(this.binding)).slice(0, 12), 16) % 1_000_000;
     this.checkNumber = String(digits).padStart(6, "0");
-    const limits = this.lanes.map(({ rtc }) => rtc.sctp?.maxMessageSize || MAX_MESSAGE);
-    this.maxMessage = Math.min(MAX_MESSAGE, ...limits) - NUMBER_LENGTH;
-  }
-
-  private emptiest(): RTCDataChannel {
-    return this.data.reduce((a, b) => (b.bufferedAmount < a.bufferedAmount ? b : a));
-  }
-
-  /** Puts the messages of all lanes back in order. */
-  private receiveData(message: ArrayBuffer): void {
-    if (this.closed) return;
-    const number =
-      message.byteLength < NUMBER_LENGTH ? -1 : new DataView(message).getUint32(0, true);
-    this.earlyBytes += message.byteLength;
-    if (number < this.nextToDeliver || this.early.has(number) || this.earlyBytes > WINDOW) {
-      this.drop(); // only a hostile device does this
-      return;
-    }
-    this.early.set(number, message);
-    for (let next = this.early.get(this.nextToDeliver); next; ) {
-      this.early.delete(this.nextToDeliver++);
-      this.earlyBytes -= next.byteLength;
-      this.onData(new Uint8Array(next, NUMBER_LENGTH));
-      next = this.early.get(this.nextToDeliver);
-    }
+    if (this.closed) throw new Error(UNREACHABLE);
+    const limits = this.connections.map(({ rtc }) => rtc.sctp?.maxMessageSize || MAX_MESSAGE);
+    this.maxMessage = Math.min(MAX_MESSAGE, ...limits);
   }
 
   private sendQueuedControl(): void {
