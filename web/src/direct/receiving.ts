@@ -7,7 +7,7 @@ import { type Control, type Missing, missingBytes, type Offer, ProtocolError } f
 import { randomId } from "./random";
 import { cleanPath, FolderSaver, FreeNames } from "./save";
 import { prove, Session } from "./session";
-import type { Store } from "./store";
+import type { Store, TransferRecord } from "./store";
 
 const PARALLEL_SAVES = 4;
 
@@ -26,6 +26,8 @@ export class Receiving extends Session {
   private readonly givenToSave = new Set<number>();
   private readonly savers = new Set<Promise<void>>();
   private readonly owner = randomId();
+  /** Who worked on it before. Removing a declined offer also removes what that try stored. */
+  private earlier: Promise<TransferRecord | null> = Promise.resolve(null);
   private finishing: Promise<void> | null = null;
   private storedNow = 0;
   private releaseDownload = () => {};
@@ -47,6 +49,7 @@ export class Receiving extends Session {
 
   /** Shows the offer and what of it is already here. */
   async ask(control: ControlStream): Promise<void> {
+    this.earlier = this.store.transfer(this.id).catch(() => null);
     this.background(
       this.findMissing().then((missing) => {
         if (this.stage !== "waiting") return;
@@ -101,6 +104,8 @@ export class Receiving extends Session {
   async dismiss(): Promise<void> {
     await this.stop();
     this.releaseDownload();
+    const earlier = await this.earlier;
+    if (earlier) await this.store.forget(this.id, earlier.owner);
     await this.store.forget(this.id, this.owner);
   }
 
