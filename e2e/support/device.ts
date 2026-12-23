@@ -1,4 +1,4 @@
-import type { CDPSession, Locator, Page } from "@playwright/test";
+import type { CDPSession, FileChooser, Locator, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
 
 /** The browser of one person, and what they do with it. */
@@ -29,10 +29,30 @@ export class Device {
     if (route) await this.page.getByRole("radio", { name: route }).check();
   }
 
-  async chooseFiles(files: string | string[], button = "Choose files"): Promise<void> {
+  /** Opens the browser's own window and leaves it open. */
+  async openChooser(button = "Choose files"): Promise<FileChooser> {
     const choosing = this.page.waitForEvent("filechooser");
     await this.page.getByRole("button", { name: button, exact: true }).click();
-    await (await choosing).setFiles(files);
+    return choosing;
+  }
+
+  /** Closes the page but keeps the device, as when a phone is locked. */
+  async leave(): Promise<void> {
+    await this.page.goto("about:blank");
+  }
+
+  /** Drops files and folders on the page, as from a file manager. */
+  async drop(paths: string[]): Promise<void> {
+    const session = await this.page.context().newCDPSession(this.page);
+    const data = { items: [], files: paths, dragOperationsMask: 1 };
+    for (const type of ["dragEnter", "dragOver", "drop"] as const) {
+      await session.send("Input.dispatchDragEvent", { type, x: 100, y: 100, data });
+    }
+    await session.detach();
+  }
+
+  async chooseFiles(files: string | string[], button = "Choose files"): Promise<void> {
+    await (await this.openChooser(button)).setFiles(files);
   }
 
   chooseFolder(folder: string, button = "Choose folder"): Promise<void> {
@@ -70,6 +90,15 @@ export class Device {
   async openSettings(): Promise<Locator> {
     await this.page.getByRole("button", { name: "Settings" }).click();
     return this.page.getByRole("dialog", { name: "Settings" });
+  }
+
+  /** On the computer: disconnects the only other device. */
+  async forgetOther(): Promise<void> {
+    const row = (await this.openSettings()).getByRole("listitem");
+    await row.getByRole("button", { name: "Forget" }).click();
+    await row.getByRole("button", { name: "Forget it?" }).click();
+    await expect(row).toHaveCount(0);
+    await this.closeDialog();
   }
 
   async closeDialog(): Promise<void> {
