@@ -8,7 +8,7 @@ import {
   rename,
   type ServerState,
 } from "./api";
-import { saveName } from "./device-name";
+import { freeName, saveName } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { Observable } from "./observable";
 import { OtherTabs, type Sending } from "./other-tabs";
@@ -24,6 +24,8 @@ export class Session extends Observable {
   uploads: Upload[] = [];
   signedOut = false;
   reachable = true;
+  /** When the computer was asked for the state above. */
+  stateAskedAt = 0;
 
   private timer: ReturnType<typeof setTimeout> | undefined;
   private refreshes = 0;
@@ -45,9 +47,20 @@ export class Session extends Observable {
     saveName(name);
     this.signedOut = false;
     await this.refresh();
+    await this.avoidTakenName();
     for (const upload of this.uploads) {
       if (upload.waitsForSession) void upload.start();
     }
+  }
+
+  /** Two new phones may have made up the same name. The one that comes later takes another. */
+  private async avoidTakenName(): Promise<void> {
+    if (!this.state) return;
+    const { me, devices } = this.state;
+    const taken = devices.filter(({ id }) => id !== me.id).map(({ name }) => name);
+    const free = freeName(me.name, taken);
+    // The numbers that tell them apart are good enough when this fails.
+    if (free !== me.name) await this.rename(free).catch(() => {});
   }
 
   async rename(name: string): Promise<void> {
@@ -93,6 +106,7 @@ export class Session extends Observable {
       const state = await getState();
       if (refresh !== this.refreshes) return;
       this.state = state;
+      this.stateAskedAt = askedAt;
       this.reachable = true;
       this.signedOut = false;
       const known = new Set(state.transfers.map((transfer) => transfer.id));

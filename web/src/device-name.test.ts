@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { downloadsPlace } from "./device-name";
+import { downloadsPlace, freeName } from "./device-name";
 
 test.each([
   ["Mozilla/5.0 (Linux; Android 14) Mobile", "this phone’s Downloads"],
@@ -8,4 +8,11 @@ test.each([
   ["Mozilla/5.0 (Windows NT 10.0; Win64)", "this computer’s Downloads"],
 ])("%s", (userAgent, place) => {
   expect(downloadsPlace(userAgent)).toBe(place);
+});
+
+test("a made-up name that is taken changes, a typed one does not", () => {
+  const taken = ["Android phone (Aster)", "Android phone (Clover)", "Riya’s phone"];
+  expect(freeName("Android phone (Aster)", taken, 0)).toBe("Android phone (Cosmos)");
+  expect(freeName("Android phone (Daisy)", taken, 0)).toBe("Android phone (Daisy)");
+  expect(freeName("Riya’s phone", taken, 0)).toBe("Riya’s phone");
 });

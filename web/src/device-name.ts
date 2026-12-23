@@ -52,6 +52,16 @@ export function guessName(userAgent = navigator.userAgent, random = Math.random(
   return `${kindOfDevice(userAgent)} (${FLOWERS[Math.floor(random * FLOWERS.length)]})`;
 }
 
+const MADE_UP = new RegExp(`^(.+) \\((${FLOWERS.join("|")})\\)$`);
+
+/** Another flower when a made-up name is taken. Names that people typed stay as they are. */
+export function freeName(name: string, taken: string[], random = Math.random()): string {
+  const [, kind] = MADE_UP.exec(name) ?? [];
+  if (!kind || !taken.includes(name)) return name;
+  const free = FLOWERS.map((flower) => `${kind} (${flower})`).filter((it) => !taken.includes(it));
+  return free[Math.floor(random * free.length)] ?? name;
+}
+
 /** The page is open on the computer that runs bumblebee. */
 export const onComputer = () => /^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(location.hostname);
 
