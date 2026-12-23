@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -570,8 +571,8 @@ impl Store {
         {
             let db = self.db();
             for frame in frames {
-                if !files.contains_key(&frame.file) {
-                    files.insert(frame.file, incoming(&db, transfer, frame.file)?);
+                if let Entry::Vacant(entry) = files.entry(frame.file) {
+                    entry.insert(incoming(&db, transfer, frame.file)?);
                 }
             }
         }

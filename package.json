@@ -1,0 +1,19 @@
+{
+  "name": "bumblebee",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "web",
+    "e2e"
+  ],
+  "scripts": {
+    "build": "npm run build -w web",
+    "check": "biome ci . && tsc -p web --noEmit && tsc -p e2e --noEmit",
+    "format": "biome check --write .",
+    "test": "npm test -w web",
+    "e2e": "npm test -w e2e --"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12"
+  }
+}

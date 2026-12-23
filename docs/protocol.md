@@ -7,11 +7,11 @@ this file together.
 
 One binary, one web app:
 
-| Command | `mode` in `/api/info` | What it does |
-|---|---|---|
-| `bumblebee serve` | `server` | Stores and forwards files. Also introduces devices for direct mode. |
-| `bumblebee send <paths>` | `server` | The same, and offers the given files to every device. |
-| `bumblebee introduce` | `introducer` | Only serves the web app and introduces devices. Stores nothing; for public hosting. |
+| Command                  | `mode` in `/api/info` | What it does                                                                        |
+| ------------------------ | --------------------- | ----------------------------------------------------------------------------------- |
+| `bumblebee serve`        | `server`              | Stores and forwards files. Also introduces devices for direct mode.                 |
+| `bumblebee send <paths>` | `server`              | The same, and offers the given files to every device.                               |
+| `bumblebee introduce`    | `introducer`          | Only serves the web app and introduces devices. Stores nothing; for public hosting. |
 
 ## Conventions
 
@@ -80,12 +80,14 @@ request: fill it up to 8 MiB of data.
 JSON text messages, at most 64 KiB. In server mode it needs a session.
 
 Client → server:
+
 - `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 characters.
 - `{"type": "createCode"}` → server answers `{"type": "code", "code": "482913", "room": "<new room>"}`. Valid for 5 minutes, one use.
 - `{"type": "useCode", "code"}` → `{"type": "codeAccepted", "room"}` or `{"type": "error", "code": "wrong_code"|"too_many_attempts", "message"}`.
 - `{"type": "signal", "to": peerId, "data": any}`: delivered only when both share a room.
 
 Server → client:
+
 - `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"}`
 - `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes. `rooms` lists only the
   rooms both are in. `nearby` means the server put them together: in server mode everyone, in introducer mode peers with the same
@@ -105,16 +107,16 @@ One ordered, reliable data channel `control` (JSON text) and one `data` (binary)
 
 `control` messages:
 
-| From | Message | Meaning |
-|---|---|---|
-| sender | `{"type": "offer", "transfer", "label", "files": [{"path", "size", "modified"}]}`, split as `{"type": "part", "id", "last": bool, "text"}` when large | `transfer` is the blake3 hex of the file list, so the same files resume |
-| receiver | `{"type": "pinNeeded", "wrong": bool}` | Sender answers `{"type": "pin", "pin"}`. After 5 wrong tries the receiver declines. |
-| receiver | `{"type": "accept", "missing": [[file, [chunk, …]], …]}` | Send these |
-| receiver | `{"type": "decline"}` | |
-| receiver | `{"type": "stored", "bytes"}` | Total data bytes safely stored in this session. The sender keeps at most 64 MiB unconfirmed. |
-| receiver | `{"type": "resend", "file", "chunk"}` | The checksum did not match |
-| receiver | `{"type": "done"}` | Everything is stored |
-| both | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}` | |
+| From     | Message                                                                                                                                               | Meaning                                                                                      |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| sender   | `{"type": "offer", "transfer", "label", "files": [{"path", "size", "modified"}]}`, split as `{"type": "part", "id", "last": bool, "text"}` when large | `transfer` is the blake3 hex of the file list, so the same files resume                      |
+| receiver | `{"type": "pinNeeded", "wrong": bool}`                                                                                                                | Sender answers `{"type": "pin", "pin"}`. After 5 wrong tries the receiver declines.          |
+| receiver | `{"type": "accept", "missing": [[file, [chunk, …]], …]}`                                                                                              | Send these                                                                                   |
+| receiver | `{"type": "decline"}`                                                                                                                                 |                                                                                              |
+| receiver | `{"type": "stored", "bytes"}`                                                                                                                         | Total data bytes safely stored in this session. The sender keeps at most 64 MiB unconfirmed. |
+| receiver | `{"type": "resend", "file", "chunk"}`                                                                                                                 | The checksum did not match                                                                   |
+| receiver | `{"type": "done"}`                                                                                                                                    | Everything is stored                                                                         |
+| both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
 
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 

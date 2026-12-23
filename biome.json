@@ -1,0 +1,14 @@
+{
+  "files": {
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/target",
+      "!**/test-results",
+      "!**/playwright-report",
+      "!.claude"
+    ]
+  },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true }
+}

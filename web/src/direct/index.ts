@@ -1,0 +1,88 @@
+/**
+ * Direct mode: devices send to each other over WebRTC. See docs/protocol.md.
+ *
+ * This file is the contract with the UI, which imports nothing else from this folder.
+ */
+
+export interface Peer {
+  id: string;
+  name: string;
+  /** The server put us together because we are on the same network. */
+  nearby: boolean;
+  /** We share a remembered pairing. */
+  paired: boolean;
+}
+
+export type DirectStatus =
+  | "connecting"
+  | "waiting" // the other person has not answered yet
+  | "pinNeeded"
+  | "active"
+  | "paused"
+  | "reconnecting"
+  | "saving"
+  | "done"
+  | "declined"
+  | "cancelled"
+  | "failed";
+
+export interface DirectTransfer {
+  id: string;
+  direction: "send" | "receive";
+  peer: { id: string; name: string };
+  label: string;
+  files: number;
+  size: number;
+  /** Bytes safely stored by the receiver, including earlier sessions. */
+  transferred: number;
+  /** Bytes per second over the last few seconds. */
+  speed: number;
+  status: DirectStatus;
+  /** Both people see the same number when nobody sits in between. */
+  checkNumber: string | null;
+  /** Set when status is "failed", or "pinNeeded" after a wrong PIN. */
+  message: string | null;
+}
+
+export interface OutgoingFile {
+  path: string;
+  file: File;
+}
+
+export interface DirectState {
+  online: boolean;
+  peers: Peer[];
+  transfers: DirectTransfer[];
+}
+
+export interface Direct {
+  readonly state: DirectState;
+  /** Calls back after every change. Returns a function that stops it. */
+  subscribe(listener: () => void): () => void;
+  start(): void;
+  stop(): void;
+  setName(name: string): void;
+  /** Ask senders for this PIN. Remembered on this device; null turns it off. */
+  setReceivePin(pin: string | null): Promise<void>;
+  getReceivePin(): Promise<string | null>;
+  /** A code to type, and a link (for a QR code) that pairs the other device. */
+  createCode(): Promise<{ code: string; link: string }>;
+  /** Throws an Error with a message for people when the code is wrong. */
+  useCode(code: string): Promise<void>;
+  useLink(room: string): Promise<void>;
+  /** Forget a remembered pairing. */
+  unpair(peerId: string): Promise<void>;
+  /** Choosing the same files again continues an unfinished transfer. */
+  send(peerId: string, files: OutgoingFile[]): Promise<void>;
+  /** Without a folder, the browser downloads the file, or a zip when there are several. */
+  accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void>;
+  decline(id: string): void;
+  submitPin(id: string, pin: string): void;
+  pause(id: string): void;
+  resume(id: string): void;
+  cancel(id: string): void;
+  /** Remove a finished transfer from the list and delete what is stored for it. */
+  dismiss(id: string): Promise<void>;
+}
+
+// createDirect(options: { name: string }): Direct
