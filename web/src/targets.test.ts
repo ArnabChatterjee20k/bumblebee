@@ -192,7 +192,7 @@ test("nobody but the computer is ever chosen without asking", () => {
 });
 
 test("after a reload the chosen device is chosen again, wherever it is in the list", () => {
-  const before = listTargets(state(device("d2", "Lavender")), [peer("p1", "Lavender")]);
+  const before = listTargets(state(device("d2", "Lavender")), [peer("p1", "Lavender", "d2")]);
   rememberChoice(pick(before, "Lavender", true));
   const after = listTargets(state(device("d1", "Crocus"), device("d2", "Renamed")), []);
   expect(rememberedChoice(after)).toMatchObject({ target: { name: "Renamed" }, direct: true });
