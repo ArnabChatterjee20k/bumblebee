@@ -44,6 +44,9 @@ take up to twice as long, which is still faster than Wi-Fi. The cost is higher f
 Windows, which waits for each file. We accept that, because people delete their copy once they are told
 that a file has arrived.
 
+**Removing works on a full disk.** Even forgetting a transfer has to be written to the records. If there is no room for that,
+its unfinished data is deleted first. For transfers without any, the server keeps 1 MiB in a file that it can give up.
+
 **A drive can come back.** When the save folder is on a drive that was unplugged, the server still has the files of the old
 connection open, and could go on writing its records there without noticing. So before each request it tries to lock the
 lock file in the folder. That works only if it is not the one it holds, which means that the drive was plugged in again,

@@ -16,6 +16,8 @@ use crate::chunk::{self, CHUNK_SIZE};
 use crate::{Error, Result, paths, secret};
 
 const STATE_DIR: &str = ".bumblebee";
+/// Enough to note down that a transfer was removed.
+const SPARE: usize = 1024 * 1024;
 const MAX_FILES: usize = 200_000;
 /// For all files together, 8 TiB. What is remembered per chunk stays small up to here.
 const MAX_CHUNKS: u64 = 1 << 20;
@@ -175,6 +177,7 @@ impl Store {
             lock: Mutex::new(Some(lock)),
         };
         store.clean_up()?;
+        store.keep_spare();
         Ok(store)
     }
 
@@ -590,13 +593,25 @@ impl Store {
     /// Forgets a transfer and deletes the copies bumblebee made for it. Files already saved on
     /// this computer, and files offered from it, are left alone.
     pub fn remove_transfer(&self, id: &str) -> Result<()> {
-        let removed = {
+        let forget = || {
             let mut db = self.db();
             let tx = db.transaction()?;
             let removed = forget_transfers(&tx, "id = ?1", id)?;
             tx.commit()?;
-            removed
+            Ok(removed)
         };
+        let removed = match forget() {
+            // Even forgetting has to be written down. If this is cut short, the data is asked for
+            // again, as after any loss.
+            Err(Error::DiskFull) => {
+                let _nobody_writes = self.parts.write();
+                let _ = fs::remove_dir_all(self.incoming_dir(id));
+                let _ = fs::remove_file(self.spare());
+                forget()?
+            }
+            forgotten => forgotten?,
+        };
+        self.keep_spare();
         if removed.ids.is_empty() {
             return Err(Error::NotFound);
         }
@@ -616,6 +631,18 @@ impl Store {
         }
         for id in &removed.ids {
             let _ = fs::remove_dir_all(self.incoming_dir(id));
+        }
+    }
+
+    /// Takes up space that can be given back when the disk is full.
+    fn spare(&self) -> PathBuf {
+        self.state_dir.join("spare")
+    }
+
+    fn keep_spare(&self) {
+        let spare = self.spare();
+        if !spare.exists() && fs::write(&spare, vec![0; SPARE]).is_err() {
+            let _ = fs::remove_file(spare);
         }
     }
 
