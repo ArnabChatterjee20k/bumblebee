@@ -70,12 +70,13 @@ export class Sending extends Session {
     this.earlierKey = key;
   }
 
-  async attach(control: ControlStream, peer = this.peer): Promise<void> {
+  /** False when the device could not prove that it is the receiver. Otherwise ends with the talk. */
+  async attach(control: ControlStream, peer = this.peer): Promise<boolean> {
     this.first ??= control;
     if (control !== this.first && !(await this.isReceiver(control).catch(() => false))) {
       control.close();
       if (this.stage === "reconnecting") this.setStage("reconnecting", notKnown(this.peer.name));
-      return;
+      return false;
     }
     clearTimeout(this.givingUp);
     this.peer = peer;
@@ -87,7 +88,7 @@ export class Sending extends Session {
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
     if (this.ended && !this.untold) {
       control.close();
-      return;
+      return true;
     }
     this.number = new CheckNumber(control);
     const commitment = await this.number.commitment;
@@ -97,18 +98,19 @@ export class Sending extends Session {
       control.send({ type: "cancel" });
       control.close();
       this.untold = false;
-      return;
+      return true;
     }
     // Or someone in between could go on until the number is the same on both devices.
     if (!this.accepted && ++this.numbers > MAX_NUMBERS) {
       control.close();
       this.end("failed", keepsBreaking(this.peer.name));
-      return;
+      return true;
     }
     control.send({ ...offer, commitment });
     this.setStage("waiting");
     const late = setTimeout(() => this.missNumber(control), NUMBER_TIME);
     await this.converse(control).finally(() => clearTimeout(late));
+    return true;
   }
 
   submitPin(pin: string): void {
