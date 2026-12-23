@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,14 @@ use crate::support::{Device, Server, command, folder};
 fn send(what: &Path, dir: &Path) -> Server {
     let (what, dir) = (what.to_str().unwrap(), dir.to_str().unwrap());
     Server::run(&["send", what, "--dir", dir])
+}
+
+/// Where a server for `dir` says how it can be reached.
+fn contact(dir: &Path) -> std::path::PathBuf {
+    let dir = format!("{:?}", fs::canonicalize(dir).unwrap());
+    Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("running")
+        .join(bumblebee_core::secret::hash(&dir))
 }
 
 /// A folder with a file `letter`.
@@ -87,7 +95,7 @@ async fn a_server_that_was_killed_is_not_mistaken_for_a_running_one() {
     let (_source, letter) = letter();
     let mut server = Server::start(dir.path());
     server.kill();
-    assert!(dir.path().join(".bumblebee/control").exists());
+    assert!(contact(dir.path()).exists());
     let sending = send(&letter, dir.path());
     let shown = sending.output.join("\n");
     assert!(!shown.contains("already running"), "{shown}");
@@ -119,7 +127,9 @@ async fn only_who_knows_the_secret_may_hand_over_files() {
     let (_source, letter) = letter();
     let server = Server::start(dir.path());
     let phone = server.device("phone").await;
-    let control = dir.path().join(".bumblebee/control");
+    let control = contact(dir.path());
+    // Others can often read what is in the save folder.
+    assert!(!control.starts_with(dir.path()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -160,6 +170,35 @@ fn send_ends_when_the_running_server_stops() {
     let mut server = Server::start(dir.path());
     let mut sending = send(&letter, dir.path());
     assert!(server.interrupt().success());
-    assert!(!dir.path().join(".bumblebee/control").exists());
+    assert!(!contact(dir.path()).exists());
     assert!(!sending.wait().success());
+}
+
+#[test]
+fn send_does_not_wait_for_another_program() {
+    let dir = folder();
+    let (_source, letter) = letter();
+    let _server = Server::start(dir.path());
+    // As if left behind, and the port was given to a program that never says anything.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let left = serde_json::json!({"address": silent.local_addr().unwrap(), "secret": "old"});
+    fs::write(contact(dir.path()), left.to_string()).unwrap();
+    let arguments = [
+        "send",
+        letter.to_str().unwrap(),
+        "--dir",
+        dir.path().to_str().unwrap(),
+    ];
+    let mut sending = command(&arguments).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while sending.try_wait().unwrap().is_none() {
+        if Instant::now() > end {
+            sending.kill().unwrap();
+            panic!("still waiting");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = sending.wait_with_output().unwrap();
+    let problem = String::from_utf8(output.stderr).unwrap();
+    assert!(problem.contains("already running"), "{problem}");
 }
