@@ -260,6 +260,20 @@ test("after the receiver reloads its page, the sender finds it and it asks again
   await eventually(() => reloaded.is("done"));
 });
 
+test("the sender hears a no from a receiver that reloaded its page", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  const reloaded = start("Tablet", tablet.store);
+  await eventually(() => reloaded.is("waiting"));
+  reloaded.device.decline(reloaded.first().id);
+  await eventually(() => phone.is("declined"));
+});
+
 test("choosing the same files again replaces the row", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   await phone.device.send(tabletId(), [file("a", 5)]);
