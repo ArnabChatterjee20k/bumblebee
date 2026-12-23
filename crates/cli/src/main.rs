@@ -21,6 +21,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const PORT: u16 = 7878;
+/// Open pages ask every 1.5 seconds. Before it stops, they learn that the last file is complete.
+const LAST_LOOK: Duration = Duration::from_secs(3);
 
 /// Send files and folders between your devices over your own network.
 #[derive(Parser)]
@@ -218,6 +220,19 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Says which uploads are not complete, or `when_all_are`, and that it stops.
+fn say_goodbye(screen: &Screen, server: &Server, when_all_are: &str) {
+    let unfinished = server.unfinished().unwrap_or_default();
+    for upload in &unfinished {
+        screen.line(upload);
+    }
+    let why = match unfinished.is_empty() {
+        true => when_all_are,
+        false => "Nothing is offered any more",
+    };
+    screen.line(&format!("{why}, so bumblebee stops"));
+}
+
 /// Shows what happens. When `sending`, returns once nothing is offered any more and no transfer is
 /// running.
 fn report(
@@ -234,7 +249,8 @@ fn report(
                 std::thread::sleep(Duration::from_millis(500));
                 continue;
             }
-            screen.line(&"All transfers are finished, so bumblebee stops");
+            say_goodbye(screen, server, "All transfers are finished");
+            std::thread::sleep(LAST_LOOK);
             return;
         }
         let event = match events.blocking_recv() {
@@ -264,7 +280,7 @@ fn report(
                     );
                 }
                 Ok(left) if left.is_empty() => {
-                    screen.line(&"Nothing is offered any more, so bumblebee stops");
+                    say_goodbye(screen, server, "Nothing is offered any more");
                     return;
                 }
                 Ok(left) => screen.line(&format!("Still offered: {}", tidy(&left.join(", ")))),
