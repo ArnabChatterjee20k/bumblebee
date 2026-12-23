@@ -1,22 +1,21 @@
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Seek, SeekFrom, Write};
+mod saving;
+
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, MutexGuard, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use crate::chunk::{self, CHUNK_SIZE, Frame};
+use crate::chunk::{self, CHUNK_SIZE};
 use crate::{Error, Result, paths, secret};
 
 const STATE_DIR: &str = ".bumblebee";
 const MAX_FILES: usize = 200_000;
-/// Beyond this a bitmap of received chunks stops being small: 8 TiB.
-const MAX_FILE_SIZE: u64 = 1 << 43;
+/// For all files together, 8 TiB. What is remembered per chunk stays small up to here.
+const MAX_CHUNKS: u64 = 1 << 20;
 
 /// Files being received and sent, kept in one folder so an interrupted transfer can go on
 /// after a restart. All methods block; call them off the async runtime.
@@ -24,6 +23,11 @@ pub struct Store {
     db: Mutex<Connection>,
     save_dir: PathBuf,
     state_dir: PathBuf,
+    /// Shared by those who write parts of files, exclusive for whoever moves or deletes them.
+    /// Always taken before `db`.
+    parts: RwLock<()>,
+    /// The disk, or the system, refuses names that Windows does.
+    windows_names: bool,
     _lock: File,
 }
 
@@ -85,7 +89,10 @@ pub struct Transfer {
     pub files: u64,
     pub size: u64,
     pub received: u64,
+    /// Nothing more to send: every file was saved, or could not be.
     pub complete: bool,
+    /// How many files could not be saved. `FileEntry::problem` says why.
+    pub problems: u64,
     pub created: i64,
 }
 
@@ -95,6 +102,9 @@ pub struct FileEntry {
     pub path: String,
     pub size: u64,
     pub complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Why it could not be saved under its name. Sending the same files again tries again.
+    pub problem: Option<String>,
 }
 
 /// A finished file that can be read from `location`.
@@ -105,21 +115,6 @@ pub struct TransferFile {
     pub size: u64,
     pub modified: i64,
     pub location: PathBuf,
-}
-
-struct Incoming {
-    size: u64,
-    modified: i64,
-    received: Vec<u8>,
-    destination: PathBuf,
-    /// The free name taken for the finished file, recorded before the file moves there.
-    reserved: Option<PathBuf>,
-    complete: bool,
-    relayed: bool,
-}
-
-fn has(bitmap: &[u8], chunk: u32) -> bool {
-    bitmap[chunk as usize / 8] & (1 << (chunk % 8)) != 0
 }
 
 fn now() -> i64 {
@@ -160,35 +155,24 @@ impl Store {
         if lock.try_lock().is_err() {
             return Err(Error::AlreadyRunning(save_dir.display().to_string()));
         }
-        let db = Connection::open(state_dir.join("state.db"))?;
+        let mut db = Connection::open(state_dir.join("state.db"))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
+        // A finished file is reported to the sender, who then forgets it.
+        db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "foreign_keys", true)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS devices (
-                 id TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL,
-                 session TEXT NOT NULL UNIQUE);
-             CREATE TABLE IF NOT EXISTS transfers (
-                 id TEXT PRIMARY KEY, sender TEXT, recipient TEXT NOT NULL, label TEXT NOT NULL,
-                 fingerprint TEXT NOT NULL, created INTEGER NOT NULL);
-             CREATE INDEX IF NOT EXISTS transfers_fingerprint ON transfers (fingerprint);
-             CREATE TABLE IF NOT EXISTS files (
-                 transfer TEXT NOT NULL REFERENCES transfers (id) ON DELETE CASCADE,
-                 idx INTEGER NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
-                 modified INTEGER NOT NULL, received BLOB NOT NULL,
-                 received_bytes INTEGER NOT NULL DEFAULT 0, destination TEXT NOT NULL,
-                 reserved TEXT, complete INTEGER NOT NULL DEFAULT 0,
-                 PRIMARY KEY (transfer, idx)) WITHOUT ROWID;
-             -- Files offered with `bumblebee send` belong to the run that offered them.
-             DELETE FROM transfers WHERE sender IS NULL;",
-        )?;
-        Ok(Self {
+        update_tables(&mut db)?;
+        // Files offered with `bumblebee send` belong to the run that offered them.
+        db.execute("DELETE FROM transfers WHERE sender IS NULL", [])?;
+        let store = Self {
             db: Mutex::new(db),
+            parts: RwLock::new(()),
+            windows_names: cfg!(windows) || !allows_any_name(&state_dir),
             save_dir,
             state_dir,
             _lock: lock,
-        })
+        };
+        store.clean_up()?;
+        Ok(store)
     }
 
     pub fn save_dir(&self) -> &Path {
@@ -273,20 +257,15 @@ impl Store {
 
     /// Forgets a device along with everything it sent or was waiting for.
     pub fn remove_device(&self, id: &str) -> Result<()> {
-        if self
-            .db()
-            .execute("DELETE FROM devices WHERE id = ?1", [id])?
-            == 0
-        {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if tx.execute("DELETE FROM devices WHERE id = ?1", [id])? == 0 {
             return Err(Error::NotFound);
         }
-        for transfer in self.transfers()? {
-            let involved = transfer.sender.as_deref() == Some(id)
-                || transfer.recipient == Recipient::Device(id.to_string());
-            if involved {
-                self.remove_transfer(&transfer.id)?;
-            }
-        }
+        let removed = forget_transfers(&tx, "sender = ?1 OR recipient = ?1", id)?;
+        tx.commit()?;
+        drop(db);
+        self.delete_data(&removed);
         Ok(())
     }
 
@@ -317,7 +296,7 @@ impl Store {
     pub fn files(&self, transfer: &str) -> Result<Vec<FileEntry>> {
         let db = self.db();
         let mut query = db.prepare_cached(
-            "SELECT idx, path, size, complete FROM files WHERE transfer = ?1 ORDER BY idx",
+            "SELECT idx, path, size, complete, problem FROM files WHERE transfer = ?1 ORDER BY idx",
         )?;
         let files = query
             .query_map([transfer], |r| {
@@ -326,6 +305,7 @@ impl Store {
                     path: r.get(1)?,
                     size: r.get(2)?,
                     complete: r.get(3)?,
+                    problem: r.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -336,17 +316,19 @@ impl Store {
     pub fn downloads(&self, transfer: &str, index: Option<u32>) -> Result<Vec<TransferFile>> {
         let db = self.db();
         let mut query = db.prepare_cached(
-            "SELECT idx, path, size, modified, COALESCE(reserved, destination) FROM files
+            "SELECT idx, path, size, modified, location FROM files
              WHERE transfer = ?1 AND complete AND (?2 IS NULL OR idx = ?2) ORDER BY idx",
         )?;
         let files = query
             .query_map(params![transfer, index], |r| {
+                let index = r.get(0)?;
+                let location: Option<String> = r.get(4)?;
                 Ok(TransferFile {
-                    index: r.get(0)?,
+                    index,
                     path: r.get(1)?,
                     size: r.get(2)?,
                     modified: r.get(3)?,
-                    location: r.get::<_, String>(4)?.into(),
+                    location: location.map_or_else(|| self.part_path(transfer, index), Into::into),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -369,52 +351,54 @@ impl Store {
                 "more than {MAX_FILES} files; send them in parts"
             )));
         }
-        if files.iter().any(|f| f.size > MAX_FILE_SIZE) {
-            return Err(Error::Invalid("a file is too large".into()));
+        if files.iter().map(|f| chunk::count(f.size)).sum::<u64>() > MAX_CHUNKS {
+            let most = (MAX_CHUNKS * CHUNK_SIZE) >> 40;
+            return Err(Error::Invalid(format!(
+                "more than {most} TiB; send it in parts"
+            )));
         }
-        let fingerprint = fingerprint(sender, recipient, files);
-        let unfinished = self
-            .db()
-            .query_row(
-                "SELECT t.id FROM transfers t WHERE t.fingerprint = ?1 AND EXISTS
-                 (SELECT 1 FROM files f WHERE f.transfer = t.id AND NOT f.complete)",
-                [&fingerprint],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(id) = unfinished {
-            self.finish_leftovers(&id)?;
-            return self.transfer(&id);
-        }
-
         let cleaned = files
             .iter()
-            .map(|f| paths::clean(&f.path, cfg!(windows)))
+            .map(|f| paths::clean(&f.path, self.windows_names))
             .collect::<Result<Vec<_>>>()?;
-        let id = secret::id();
-        let incoming = self.incoming_dir(&id);
-        fs::create_dir(&incoming)?;
-        let created = self.insert(&id, sender, recipient, files, &cleaned, &fingerprint);
-        if let Err(error) = created {
-            let _ = fs::remove_dir_all(&incoming);
-            return Err(error);
-        }
-        self.finish_leftovers(&id)?;
+        let fingerprint = fingerprint(sender, recipient, files);
+        let id = self
+            .find_or_insert(sender, recipient, files, &cleaned, &fingerprint)
+            .map_err(|e| self.explain(e))?;
+        self.save_waiting(&id)?;
         self.transfer(&id)
     }
 
-    fn insert(
+    /// One step, so the same request twice at the same time cannot add two transfers.
+    fn find_or_insert(
         &self,
-        id: &str,
         sender: &str,
         recipient: &Recipient,
         files: &[FileMeta],
         cleaned: &[String],
         fingerprint: &str,
-    ) -> Result<()> {
-        // Each folder gets a free name once, so its files stay together.
-        let mut folders: HashMap<&str, PathBuf> = HashMap::new();
+    ) -> Result<String> {
         let mut db = self.db();
+        let unfinished = db
+            .query_row(
+                "SELECT t.id FROM transfers t WHERE t.fingerprint = ?1 AND EXISTS
+                 (SELECT 1 FROM files f WHERE f.transfer = t.id AND NOT f.complete)",
+                [fingerprint],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(id) = unfinished {
+            db.execute(
+                "UPDATE files SET problem = NULL WHERE transfer = ?1 AND problem IS NOT NULL",
+                [&id],
+            )?;
+            self.forget_lost_parts(&mut db, &id)?;
+            return Ok(id);
+        }
+
+        let id = secret::id();
+        // If this is cut short, the folder is deleted at the next start.
+        fs::create_dir(self.incoming_dir(&id))?;
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO transfers VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -429,51 +413,16 @@ impl Store {
         )?;
         {
             let mut insert = tx.prepare(
-                "INSERT INTO files (transfer, idx, path, size, modified, received, destination)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO files (transfer, idx, path, size, modified, received)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for (index, (file, path)) in files.iter().zip(cleaned).enumerate() {
-                let destination = match (recipient, path.split_once('/')) {
-                    (Recipient::Computer, Some((folder, rest))) => {
-                        if !folders.contains_key(folder) {
-                            folders
-                                .insert(folder, paths::reserve_dir(&self.save_dir.join(folder))?);
-                        }
-                        folders[folder].join(rest)
-                    }
-                    (Recipient::Computer, None) => self.save_dir.join(path),
-                    _ => self.part_path(id, index as u32),
-                };
                 let bitmap = vec![0u8; chunk::count(file.size).div_ceil(8) as usize];
-                insert.execute(params![
-                    id,
-                    index,
-                    path,
-                    file.size,
-                    file.modified,
-                    bitmap,
-                    path_text(&destination)?
-                ])?;
+                insert.execute(params![id, index, path, file.size, file.modified, bitmap])?;
             }
         }
         tx.commit()?;
-        Ok(())
-    }
-
-    /// Finishes files that have all their data but were never moved into place: empty files,
-    /// and files whose last step was cut off by a crash or an error.
-    fn finish_leftovers(&self, transfer: &str) -> Result<()> {
-        let db = self.db();
-        let waiting: Vec<u32> = db
-            .prepare_cached(
-                "SELECT idx FROM files WHERE transfer = ?1 AND NOT complete AND received_bytes = size",
-            )?
-            .query_map([transfer], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        for index in waiting {
-            self.finish_file(&db, transfer, index)?;
-        }
-        self.clear_incoming_if_done(&db, transfer)
+        Ok(id)
     }
 
     /// Offers files from this computer without copying them. Folders are walked; links and
@@ -546,7 +495,9 @@ impl Store {
             )?;
             for (index, (path, size, modified, location)) in found.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO files VALUES (?1, ?2, ?3, ?4, ?5, x'', ?4, ?6, NULL, 1)",
+                    "INSERT INTO files (transfer, idx, path, size, modified, received,
+                     received_bytes, location, complete)
+                     VALUES (?1, ?2, ?3, ?4, ?5, x'', ?4, ?6, 1)",
                     params![id, index, path, size, modified, location],
                 )?;
             }
@@ -557,15 +508,18 @@ impl Store {
 
     /// Chunks still to be sent, per unfinished file.
     pub fn missing(&self, transfer: &str) -> Result<Vec<(u32, Vec<u32>)>> {
+        // What could not be saved for lack of space needs no more data, only another try.
+        self.save_waiting(transfer)?;
         let db = self.db();
         let mut query = db.prepare_cached(
-            "SELECT idx, size, received FROM files WHERE transfer = ?1 AND NOT complete ORDER BY idx",
+            "SELECT idx, size, received FROM files
+             WHERE transfer = ?1 AND NOT complete AND problem IS NULL ORDER BY idx",
         )?;
         let files = query
             .query_map([transfer], |r| {
                 let (index, size, bitmap): (u32, u64, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(2)?);
                 let chunks = (0..chunk::count(size) as u32)
-                    .filter(|&c| !has(&bitmap, c))
+                    .filter(|&c| !saving::has(&bitmap, c))
                     .collect();
                 Ok((index, chunks))
             })?
@@ -573,163 +527,34 @@ impl Store {
         Ok(files)
     }
 
-    /// Stores chunks. Sending a chunk twice is harmless, so senders can simply retry.
-    pub fn receive(&self, transfer: &str, frames: &[Frame<'_>]) -> Result<()> {
-        if !frames.iter().all(Frame::is_intact) {
-            return Err(Error::ChecksumMismatch);
-        }
-        // Small files arrive many to a request; read them together and mark them together.
-        let mut files: HashMap<u32, Incoming> = HashMap::new();
-        {
-            let db = self.db();
-            for frame in frames {
-                if let Entry::Vacant(entry) = files.entry(frame.file) {
-                    entry.insert(incoming(&db, transfer, frame.file)?);
-                }
-            }
-        }
-        for frame in frames {
-            let file = &files[&frame.file];
-            if chunk::len(file.size, frame.chunk) != Some(frame.data.len() as u64) {
-                return Err(Error::Invalid("the chunk does not fit the file".into()));
-            }
-            if file.complete || has(&file.received, frame.chunk) {
-                continue;
-            }
-            if let Err(error) = self.write_part(transfer, frame) {
-                // The same chunk may have arrived twice and the other copy finished the transfer.
-                if error.kind() == ErrorKind::NotFound
-                    && incoming(&self.db(), transfer, frame.file)?.complete
-                {
-                    continue;
-                }
-                return Err(error.into());
-            }
-        }
-
-        let mut db = self.db();
-        let tx = db.transaction()?;
-        let mut touched: Vec<u32> = Vec::new();
-        for frame in frames {
-            let mut file = incoming(&tx, transfer, frame.file)?;
-            if file.complete {
-                continue;
-            }
-            if !has(&file.received, frame.chunk) {
-                file.received[frame.chunk as usize / 8] |= 1 << (frame.chunk % 8);
-                tx.prepare_cached(
-                    "UPDATE files SET received = ?3, received_bytes = received_bytes + ?4
-                     WHERE transfer = ?1 AND idx = ?2",
-                )?
-                .execute(params![
-                    transfer,
-                    frame.file,
-                    file.received,
-                    frame.data.len()
-                ])?;
-            }
-            if !touched.contains(&frame.file) {
-                touched.push(frame.file);
-            }
-        }
-        tx.commit()?;
-        let mut finished = false;
-        for index in touched {
-            let full: bool = db
-                .prepare_cached(
-                    "SELECT received_bytes = size FROM files WHERE transfer = ?1 AND idx = ?2",
-                )?
-                .query_row(params![transfer, index], |r| r.get(0))?;
-            if full {
-                self.finish_file(&db, transfer, index)?;
-                finished = true;
-            }
-        }
-        if finished {
-            self.clear_incoming_if_done(&db, transfer)?;
-        }
-        Ok(())
-    }
-
-    fn write_part(&self, transfer: &str, frame: &Frame<'_>) -> std::io::Result<()> {
-        let mut part = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.part_path(transfer, frame.file))?;
-        part.seek(SeekFrom::Start(u64::from(frame.chunk) * CHUNK_SIZE))?;
-        part.write_all(frame.data)
-    }
-
-    /// Moves a file that has all its data to its final place. Safe to repeat after a crash at
-    /// any step, because the final name is recorded before the move.
-    fn finish_file(&self, db: &Connection, transfer: &str, index: u32) -> Result<()> {
-        let file = incoming(db, transfer, index)?;
-        let part = self.part_path(transfer, index);
-        if file.size == 0 {
-            File::create(&part)?;
-        }
-        if !file.relayed {
-            let target = match file.reserved {
-                Some(target) => target,
-                None => {
-                    if let Some(parent) = file.destination.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    let target = paths::reserve_file(&file.destination)?;
-                    db.execute(
-                        "UPDATE files SET reserved = ?3 WHERE transfer = ?1 AND idx = ?2",
-                        params![transfer, index, path_text(&target)?],
-                    )?;
-                    target
-                }
-            };
-            if part.exists() {
-                if file.modified > 0 {
-                    let modified = UNIX_EPOCH + Duration::from_millis(file.modified as u64);
-                    // Only the date is lost if the file system refuses it.
-                    let _ = OpenOptions::new()
-                        .write(true)
-                        .open(&part)
-                        .and_then(|f| f.set_modified(modified));
-                }
-                fs::rename(&part, &target)?;
-            } else if !target.exists() {
-                return Err(Error::Io(ErrorKind::NotFound.into()));
-            }
-        }
-        db.prepare_cached("UPDATE files SET complete = 1 WHERE transfer = ?1 AND idx = ?2")?
-            .execute(params![transfer, index])?;
-        Ok(())
-    }
-
-    fn clear_incoming_if_done(&self, db: &Connection, transfer: &str) -> Result<()> {
-        let keep: bool = db.query_row(
-            "SELECT t.recipient <> '@computer' OR EXISTS
-             (SELECT 1 FROM files f WHERE f.transfer = t.id AND NOT f.complete)
-             FROM transfers t WHERE t.id = ?1",
-            [transfer],
-            |r| r.get(0),
-        )?;
-        if !keep {
-            let _ = fs::remove_dir_all(self.incoming_dir(transfer));
-        }
-        Ok(())
-    }
-
     /// Forgets a transfer and deletes the copies bumblebee made for it. Files already saved on
     /// this computer, and files offered from it, are left alone.
     pub fn remove_transfer(&self, id: &str) -> Result<()> {
-        if self
-            .db()
-            .execute("DELETE FROM transfers WHERE id = ?1", [id])?
-            == 0
-        {
+        let removed = {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            let removed = forget_transfers(&tx, "id = ?1", id)?;
+            tx.commit()?;
+            removed
+        };
+        if removed.ids.is_empty() {
             return Err(Error::NotFound);
         }
-        match fs::remove_dir_all(self.incoming_dir(id)) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+        self.delete_data(&removed);
+        Ok(())
+    }
+
+    /// The transfers are gone from the records by now, so an error here is not worth reporting:
+    /// the next start deletes what is left.
+    fn delete_data(&self, removed: &Removed) {
+        // Whoever is still writing for them finishes first, and nobody starts again.
+        drop(self.parts.write());
+        for folder in &removed.folders {
+            // Fails when there is something in it.
+            let _ = fs::remove_dir(folder);
+        }
+        for id in &removed.ids {
+            let _ = fs::remove_dir_all(self.incoming_dir(id));
         }
     }
 
@@ -742,8 +567,92 @@ impl Store {
     }
 }
 
+/// Transfers that were just deleted from the database.
+struct Removed {
+    ids: Vec<String>,
+    /// Made in the save folder for files that had not all arrived.
+    folders: Vec<String>,
+}
+
+fn forget_transfers(tx: &Connection, which: &str, id: &str) -> Result<Removed> {
+    let list = |sql: String| -> Result<Vec<String>> {
+        let mut query = tx.prepare(&sql)?;
+        let rows = query.query_map([id], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let folders = list(format!(
+        "SELECT d.path FROM folders d JOIN transfers t ON t.id = d.transfer WHERE ({which})
+         AND EXISTS (SELECT 1 FROM files f WHERE f.transfer = t.id AND NOT f.complete)"
+    ))?;
+    let ids = list(format!("DELETE FROM transfers WHERE {which} RETURNING id"))?;
+    Ok(Removed { ids, folders })
+}
+
+/// Creates the tables, or changes those of an earlier version without losing anything.
+fn update_tables(db: &mut Connection) -> Result<()> {
+    const VERSION: u32 = 2;
+    let tx = db.transaction()?;
+    let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > VERSION {
+        return Err(Error::Invalid(
+            "a newer version of bumblebee was used with this folder; update this one".into(),
+        ));
+    }
+    if version < 1 {
+        // The first version did not number itself, so these may be there.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS devices (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL,
+                 session TEXT NOT NULL UNIQUE);
+             CREATE TABLE IF NOT EXISTS transfers (
+                 id TEXT PRIMARY KEY, sender TEXT, recipient TEXT NOT NULL, label TEXT NOT NULL,
+                 fingerprint TEXT NOT NULL, created INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS transfers_fingerprint ON transfers (fingerprint);
+             CREATE TABLE IF NOT EXISTS files (
+                 transfer TEXT NOT NULL REFERENCES transfers (id) ON DELETE CASCADE,
+                 idx INTEGER NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+                 modified INTEGER NOT NULL, received BLOB NOT NULL,
+                 received_bytes INTEGER NOT NULL DEFAULT 0, destination TEXT NOT NULL,
+                 reserved TEXT, complete INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (transfer, idx)) WITHOUT ROWID;",
+        )?;
+    }
+    if version < 2 {
+        // A folder used to be made, and put in each `destination`, when the transfer began.
+        tx.execute_batch(
+            "CREATE TABLE folders (
+                 transfer TEXT NOT NULL REFERENCES transfers (id) ON DELETE CASCADE,
+                 name TEXT NOT NULL, path TEXT NOT NULL,
+                 PRIMARY KEY (transfer, name)) WITHOUT ROWID;
+             INSERT OR IGNORE INTO folders
+                 SELECT f.transfer, substr(f.path, 1, instr(f.path, '/') - 1),
+                 substr(f.destination, 1,
+                        length(f.destination) - length(f.path) + instr(f.path, '/') - 1)
+                 FROM files f JOIN transfers t ON t.id = f.transfer
+                 WHERE t.recipient = '@computer' AND NOT f.complete AND instr(f.path, '/') > 0;
+             ALTER TABLE files RENAME COLUMN reserved TO location;
+             ALTER TABLE files DROP COLUMN destination;
+             ALTER TABLE files ADD COLUMN problem TEXT;
+             CREATE INDEX files_waiting ON files (transfer, idx)
+                 WHERE received_bytes = size AND NOT complete AND problem IS NULL;",
+        )?;
+    }
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Drives made for Windows refuse some names on every system.
+fn allows_any_name(folder: &Path) -> bool {
+    let path = folder.join("any: name?");
+    let allowed = File::create(&path).is_ok();
+    let _ = fs::remove_file(path);
+    allowed
+}
+
 const SELECT_TRANSFER: &str = "SELECT t.id, t.sender, t.recipient, t.label, t.created,
-    COUNT(*), SUM(f.size), SUM(f.received_bytes), MIN(f.complete)
+    COUNT(*), SUM(f.size), SUM(f.received_bytes), MIN(f.complete OR f.problem IS NOT NULL), COUNT(f.problem)
     FROM transfers t JOIN files f ON f.transfer = t.id";
 
 fn read_transfer(r: &Row<'_>) -> rusqlite::Result<Transfer> {
@@ -757,6 +666,7 @@ fn read_transfer(r: &Row<'_>) -> rusqlite::Result<Transfer> {
         size: r.get(6)?,
         received: r.get(7)?,
         complete: r.get(8)?,
+        problems: r.get(9)?,
     })
 }
 
@@ -766,27 +676,6 @@ fn read_device(r: &Row<'_>) -> rusqlite::Result<Device> {
         name: r.get(1)?,
         owner: r.get(2)?,
     })
-}
-
-fn incoming(db: &Connection, transfer: &str, index: u32) -> Result<Incoming> {
-    db.prepare_cached(
-        "SELECT f.size, f.modified, f.received, f.destination, f.reserved, f.complete,
-         t.recipient <> '@computer' FROM files f JOIN transfers t ON t.id = f.transfer
-         WHERE f.transfer = ?1 AND f.idx = ?2",
-    )?
-    .query_row(params![transfer, index], |r| {
-        Ok(Incoming {
-            size: r.get(0)?,
-            modified: r.get(1)?,
-            received: r.get(2)?,
-            destination: r.get::<_, String>(3)?.into(),
-            reserved: r.get::<_, Option<String>>(4)?.map(Into::into),
-            complete: r.get(5)?,
-            relayed: r.get(6)?,
-        })
-    })
-    .optional()?
-    .ok_or(Error::NotFound)
 }
 
 fn fingerprint(sender: &str, recipient: &Recipient, files: &[FileMeta]) -> String {

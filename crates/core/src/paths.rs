@@ -1,7 +1,7 @@
 //! Turning names sent by another device into safe places on this disk.
 
-use std::fs::{self, OpenOptions};
-use std::io;
+use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::{Error, Result};
@@ -93,43 +93,38 @@ pub fn numbered(name: &str, number: u32) -> String {
     format!("{stem} ({number}){extension}")
 }
 
-/// `"a.txt"`, `"a (1).txt"`, `"a (2).txt"`, …
-fn candidates(name: &str) -> impl Iterator<Item = String> + '_ {
-    std::iter::once(name.to_string()).chain((1..).map(|n| numbered(name, n)))
-}
-
-/// Creates an empty file under a name that was free, so nothing is ever overwritten.
-pub fn reserve_file(wanted: &Path) -> io::Result<PathBuf> {
-    reserve(wanted, |path| {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map(drop)
-    })
-}
-
-/// Creates a folder under a name that was free.
-pub fn reserve_dir(wanted: &Path) -> io::Result<PathBuf> {
-    reserve(wanted, |path| fs::create_dir(path))
-}
-
-fn reserve(wanted: &Path, create: impl Fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
-    let name = wanted
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    for candidate in candidates(name) {
-        let path = wanted.with_file_name(candidate);
-        match create(&path) {
-            Ok(()) => return Ok(path),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            // Windows says "access denied" when a folder already has the name.
-            Err(_) if path.exists() => {}
-            Err(e) => return Err(e),
+/// The path for `name` in `folder`, with a number if something has that name already, on the disk
+/// or in `chosen`.
+pub fn free_path(folder: &Path, name: &str, chosen: &HashSet<PathBuf>) -> PathBuf {
+    let path = |number| match number {
+        0 => folder.join(name),
+        _ => folder.join(numbered(name, number)),
+    };
+    let taken = |number| {
+        let path = path(number);
+        chosen.contains(&path) || is_taken(&path)
+    };
+    if !taken(0) {
+        return path(0);
+    }
+    // Trying every number would take too long when thousands of files have the same name.
+    let (mut last_taken, mut free) = (0, 1);
+    while taken(free) {
+        (last_taken, free) = (free, free * 2);
+    }
+    while free - last_taken > 1 {
+        let middle = last_taken + (free - last_taken) / 2;
+        match taken(middle) {
+            true => last_taken = middle,
+            false => free = middle,
         }
     }
-    unreachable!("candidate names never run out")
+    path(free)
+}
+
+/// Whether anything is at this path, even a link that leads nowhere.
+pub fn is_taken(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
 }
 
 #[cfg(test)]
@@ -192,18 +187,20 @@ mod tests {
     }
 
     #[test]
-    fn never_overwrites() {
+    fn finds_a_free_name() {
         let dir = tempfile::tempdir().unwrap();
-        let wanted = dir.path().join("a.tar.gz");
-        assert_eq!(reserve_file(&wanted).unwrap(), wanted);
-        assert_eq!(
-            reserve_file(&wanted).unwrap(),
-            dir.path().join("a.tar (1).gz")
-        );
-        assert_eq!(
-            reserve_dir(&wanted).unwrap(),
-            dir.path().join("a.tar (2).gz")
-        );
+        let mut chosen = HashSet::new();
+        let mut next = || {
+            let path = free_path(dir.path(), "a.tar.gz", &chosen);
+            chosen.insert(path.clone());
+            path.file_name().unwrap().to_str().unwrap().to_string()
+        };
+        assert_eq!(next(), "a.tar.gz");
+        fs::write(dir.path().join("a.tar (1).gz"), "").unwrap();
+        fs::create_dir(dir.path().join("a.tar (2).gz")).unwrap();
+        for number in 3..40 {
+            assert_eq!(next(), format!("a.tar ({number}).gz"));
+        }
     }
 
     proptest! {
