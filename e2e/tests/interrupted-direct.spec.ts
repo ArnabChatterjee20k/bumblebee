@@ -102,3 +102,29 @@ test("a direct transfer continues when the sender chooses the same file after a 
   await expect(otherPhone.transfer(FILM)).toHaveCount(1);
   expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
 });
+
+test("a sender who reloaded the page is told how to go on", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, FILM, SIZE);
+  await sendPart(phone, otherPhone, film);
+  await phone.page.reload();
+  const sent = phone.transfer(FILM);
+  await expect(sent).toContainText("Not finished. Choose the same files again to continue.");
+  await phone.chooseFiles(await makeFile(scratch, "other.mp4", 1000), "Choose the same files");
+  await expect(sent).toContainText("Those are different files.");
+  await phone.chooseFiles(film, "Choose the same files");
+  // The other person learns that it is not a new file.
+  await expect(otherPhone.transfer(FILM)).toContainText("18% of it is here already.");
+  const download = await otherPhone.accept(FILM);
+  expect(await hashFile(download.path)).toBe(await hashFile(film));
+  await expect(sent).toHaveCount(1);
+  await expect(sent).toContainText("Ravi’s phone has it");
+  expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
+
+  await phone.page.reload();
+  await phone.isReady();
+  await expect(sent).toHaveCount(0);
+});

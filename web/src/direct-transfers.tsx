@@ -1,8 +1,10 @@
 import { useState } from "preact/hooks";
 import { downloadsPlace } from "./device-name";
-import type { Direct, DirectTransfer } from "./direct";
+import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
+import { percent } from "./format";
 import { TransferCard } from "./transfer-card";
-import { ConfirmButton, errorText, FieldForm } from "./ui";
+import { ChooseButton, ConfirmButton, errorText, FieldForm } from "./ui";
+import type { UnfinishedSend } from "./unfinished-sends";
 
 const ENDED = ["done", "declined", "cancelled", "failed"];
 
@@ -51,6 +53,71 @@ export function directStatus(transfer: DirectTransfer): string {
   }
 }
 
+/** The sender opened the page again and goes on, so it is not a new file. */
+const arrivedText = ({ transferred, size }: DirectTransfer) =>
+  transferred > 0 ? `${percent(transferred, size)}% of it is here already.` : null;
+
+/** The page was reloaded while sending directly, so the browser no longer has the files. */
+export function UnfinishedSendCard(props: {
+  unfinished: UnfinishedSend;
+  direct: Direct;
+  onSend: (peerId: string, files: OutgoingFile[]) => Promise<void>;
+  onForget: () => void;
+}) {
+  const { unfinished, direct, onSend, onForget } = props;
+  const { to, label, chosenAs } = unfinished;
+  const [problem, setProblem] = useState<string | null>(null);
+  const [peer, ...namesakes] = direct.state.peers.filter(({ name }) => name === to);
+  const isHere = peer !== undefined && namesakes.length === 0;
+  const kind = chosenAs === "folder" ? "folder" : "files";
+  const byHand = `Not finished. To continue, choose ${to} and “Directly” under “Send to”, then ${
+    chosenAs === "mixed"
+      ? "drop the same files and folders on this page"
+      : `choose the same ${kind}`
+  } again.`;
+  const status = () => {
+    if (problem) return problem;
+    if (!peer) return `Not finished. To continue, open bumblebee on ${to} too.`;
+    if (!isHere || chosenAs === "mixed") return byHand;
+    return `Not finished. Choose the same ${kind} again to continue.`;
+  };
+  const continueWith = (files: OutgoingFile[]) => {
+    const size = files.reduce((sum, { file }) => sum + file.size, 0);
+    if (!peer || files.length !== unfinished.files || size !== unfinished.size) {
+      return setProblem(
+        `Those are different files. Choose “${label}” again, or send them with the buttons under “Send to”.`,
+      );
+    }
+    onSend(peer.id, files).catch((error) => setProblem(errorText(error)));
+  };
+  return (
+    <TransferCard
+      label={label}
+      who={`To ${to}, directly`}
+      files={unfinished.files}
+      size={unfinished.size}
+      status={status()}
+      problem={problem !== null}
+      progress={null}
+    >
+      <div class="actions">
+        {isHere && chosenAs !== "mixed" && (
+          <ChooseButton
+            folder={chosenAs === "folder"}
+            class="button primary"
+            label={`Choose the same ${kind}`}
+            onChoose={continueWith}
+            onProblem={setProblem}
+          />
+        )}
+        <button type="button" class="button quiet" onClick={onForget}>
+          Remove from list
+        </button>
+      </div>
+    </TransferCard>
+  );
+}
+
 export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
   const { id, direction, peer, status, checkNumber } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
@@ -84,7 +151,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
       files={transfer.files}
       size={transfer.size}
       reveal={sending}
-      status={problem ?? (asksMe ? null : directStatus(transfer))}
+      status={problem ?? (asksMe ? arrivedText(transfer) : directStatus(transfer))}
       problem={problem !== null || status === "failed" || status === "reconnecting"}
       progress={
         started
