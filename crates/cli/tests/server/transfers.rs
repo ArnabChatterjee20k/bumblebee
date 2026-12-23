@@ -240,4 +240,16 @@ async fn a_file_that_cannot_be_saved_is_reported_and_the_rest_arrives() {
     assert!(listed[1]["problem"].as_str().is_some_and(|p| !p.is_empty()));
     assert_eq!(listed[2]["problem"], Value::Null);
     assert_eq!(fs::read(dir.path().join("d/z")).unwrap(), b"3");
+
+    // It is saved by itself once nothing is in the way.
+    fs::remove_file(dir.path().join("d/x")).unwrap();
+    let saved = dir.path().join("d/x/y");
+    for _ in 0..300 {
+        if saved.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(phone.state().await["transfers"][0]["problems"], 0);
+    assert_eq!(fs::read(saved).unwrap(), b"2");
 }

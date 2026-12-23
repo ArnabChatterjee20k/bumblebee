@@ -102,7 +102,7 @@ pub struct FileEntry {
     pub path: String,
     pub size: u64,
     pub complete: bool,
-    /// Why it could not be saved under its name. Sending the same files again tries again.
+    /// Why it could not be saved under its name. It is tried again from time to time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
@@ -373,7 +373,7 @@ impl Store {
         let id = self
             .find_or_insert(sender, recipient, files, &cleaned, &fingerprint)
             .map_err(|e| self.explain(e))?;
-        self.save_waiting(&id)?;
+        self.save_waiting(&id, true)?;
         self.transfer(&id)
     }
 
@@ -396,10 +396,6 @@ impl Store {
             )
             .optional()?;
         if let Some(id) = unfinished {
-            db.execute(
-                "UPDATE files SET problem = NULL WHERE transfer = ?1 AND problem IS NOT NULL",
-                [&id],
-            )?;
             self.forget_lost_parts(&mut db, &id)?;
             return Ok(id);
         }
@@ -538,8 +534,8 @@ impl Store {
 
     /// Chunks still to be sent, per unfinished file.
     pub fn missing(&self, transfer: &str) -> Result<Vec<(u32, Vec<u32>)>> {
-        // What could not be saved for lack of space needs no more data, only another try.
-        self.save_waiting(transfer)?;
+        // What could not be saved needs no more data, only another try.
+        self.save_waiting(transfer, true)?;
         let db = self.db();
         db.prepare_cached(
             "UPDATE transfers SET sender_unaware = 0 WHERE id = ?1 AND sender_unaware",
@@ -625,8 +621,12 @@ fn forget_transfers(tx: &Connection, which: &str, id: &str) -> Result<Removed> {
 /// Creates the tables, or changes those of an earlier version without losing anything.
 fn update_tables(db: &mut Connection) -> Result<()> {
     const VERSION: u32 = 2;
+    let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    // Writes nothing, because it must be possible to start with a full disk.
+    if version == VERSION {
+        return Ok(());
+    }
     let tx = db.transaction()?;
-    let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > VERSION {
         return Err(Error::Invalid(
             "a newer version of bumblebee was used with this folder; update this one".into(),

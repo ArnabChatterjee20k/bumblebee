@@ -33,8 +33,9 @@ pieces themselves. A file gets its final name only when it is complete.
 **Written down first, then done.** Data is on the disk before the records say it arrived, and the name a file will get is in the
 records before the file takes it. So a crash or a power cut at any moment leaves something the next start can finish, and one
 function finishes files in every case: when they arrive, when a sender comes back, and at the start. A file that can't be
-saved, say because another file has the name of its folder, is marked with the reason and the rest goes on. A folder is made
-when the first file in it is saved, so a cancelled transfer leaves none behind.
+saved, say because another file has the name of its folder, is marked with the reason, the rest goes on, and it is
+tried again from time to time. A folder is made when the first file in it is saved, so a cancelled transfer leaves none
+behind.
 
 Waiting for the disk costs time. All files of one request are written, then synced together, then recorded together. On Linux with
 an SSD, saving to the computer became no slower, because fewer steps in the database make up for it. Files for another device

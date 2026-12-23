@@ -51,7 +51,7 @@ impl Store {
         }
         self.write_parts(transfer, frames)
             .map_err(|e| self.explain(e))?;
-        self.save_waiting(transfer)
+        self.save_waiting(transfer, false)
     }
 
     fn write_parts(&self, transfer: &str, frames: &[Frame<'_>]) -> Result<()> {
@@ -109,19 +109,21 @@ impl Store {
     }
 
     /// Finishes every file of a transfer that has all its data. A file that cannot be saved is
-    /// marked with the reason and does not hold up the others.
-    pub(super) fn save_waiting(&self, transfer: &str) -> Result<()> {
+    /// marked with the reason and does not hold up the others. `again` also tries those that are
+    /// marked already; they stay marked until it works.
+    pub(super) fn save_waiting(&self, transfer: &str, again: bool) -> Result<()> {
+        let waiting = waiting_files(again);
         let for_computer: Option<bool> = self
             .db()
             .prepare_cached(&format!(
                 "SELECT t.recipient = '@computer' FROM transfers t WHERE t.id = ?1 AND EXISTS
-                 (SELECT 1 FROM files WHERE transfer = ?1 AND {WAITING})"
+                 (SELECT 1 FROM files WHERE transfer = ?1 AND {waiting})"
             ))?
             .query_row([transfer], |r| r.get(0))
             .optional()?;
         match for_computer {
             None => Ok(()),
-            Some(true) => self.save_to_computer(transfer),
+            Some(true) => self.save_to_computer(transfer, again),
             Some(false) => self.keep_for_devices(transfer),
         }
         .map_err(|e| self.explain(e))
@@ -130,7 +132,7 @@ impl Store {
     /// Their parts are what other devices download; only empty files have none yet.
     fn keep_for_devices(&self, transfer: &str) -> Result<()> {
         let mut db = self.db();
-        let waiting = waiting(&db, transfer)?;
+        let waiting = waiting(&db, transfer, false)?;
         let mut empty = waiting.iter().filter(|f| f.size == 0).peekable();
         if empty.peek().is_some() {
             for file in empty {
@@ -147,12 +149,12 @@ impl Store {
         Ok(())
     }
 
-    fn save_to_computer(&self, transfer: &str) -> Result<()> {
+    fn save_to_computer(&self, transfer: &str, again: bool) -> Result<()> {
         // Nobody may still be writing to a part when it moves.
         let _moving = self.parts.write();
         let mut db = self.db();
         // Read again: another request may have saved them while this one waited.
-        let mut files = waiting(&db, transfer)?;
+        let mut files = waiting(&db, transfer, again)?;
         if files.is_empty() {
             return Ok(());
         }
@@ -195,7 +197,8 @@ impl Store {
         let tx = db.transaction()?;
         for (index, location) in &saved {
             tx.prepare_cached(
-                "UPDATE files SET complete = 1, location = ?3 WHERE transfer = ?1 AND idx = ?2",
+                "UPDATE files SET complete = 1, problem = NULL, location = ?3
+                 WHERE transfer = ?1 AND idx = ?2",
             )?
             .execute(params![transfer, index, path_text(location)?])?;
         }
@@ -389,12 +392,38 @@ impl Store {
             if !moved && !self.part_path(transfer, index).exists() {
                 tx.execute(
                     "UPDATE files SET received = zeroblob(length(received)), received_bytes = 0,
-                     location = NULL WHERE transfer = ?1 AND idx = ?2",
+                     location = NULL, problem = NULL WHERE transfer = ?1 AND idx = ?2",
                     params![transfer, index],
                 )?;
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Tries again to save every file that could not be saved, because the reason may be gone.
+    /// Returns how many are left.
+    pub fn retry_problems(&self) -> Result<u64> {
+        let transfers: Vec<String> = self
+            .db()
+            .prepare_cached("SELECT DISTINCT transfer FROM files WHERE problem IS NOT NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for transfer in transfers {
+            self.save_unasked(&transfer)?;
+        }
+        let count = "SELECT COUNT(problem) FROM files";
+        Ok(self.db().query_row(count, [], |r| r.get(0))?)
+    }
+
+    /// Finishes a transfer without its sender, who may then send the same again.
+    fn save_unasked(&self, transfer: &str) -> Result<()> {
+        self.save_waiting(transfer, true)?;
+        self.db().execute(
+            "UPDATE transfers SET sender_unaware = 1 WHERE id = ?1 AND NOT EXISTS
+             (SELECT 1 FROM files WHERE transfer = ?1 AND NOT complete)",
+            [transfer],
+        )?;
         Ok(())
     }
 
@@ -427,12 +456,7 @@ impl Store {
             // It must be possible to start with a full disk. Going on with the transfer does all
             // of this again.
             let _ = self.forget_lost_parts(&mut self.db(), &transfer);
-            let _ = self.save_waiting(&transfer);
-            let _ = self.db().execute(
-                "UPDATE transfers SET sender_unaware = 1 WHERE id = ?1 AND NOT EXISTS
-                 (SELECT 1 FROM files WHERE transfer = ?1 AND NOT complete)",
-                [&transfer],
-            );
+            let _ = self.save_unasked(&transfer);
         }
         Ok(())
     }
@@ -457,10 +481,18 @@ impl Store {
 /// The same words as in the index `files_waiting`, so that SQLite uses it.
 const WAITING: &str = "received_bytes = size AND NOT complete AND problem IS NULL";
 
-fn waiting(db: &Connection, transfer: &str) -> Result<Vec<Waiting>> {
+fn waiting_files(again: bool) -> &'static str {
+    match again {
+        true => "received_bytes = size AND NOT complete",
+        false => WAITING,
+    }
+}
+
+fn waiting(db: &Connection, transfer: &str, again: bool) -> Result<Vec<Waiting>> {
+    let waiting = waiting_files(again);
     let mut query = db.prepare_cached(&format!(
         "SELECT idx, path, size, modified, location FROM files
-         WHERE transfer = ?1 AND {WAITING} ORDER BY idx"
+         WHERE transfer = ?1 AND {waiting} ORDER BY idx"
     ))?;
     let files = query.query_map([transfer], |r| {
         Ok(Waiting {

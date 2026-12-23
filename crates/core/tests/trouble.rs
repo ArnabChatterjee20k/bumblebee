@@ -28,6 +28,18 @@ fn begin(store: &Store, files: &[FileMeta]) -> Transfer {
     store.begin("phone", &Recipient::Computer, files).unwrap()
 }
 
+/// Opens it again as soon as it is free: the process of another test, while it starts, still holds
+/// everything this one had open.
+fn open(dir: &Path) -> Store {
+    let give_up = Instant::now() + Duration::from_secs(10);
+    loop {
+        match Store::open(dir) {
+            Err(Error::AlreadyRunning(_)) if Instant::now() < give_up => std::thread::yield_now(),
+            opened => return opened.unwrap(),
+        }
+    }
+}
+
 /// Everything in a folder except what belongs to bumblebee.
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
@@ -42,7 +54,7 @@ fn names(dir: &Path) -> Vec<String> {
 const TRIP: u32 = 400;
 
 fn save_trip(dir: &Path) {
-    let store = Store::open(dir).unwrap();
+    let store = open(dir);
     let files: Vec<_> = (0..TRIP)
         .map(|i| meta(format!("trip/{i}.txt"), 50))
         .collect();
@@ -100,7 +112,7 @@ fn being_killed_while_saving_leaves_no_empty_or_second_file() {
 #[test]
 fn a_file_that_cannot_be_saved_does_not_block_the_rest() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     let files = [
         meta("d/x", 1),
         meta("d/x/y", 1),
@@ -127,7 +139,7 @@ fn a_file_that_cannot_be_saved_does_not_block_the_rest() {
 #[test]
 fn a_list_may_not_claim_more_than_the_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     let largest = 1 << 43;
     let too_much = [
         vec![meta("a", largest), meta("b", 1)],
@@ -149,7 +161,7 @@ fn a_list_may_not_claim_more_than_the_limit() {
 fn a_save_folder_that_went_away_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let drive = dir.path().join("My drive");
-    let store = Store::open(&drive).unwrap();
+    let store = open(&drive);
     let id = begin(&store, &[meta("a", 1)]).id;
     fs::rename(&drive, dir.path().join("elsewhere")).unwrap();
     for error in [
@@ -170,7 +182,7 @@ fn a_save_folder_that_went_away_is_named() {
 #[test]
 fn removing_during_an_upload_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     let incoming = dir.path().join(".bumblebee/incoming");
     let content = vec![1; 100_000];
     for round in 0..200 {
@@ -204,11 +216,11 @@ fn removing_during_an_upload_leaves_nothing() {
 #[test]
 fn starting_clears_data_that_belongs_to_no_transfer() {
     let dir = tempfile::tempdir().unwrap();
-    drop(Store::open(dir.path()).unwrap());
+    drop(open(dir.path()));
     let left = dir.path().join(".bumblebee/incoming/left");
     fs::create_dir(&left).unwrap();
     fs::write(left.join("0"), "data").unwrap();
-    Store::open(dir.path()).unwrap();
+    open(dir.path());
     assert!(!left.exists());
 }
 
@@ -217,7 +229,7 @@ fn beginning_twice_at_once_gives_one_transfer() {
     let files: Vec<_> = (0..500).map(|i| meta(format!("trip/{i}"), 5)).collect();
     for _ in 0..50 {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let store = open(dir.path());
         std::thread::scope(|scope| {
             for _ in 0..2 {
                 scope.spawn(|| begin(&store, &files));
@@ -231,7 +243,7 @@ fn beginning_twice_at_once_gives_one_transfer() {
 #[test]
 fn cancelling_before_anything_was_saved_leaves_no_folder() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     let files = [meta("trip/a", 1), meta("trip/b", 1)];
     let id = begin(&store, &files).id;
     store.remove_transfer(&id).unwrap();
@@ -248,7 +260,7 @@ fn cancelling_before_anything_was_saved_leaves_no_folder() {
 fn many_files_with_one_name_are_saved_quickly() {
     let time = |name: fn(u32) -> String| {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let store = open(dir.path());
         let files: Vec<_> = (0..10_000).map(|i| meta(name(i), 0)).collect();
         let started = Instant::now();
         begin(&store, &files);
@@ -268,14 +280,14 @@ fn data_that_did_not_reach_the_disk_is_asked_for_again() {
     let dir = tempfile::tempdir().unwrap();
     let files = [meta("a", 2 * chunk::CHUNK_SIZE)];
     let id = {
-        let store = Store::open(dir.path()).unwrap();
+        let store = open(dir.path());
         let id = begin(&store, &files).id;
         send(&store, &id, &[(0, &vec![1; chunk::CHUNK_SIZE as usize])]).unwrap();
         assert_eq!(store.missing(&id).unwrap(), [(0, vec![1])]);
         id
     };
     fs::remove_file(dir.path().join(format!(".bumblebee/incoming/{id}/0"))).unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     assert_eq!(begin(&store, &files).received, 0);
     assert_eq!(store.missing(&id).unwrap(), [(0, vec![0, 1])]);
 }
@@ -360,14 +372,14 @@ fn goes_on_with_a_transfer_of_the_first_version() {
     }
 
     for _ in 0..2 {
-        let store = Store::open(dir.path()).unwrap();
+        let store = open(dir.path());
         assert_eq!(store.setting("pin").unwrap().unwrap(), "123456");
         assert_eq!(fs::read(trip.join("named")).unwrap(), b"n");
         assert_eq!(store.missing("t").unwrap(), [(2, vec![1]), (3, vec![0])]);
         let relayed = &store.downloads("r", None).unwrap()[0].location;
         assert_eq!(fs::read(relayed).unwrap(), b"b");
     }
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     let mut body = Vec::new();
     chunk::encode(2, 1, b"e", &mut body);
     chunk::encode(3, 0, b"x", &mut body);
@@ -384,7 +396,7 @@ fn names_a_disk_does_not_allow_are_changed() {
     let dir = tempfile::tempdir().unwrap();
     // Makes the store's try fail, as on a drive that was made for Windows.
     fs::create_dir_all(dir.path().join(".bumblebee/any: name?")).unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     let id = begin(&store, &[meta("12:30/why?.txt", 1)]).id;
     send(&store, &id, &[(0, b"a")]).unwrap();
     assert!(dir.path().join("12_30/why_.txt").exists());
@@ -393,7 +405,7 @@ fn names_a_disk_does_not_allow_are_changed() {
 #[test]
 fn very_many_tiny_files_fit_in_one_request() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     // More than a process may have open.
     let count = 25_000;
     let files: Vec<_> = (0..count).map(|i| meta(format!("tiny/{i}"), 1)).collect();
@@ -410,7 +422,7 @@ fn a_transfer_finished_at_the_start_is_not_sent_twice() {
     let files = [meta("trip/a", 1)];
     // Everything arrived, and then the power went.
     let id = {
-        let store = Store::open(dir.path()).unwrap();
+        let store = open(dir.path());
         let id = begin(&store, &files).id;
         fs::write(dir.path().join(format!(".bumblebee/incoming/{id}/0")), "a").unwrap();
         id
@@ -420,10 +432,54 @@ fn a_transfer_finished_at_the_start_is_not_sent_twice() {
         .unwrap();
     drop(db);
 
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     assert_eq!(fs::read(dir.path().join("trip/a")).unwrap(), b"a");
     let again = begin(&store, &files);
     assert_eq!((&again.id, again.complete), (&id, true));
     // Now the sender knows, so one more time is meant that way.
     assert_ne!(begin(&store, &files).id, id);
+}
+
+/// There may be no space left to write anything, and the page must still open to make some.
+#[test]
+fn starting_again_writes_nothing_to_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join(".bumblebee/state.db");
+    drop(open(dir.path()));
+    let before = fs::read(&database).unwrap();
+    drop(open(dir.path()));
+    assert!(fs::read(&database).unwrap() == before);
+}
+
+#[test]
+fn what_could_not_be_saved_is_tried_again_and_keeps_its_reason_until_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let files = [meta("d/a", 1), meta("d/x/y", 1)];
+    fs::create_dir(dir.path().join("d")).unwrap();
+    let id = begin(&store, &files).id;
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    // Something else is where its folder must be.
+    let blocked = dir.path().join("d (1)/x");
+    fs::write(&blocked, "in the way").unwrap();
+    send(&store, &id, &[(1, b"b")]).unwrap();
+    assert_eq!(store.retry_problems().unwrap(), 1);
+    let transfer = store.transfer(&id).unwrap();
+    assert_eq!((transfer.complete, transfer.problems), (true, 1));
+
+    fs::remove_file(&blocked).unwrap();
+    assert_eq!(store.retry_problems().unwrap(), 0);
+    let transfer = store.transfer(&id).unwrap();
+    assert_eq!((transfer.complete, transfer.problems), (true, 0));
+    assert!(
+        store
+            .files(&id)
+            .unwrap()
+            .iter()
+            .all(|f| f.problem.is_none())
+    );
+    assert_eq!(fs::read(blocked.join("y")).unwrap(), b"b");
+    // The sender was told to send it again and does not know that it worked meanwhile.
+    assert_eq!(begin(&store, &files).id, id);
+    assert_eq!(names(dir.path()), ["d", "d (1)"]);
 }
