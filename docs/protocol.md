@@ -21,12 +21,14 @@ another; see [below](#handing-files-to-a-running-server).
 - JSON fields are camelCase. Times are milliseconds since 1970.
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
-  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500.
+  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500,
+  `too_slow` 503. After a 5xx other than 507, trying again can help.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
   browsers share cookies between ports, and one computer can run several servers. With `--tls` it is
   `bumblebee_secure_session_<id>` and `Secure`; browsers don't let a page on http replace such a cookie.
 - A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
-  requests, and when the body of a request pauses for a minute. How long a whole upload or download takes does not matter.
+  requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
+  whole upload or download takes does not matter, and a download may pause.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -139,10 +141,11 @@ The receiver keeps every verified chunk in IndexedDB. The keys present there are
 ## Handing files to a running server
 
 Between two runs of the binary on one computer; the web app has no part in it. While it runs, a server also listens on a free
-port of `127.0.0.1` and keeps `{"address": "127.0.0.1:…", "secret"}` in `.bumblebee/control` in the save folder. Only its user can read
-that file. It is removed at the end; one that a killed server left behind is recognised because nobody holds `.bumblebee/lock`.
+port of `127.0.0.1` and keeps `{"address": "127.0.0.1:…", "secret"}` in `running/<hash of the save folder's path>` in the settings folder of
+its user, where others can't read it. It is removed at the end; one that a killed server left behind is recognised because nobody holds `.bumblebee/lock`.
 
-`bumblebee send` connects and writes two lines: the secret, and `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
+`bumblebee send` connects and writes the secret as a line. The server answers with the line `bumblebee`; without that within 3 seconds,
+the port belongs to another program now. Then `send` writes `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
 files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
 `{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
 wrong secret gets no answer. After that the server sends a line for each thing worth telling: `{"line": "<text>"}` when a device has
