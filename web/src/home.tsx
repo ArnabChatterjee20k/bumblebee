@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
 import { getSettings, type Recipient, type Settings, type Transfer } from "./api";
@@ -18,6 +19,8 @@ export function Home(props: {
   direct: Direct;
   name: string;
   onRename: (name: string) => Promise<void>;
+  /** Something to say about the name of this device. */
+  nameNote?: ComponentChildren;
 }) {
   const { session, direct, name } = props;
   useChanges(session);
@@ -52,18 +55,20 @@ export function Home(props: {
           <img src="/icon.svg" alt="" />
           bumblebee
         </p>
-        <button type="button" class="button" onClick={() => setOpen("add")}>
-          <Icon name="add" />
-          Add device
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          aria-label="Settings"
-          onClick={() => setOpen("settings")}
-        >
-          <Icon name="settings" />
-        </button>
+        <div class="top-buttons">
+          <button type="button" class="button" onClick={() => setOpen("add")}>
+            <Icon name="add" />
+            Add device
+          </button>
+          <button
+            type="button"
+            class="icon-button"
+            aria-label="Settings"
+            onClick={() => setOpen("settings")}
+          >
+            <Icon name="settings" />
+          </button>
+        </div>
       </header>
       {session && !session.reachable && (
         <p class="banner" role="alert">
@@ -77,6 +82,7 @@ export function Home(props: {
             Others see this device as{" "}
             <strong>{session?.state ? ownName(session.state) : name}</strong>
           </p>
+          {props.nameNote}
         </div>
         <Transfers session={session} direct={direct} saveDir={settings?.saveDir ?? null} />
       </main>

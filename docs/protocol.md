@@ -13,14 +13,24 @@ One binary, one web app:
 | `bumblebee send <paths>` | `server`              | The same, and offers the given files to every device.                               |
 | `bumblebee introduce`    | `introducer`          | Only serves the web app and introduces devices. Stores nothing; for public hosting. |
 
+`bumblebee send` for a save folder that a running server already uses hands the files to that server instead of starting
+another; see [below](#handing-files-to-a-running-server).
+
 ## Conventions
 
 - JSON fields are camelCase. Times are milliseconds since 1970.
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
-  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500.
+  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `save_folder_missing` 503,
+  `too_slow` 503, `internal` 500. `not_found` only means that the transfer, file or device does not exist.
+  `save_folder_missing` passes when its drive is connected again, so a sender keeps trying. After any 5xx other than 507,
+  trying again can help.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
-  browsers share cookies between ports, and one computer can run several servers.
+  browsers share cookies between ports, and one computer can run several servers. With `--tls` it is
+  `bumblebee_secure_session_<id>` and `Secure`; browsers don't let a page on http replace such a cookie.
+- A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
+  requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
+  whole upload or download takes does not matter, and a download may pause.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -50,7 +60,7 @@ One binary, one web app:
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
   **Beginning is also resuming:** the same files from the same device to the same recipient give back the
-  unfinished transfer with only what is still missing.
+  unfinished transfer with only what is still missing. A list may have at most 200,000 files and 8 TiB in total, otherwise `invalid`.
 - `GET /api/transfers/{id}` → `{"transfer", "missing"}`. The sender uses it after a lost connection.
   A file in `missing` without chunks has arrived but could not be saved under its name; beginning again retries that.
 - `POST /api/transfers/{id}/chunks`, body = one or more frames, at most 9 MiB → 204. Repeats are harmless.
@@ -68,7 +78,8 @@ Owner only:
 - `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join token. Paired devices stay paired.
 - `DELETE /api/devices/{id}` → 204.
 
-The web app reads `#join=`, `#owner=` and `#pair=` from the address, then clears the address bar.
+The web app reads `#join=`, `#owner=`, `#pair=` and `#name=` from the address, then clears the address bar. `#name=` is what this device is called on the
+computer it came from; the page suggests that name and never takes it over by itself.
 
 ## Frame
 
@@ -87,20 +98,24 @@ JSON text messages, at most 64 KiB. In server mode it needs a session.
 
 Client → server:
 
-- `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 characters.
+- `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 bytes
+  without control characters.
 - `{"type": "createCode"}` → server answers `{"type": "code", "code": "482913", "room": "<new room>"}`. Valid for 5 minutes, one use.
 - `{"type": "useCode", "code"}` → `{"type": "codeAccepted", "room"}` or `{"type": "error", "code": "wrong_code"|"too_many_attempts", "message"}`.
 - `{"type": "signal", "to": peerId, "data": any}`: delivered only when both share a room.
 
 Server → client:
 
-- `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"}`
-- `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes. `rooms` lists only the
+- `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"|null}`. `null` when a proxy did not say.
+- `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes; a device that
+  reads slowly gets only the latest. `rooms` lists only the
   rooms both are in. `nearby` means the server put them together: in server mode everyone, in introducer mode peers with the same
-  public address (IPv6: same /64). `address` is only given in server mode and only when it is a private, non-loopback address.
+  public address (IPv6: same /64); a device whose address is unknown is nearby to nobody. `address` is only given in server mode and only when it is a private, non-loopback address.
 - `{"type": "signal", "from": peerId, "data"}`
 
 A code and the QR link `#pair=<room>` do the same: they put two devices in a room. Both remember the room, and so find each other next time.
+
+Every browser is also in a room that only its own tabs know. A peer in there is another tab of the same browser.
 
 Because Chrome hides local addresses behind `.local` names that some routers do not pass on, the receiver of an ICE candidate also adds a
 copy of it with the peer's `address`, when given.
@@ -109,7 +124,13 @@ copy of it with the peer's `address`, when given.
 
 One ordered, reliable data channel `control` (JSON text) and one `data` (binary). The sending device makes the offer. No STUN or TURN: files never leave the local network.
 
-`data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver.
+A link is two WebRTC connections, lane 0 and lane 1. Each has its own `data` channel; `control` is on lane 0. All channels are negotiated: on lane 0 `control` is id 0 and `data` is id 1, on lane 1 `data` is id 0.
+
+Signals for it are `{"connection": "<random id>", "lane": 0|1, "confirms": true, "description"|"candidate"}`.
+
+`data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver. Every message starts with its place in the stream (u32, little-endian), counted over both lanes.
+
+The receiver answers on the same `data` channel with text: the number of bytes of all messages that arrived on it, after every 128 KiB. The sender keeps at most 512 KiB per lane unconfirmed, because browsers drop their own packets when given more. A number that is lower than the one before, higher than what was sent, or not a number ends the connection. Both do so only when the other side's signals say `confirms`; pages of an earlier version don't, and work without it.
 
 `control` messages:
 
@@ -128,3 +149,16 @@ Both sides show the same 6-digit check number, made from both DTLS fingerprints,
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.
+
+## Handing files to a running server
+
+Between two runs of the binary on one computer; the web app has no part in it. While it runs, a server also listens on a free
+port of `127.0.0.1` and keeps `{"address": "127.0.0.1:…", "secret"}` in `running/<hash of the save folder's path>` in the settings folder of
+its user, where others can't read it. It is removed at the end; one that a killed server left behind is recognised because nobody holds `.bumblebee/lock`.
+
+`bumblebee send` connects and writes the secret as a line. The server answers with the line `bumblebee`; without that within 3 seconds,
+the port belongs to another program now. Then `send` writes `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
+files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
+`{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
+wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+it understands says that bumblebee is already running.

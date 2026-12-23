@@ -5,7 +5,7 @@ import { DirectMode } from "./direct";
 import type { DirectTransfer } from "./index";
 import { withAddress } from "./lane";
 import { Store } from "./store";
-import { FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
+import { FakeChannel, FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
 
 // Only a hang should fail a test, never a slow machine.
 vi.setConfig({ testTimeout: 60_000 });
@@ -20,6 +20,7 @@ beforeEach(() => {
   downloads = [];
   started = [];
   FakePeerConnection.reachable = true;
+  FakeChannel.lie = null;
   vi.stubGlobal("WebSocket", server.socketClass);
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
@@ -258,12 +259,46 @@ test("a PIN guards the receiver, with five tries across connections", async () =
   await eventually(() => phone.is("waiting"));
 });
 
+test("a code says who used it, also when that device is known under another name", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const first = await phone.device.createCode();
+  await tablet.device.useCode(first.code);
+  await eventually(() => expect(first.usedBy()[0]?.name).toBe("Tablet"));
+  tablet.device.setName("Renamed");
+  await eventually(() => expect(first.usedBy()[0]?.name).toBe("Renamed"));
+
+  const second = await phone.device.createCode();
+  await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
+  expect(second.usedBy()).toEqual([]);
+  await tablet.device.useCode(second.code);
+  await eventually(() => expect(second.usedBy()[0]?.id).toBe(tabletId()));
+});
+
+test("other tabs of this browser never count as users of a code", async () => {
+  const { phone, tablet } = await twoDevices();
+  const { code, link, usedBy } = await phone.device.createCode();
+  start("Phone", phone.store);
+  const others = () => phone.device.state.peers.filter(({ paired }) => paired);
+  await eventually(() => expect(others()).toHaveLength(1));
+  expect(usedBy()).toEqual([]);
+
+  const laptop = start("Laptop");
+  await tablet.device.useCode(code);
+  await laptop.device.useLink(link.split("#pair=")[1] ?? "");
+  await eventually(() => expect(others()).toHaveLength(3));
+  expect(
+    usedBy()
+      .map(({ name }) => name)
+      .sort(),
+  ).toEqual(["Laptop", "Tablet"]);
+});
+
 test("a code pairs two devices until one forgets the other", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   expect(phone.device.state.peers[0]?.paired).toBe(false);
   await expect(tablet.device.useCode("111111")).rejects.toThrow("Wrong code.");
   const { code, link } = await phone.device.createCode();
-  expect(link).toBe("http://bee/#pair=a-room-from-a-code");
+  expect(link).toBe("http://bee/#pair=the-room-of-code-482913");
   await tablet.device.useCode(`${code.slice(0, 3)} ${code.slice(3)}`);
   await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
   await eventually(async () => expect((await phone.store.rooms())[0]?.used).toBe(true));
@@ -320,6 +355,39 @@ test("a browser that cannot start a connection gets another chance, then plain w
   await eventually(() => phone.is("failed"));
   expect(phone.first().message).toMatch(/could not start a direct connection/);
 });
+
+test("little is on its way at once, so that the browser does not drop packets", async () => {
+  FakeChannel.mostUnconfirmed = 0;
+  await sendBig();
+  expect(FakeChannel.mostUnconfirmed).toBeLessThanOrEqual((512 + 64) * 1024);
+});
+
+test.each(["1e18", "-1", "NaN"])("a confirmation of %s ends the connection", async (lie) => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 2.5 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  const seen = new Set<string>();
+  phone.device.subscribe(() => seen.add(phone.first().status));
+  FakeChannel.lie = lie;
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(seen).toContain("reconnecting"));
+  FakeChannel.lie = null;
+  await eventually(() => phone.is("done"));
+});
+
+test("a page of the version before, which does not confirm, still gets everything", async () => {
+  server.earlierVersion = true;
+  await sendBig();
+});
+
+async function sendBig(): Promise<void> {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 2.5 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("done"));
+  expect(downloads[0]?.content.size).toBe(2.5 * CHUNK_SIZE);
+}
 
 test("a browser without WebRTC", async () => {
   const { phone, tabletId } = await twoDevices();

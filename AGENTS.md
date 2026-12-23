@@ -26,6 +26,7 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 npm run check                                  # Biome and TypeScript (npm run format fixes the layout)
 npm test                                       # web unit tests
 npm run e2e                                    # needs both builds and `npx playwright install chromium`
+npm run e2e:android                            # Chrome on an Android emulator that is already running; empties it first
 cargo test --release -p bumblebee-share --test throughput -- --ignored --nocapture   # speed
 ```
 

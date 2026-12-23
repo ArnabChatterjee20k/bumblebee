@@ -66,9 +66,10 @@ export function UploadCard(props: {
   const { status, transfer } = upload;
   const [problem, setProblem] = useState<string | null>(null);
   const remove = async () => {
-    session.dismiss(upload);
     await upload.cancel().catch(() => {});
+    // Only now, or the computer still lists it and it would come back for a moment.
     await session.refresh();
+    session.dismiss(upload);
   };
   const ended = status === "done" || status === "cancelled";
   const files = upload.files;
@@ -183,6 +184,7 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
   const [stored, setStored] = useState<StoredFile[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [changed, setChanged] = useState<OutgoingFile[] | null>(null);
   // After a failure it asks again with each new state from the computer.
   useEffect(() => {
     getFiles(transfer.id).then(
@@ -200,9 +202,13 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
   const chosenAs = howChosen(stored ?? []);
   const isFolder = chosenAs === "folder";
   const recipient = recipientName(transfer.recipient, state);
+  const otherTab = session.otherTabSending(transfer.id);
 
   const continueWith = async (files: OutgoingFile[]) => {
+    setChanged(null);
+    setProblem(null);
     if (!stored || !sameFiles(files, stored)) {
+      if (stored && sameNames(files, stored)) return setChanged(files);
       return setProblem(`Those are different files. Choose “${transfer.label}” again.`);
     }
     session.send(transfer.recipient, files, transfer.id);
@@ -211,23 +217,44 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
     deleteTransfer(transfer.id)
       .then(() => session.refresh())
       .catch((error) => setProblem(errorText(error)));
+  const status = () => {
+    if (otherTab?.paused) return "Paused in another tab of this browser. Resume it there.";
+    if (otherTab) return "Another tab of this browser is sending this. Keep that tab open.";
+    if (changed) {
+      return `“${transfer.label}” has changed since. What was sent before can’t be used. Send it as new?`;
+    }
+    if (problem) return problem;
+    if (chosenAs === "mixed") {
+      return `Not finished. To continue, choose ${recipient} under “Send to”, then drop the same files and folders on this page again.`;
+    }
+    return `Not finished. Choose the same ${isFolder ? "folder" : "files"} again to continue.`;
+  };
   return (
     <TransferCard
       label={transfer.label}
       who={`To ${recipientName(transfer.recipient, state)}`}
       files={transfer.files}
       size={transfer.size}
-      status={
-        problem ??
-        (chosenAs === "mixed"
-          ? `Not finished. To continue, choose ${recipient} under “Send to”, then drop the same files and folders on this page again.`
-          : `Not finished. Choose the same ${chosenAs === "folder" ? "folder" : "files"} again to continue.`)
-      }
-      problem={problem !== null}
-      progress={{ done: transfer.received, size: transfer.size, speed: 0, moving: false }}
+      status={status()}
+      problem={problem !== null && !otherTab}
+      progress={{
+        done: transfer.received,
+        size: transfer.size,
+        speed: 0,
+        moving: otherTab?.paused === false,
+      }}
     >
       <div class="actions">
-        {chosenAs !== "mixed" && (
+        {changed && !otherTab && (
+          <button
+            type="button"
+            class="button primary"
+            onClick={() => session.send(transfer.recipient, changed, transfer.id)}
+          >
+            Send as new
+          </button>
+        )}
+        {chosenAs !== "mixed" && !changed && !otherTab && (
           <ChooseButton
             key={chosenAs}
             folder={isFolder}
@@ -256,6 +283,20 @@ export function sameFiles(chosen: OutgoingFile[], stored: StoredFile[]): boolean
     chosen.length === stored.length &&
     stored.every(({ index, size }) => chosen[index]?.file.size === size)
   );
+}
+
+/** The computer writes these in names as "_". */
+const WRITTEN_AS_UNDERSCORE = /[\p{Cc}\\<>:"|?*]/gu;
+
+/** The person chose what was asked for, even if it changed since: the same files, or the folder. */
+export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean {
+  const names = (files: { path: string }[]) => {
+    const isFolder = howChosen(files) === "folder";
+    const all = files.map(({ path }) => (isFolder ? path.split("/")[0] : path) ?? "");
+    const written = all.map((name) => name.replace(WRITTEN_AS_UNDERSCORE, "_"));
+    return [...new Set(written)].sort().join("/");
+  };
+  return names(chosen) === names(stored);
 }
 
 function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {

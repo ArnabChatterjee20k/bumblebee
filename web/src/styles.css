@@ -93,6 +93,12 @@ input {
   overflow-wrap: anywhere;
 }
 
+/* A name written from right to left must not turn the words around it. */
+.untrusted,
+strong {
+  unicode-bidi: isolate;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -127,7 +133,6 @@ input {
   background: transparent;
   font-weight: 600;
   text-decoration: none;
-  white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -197,9 +202,14 @@ label {
 
 .field-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 4px;
+}
+
+.field-row input {
+  flex: 1 1 8rem;
 }
 
 .field-row .button {
@@ -227,7 +237,6 @@ label {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-right: auto;
   font-size: 1.25rem;
   font-weight: 800;
   letter-spacing: -0.03em;
@@ -237,6 +246,13 @@ label {
   width: 36px;
   height: 36px;
   border-radius: 9px;
+}
+
+.top-buttons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
 }
 
 .banner {
@@ -253,6 +269,11 @@ label {
   max-width: 1120px;
   margin: 0 auto;
   padding: 0 12px 48px;
+}
+
+.name-note {
+  padding: 8px 6px 0;
+  font-size: 0.9rem;
 }
 
 .own-name {
@@ -411,11 +432,16 @@ label {
   font-weight: 400;
 }
 
+.recipient {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
 .choose {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr));
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 8px;
 }
 
 .button.ink {
@@ -472,6 +498,7 @@ label {
 
 .relay {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -548,6 +575,7 @@ label {
 
 .confirm {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -602,14 +630,22 @@ label {
 }
 
 .progress-numbers {
-  display: grid;
-  grid-template-columns: 3.2em 1fr auto;
-  gap: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 4px;
   min-height: 1.4em;
   margin-top: 6px;
   font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.progress-numbers strong {
+  min-width: 3.2em;
+}
+
+.speed {
+  margin-left: auto;
 }
 
 .check-number {
@@ -667,7 +703,7 @@ summary {
 
 @media (max-width: 379px) {
   .top {
-    gap: 0;
+    gap: 4px;
     padding: 12px 4px 12px 12px;
   }
 
@@ -675,6 +711,10 @@ summary {
   .brand {
     gap: 8px;
     font-size: 1rem;
+  }
+
+  .top-buttons {
+    gap: 0;
   }
 
   .top .button {
@@ -697,6 +737,7 @@ summary {
   border-radius: 22px;
   background: var(--surface);
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .dialog::backdrop {
@@ -731,10 +772,15 @@ summary {
 
 .rows li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   min-height: 52px;
+}
+
+.rows li > :first-child {
+  flex: 1 1 7rem;
 }
 
 .rows li + li {
