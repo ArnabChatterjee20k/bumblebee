@@ -162,6 +162,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Who asks. It comes from one look at the PIN, which may change at any moment.
+struct Caller {
+    pin: Option<String>,
+    known: Option<Device>,
+    /// Otherwise it has to enter the PIN first, also when it is known.
+    connected: bool,
+}
+
+/// Whether a known device may do anything. One that connected without a PIN may not while there
+/// is one.
+fn counts(device: &Device, pin: Option<&str>) -> bool {
+    !device.without_pin || pin.is_none()
+}
+
 impl Server {
     pub fn new(
         store: Store,
@@ -223,16 +237,11 @@ impl Server {
         self.leave_out_those_without_pin()
     }
 
-    /// Whether a known device may do anything. One that connected without a PIN may not while
-    /// there is one.
-    fn counts(&self, device: &Device) -> bumblebee_core::Result<bool> {
-        Ok(!device.without_pin || self.pin()?.is_none())
-    }
-
     /// Ends the introductions that were open when the PIN was turned on.
     fn leave_out_those_without_pin(&self) -> bumblebee_core::Result<()> {
+        let pin = self.pin()?;
         for device in self.computer.devices()? {
-            if !self.counts(&device)? {
+            if !counts(&device, pin.as_deref()) {
                 self.introductions.remove_device(&device.id);
             }
         }
@@ -453,30 +462,37 @@ impl Server {
     }
 
     async fn device(self: &Arc<Self>, headers: &HeaderMap) -> Result<Option<Device>> {
-        let device = self.known_device(headers, true).await?;
+        let caller = self.caller(headers).await?;
+        let device = caller.known.filter(|_| caller.connected);
         if let Some(device) = &device {
             lock(&self.last_seen).insert(device.id.clone(), Instant::now());
         }
         Ok(device)
     }
 
-    /// The device that sent this. Those that `counts` are connected; the others have to enter
-    /// the PIN first.
-    async fn known_device(
-        self: &Arc<Self>,
-        headers: &HeaderMap,
-        counts: bool,
-    ) -> Result<Option<Device>> {
+    async fn caller(self: &Arc<Self>, headers: &HeaderMap) -> Result<Caller> {
         let sessions = auth::sessions_of(headers, &self.session_cookies, self.options.tls);
         self.run(move |server| {
+            let pin = server.pin()?;
+            let mut known = None;
             for session in sessions {
-                if let Some(device) = server.computer.device_by_session(&session)?
-                    && server.counts(&device)? == counts
-                {
-                    return Ok(Some(device));
+                let Some(device) = server.computer.device_by_session(&session)? else {
+                    continue;
+                };
+                if counts(&device, pin.as_deref()) {
+                    return Ok(Caller {
+                        pin,
+                        known: Some(device),
+                        connected: true,
+                    });
                 }
+                known.get_or_insert(device);
             }
-            Ok(None)
+            Ok(Caller {
+                pin,
+                known,
+                connected: false,
+            })
         })
         .await
     }
@@ -713,11 +729,11 @@ impl Body {
 }
 
 async fn server_info(State(server): State<Arc<Server>>, headers: HeaderMap) -> Result<Json<Value>> {
-    let pin = server.run(|s| Ok(s.pin()?)).await?;
-    let device = server.known_device(&headers, false).await?;
-    let known_as = device.map(|device| device.name);
+    let caller = server.caller(&headers).await?;
+    let waiting = caller.known.filter(|_| !caller.connected);
+    let known_as = waiting.map(|device| device.name);
     let name = &server.options.name;
-    Ok(Json(info("server", name, pin.is_some(), known_as)))
+    Ok(Json(info("server", name, caller.pin.is_some(), known_as)))
 }
 
 #[derive(Deserialize)]
@@ -734,7 +750,17 @@ async fn pair(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    let request: PairRequest = body.json()?;
+    let request = body.json()?;
+    let caller = server.caller(&headers).await?;
+    let_in(&server, caller, request, from.ip()).await
+}
+
+async fn let_in(
+    server: &Arc<Server>,
+    caller: Caller,
+    request: PairRequest,
+    from: IpAddr,
+) -> Result<Response> {
     let given = |given: &Option<String>, secret: &str| {
         given
             .as_deref()
@@ -742,16 +768,19 @@ async fn pair(
     };
     let owner = given(&request.owner, &server.owner_token);
 
-    if let Some(mut device) = server.device(&headers).await? {
+    if caller.connected
+        && let Some(mut device) = caller.known
+    {
         if owner && !device.owner {
             device.owner = true;
             let id = device.id.clone();
             server.run(move |s| Ok(s.computer.make_owner(&id)?)).await?;
         }
+        lock(&server.last_seen).insert(device.id.clone(), Instant::now());
         return Ok(Json(json!({"device": server.describe(device)})).into_response());
     }
 
-    let pin = server.run(|s| Ok(s.pin()?)).await?;
+    let pin = caller.pin;
     let join = lock(&server.access).join.clone();
     // Links hold far too much randomness to guess, so only guesses at the PIN are counted, and
     // someone else's guessing never locks out a scanned QR code.
@@ -764,7 +793,7 @@ async fn pair(
             return Err(ApiError::WrongPin);
         }
         let right = || given(&request.pin, &pin).then_some(());
-        match server.wrong_pins.limit(from.ip(), right) {
+        match server.wrong_pins.limit(from, right) {
             Ok(Some(())) => {}
             Ok(None) => return Err(ApiError::WrongPin),
             Err(retry_after) => return Err(ApiError::TooManyAttempts { retry_after }),
@@ -772,7 +801,7 @@ async fn pair(
     }
 
     // It connected when there was no PIN, and goes on as the device it was.
-    if let Some(mut device) = server.known_device(&headers, false).await? {
+    if let Some(mut device) = caller.known {
         device.owner |= owner;
         let id = device.id.clone();
         device.name = server
@@ -785,6 +814,9 @@ async fn pair(
             })
             .await?;
         lock(&server.last_seen).insert(device.id.clone(), Instant::now());
+        server.announce(Event::Connected {
+            device: device.name.clone(),
+        });
         return Ok(Json(json!({"device": server.describe(device)})).into_response());
     }
 
@@ -1132,5 +1164,35 @@ mod tests {
         let answer = result.unwrap().err().unwrap().into_response();
         // The page tries again after a 503, but not after a 400.
         assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn turning_the_pin_off_and_on_does_not_count_as_entering_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let computer = Computer::open(&dir.path().join("settings")).unwrap();
+        let (device, session) = computer.add_device("phone", false, true).unwrap();
+        let options = Options {
+            name: "laptop".into(),
+            port: 0,
+            pin: PinChoice::Kept,
+            tls: false,
+            discovery: None,
+        };
+        let server = Server::new(Store::open(dir.path()).unwrap(), computer, options).unwrap();
+        let cookie = format!("{}={session}", server.session_cookies[0]);
+        let headers = HeaderMap::from_iter([(header::COOKIE, cookie.parse().unwrap())]);
+
+        let caller = server.caller(&headers).await.unwrap();
+        server.computer.set_setting(PIN_SETTING, PIN_OFF).unwrap();
+        let request = PairRequest {
+            name: "phone".into(),
+            pin: None,
+            join: None,
+            owner: None,
+        };
+        let answer = let_in(&server, caller, request, [127, 0, 0, 1].into()).await;
+        assert!(matches!(answer, Err(ApiError::WrongPin)));
+        let devices = server.computer.devices().unwrap();
+        assert!(devices[0].id == device.id && devices[0].without_pin);
     }
 }
