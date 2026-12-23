@@ -2,6 +2,7 @@
 
 mod arriving;
 pub mod auth;
+pub mod control;
 pub mod discovery;
 mod download;
 pub mod error;

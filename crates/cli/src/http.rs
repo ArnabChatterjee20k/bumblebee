@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::fmt;
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path as FilePath;
+use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -42,6 +43,10 @@ const ONLINE: Duration = Duration::from_secs(10);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
+/// How long to wait before trying to save files again that could not be saved. It doubles each
+/// time that nothing changed.
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const LAST_RETRY: Duration = Duration::from_secs(5 * 60);
 /// A device that sends nothing for this long in the middle of a request is gone.
 static MAX_PAUSE: LazyLock<Duration> = LazyLock::new(|| {
     // Only for tests, which can't wait that long.
@@ -67,6 +72,43 @@ pub struct Options {
     pub pin: PinChoice,
     pub tls: bool,
     pub discovery: Option<Discovery>,
+}
+
+/// How other devices, and the browser on this computer, get in.
+#[derive(Serialize, Deserialize)]
+pub struct Invitation {
+    /// Whoever opens this may change settings.
+    pub owner_link: String,
+    pub join_link: String,
+    pub pin: Option<String>,
+}
+
+/// Files this computer offers to every device.
+#[derive(Serialize, Deserialize)]
+pub struct Offer {
+    pub id: String,
+    pub label: String,
+    pub files: u64,
+    /// Paths that cannot be offered, and why.
+    pub skipped: Vec<String>,
+}
+
+impl fmt::Display for Offer {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let files = if self.files == 1 { "file" } else { "files" };
+        write!(f, "{} ({} {files})", self.label, self.files)
+    }
+}
+
+/// Offers files or folders from this computer until the store is opened again.
+pub fn offer(store: &Store, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
+    let (transfer, skipped) = store.offer(paths)?;
+    Ok(Offer {
+        id: transfer.id,
+        label: transfer.label,
+        files: transfer.files,
+        skipped,
+    })
 }
 
 pub struct Server {
@@ -112,7 +154,7 @@ impl Server {
                 id
             }
         };
-        Ok(Arc::new(Self {
+        let server = Arc::new(Self {
             session_cookie: auth::cookie_name(&server_id, options.tls),
             options,
             store,
@@ -123,10 +165,12 @@ impl Server {
             arriving: Arc::default(),
             zips: Mutex::default(),
             introductions: Introductions::new(true),
-        }))
+        });
+        tokio::spawn(retry_problems(Arc::downgrade(&server)));
+        Ok(server)
     }
 
-    pub fn pin(&self) -> Option<String> {
+    fn pin(&self) -> Option<String> {
         lock(&self.access).pin.clone()
     }
 
@@ -142,14 +186,37 @@ impl Server {
         format!("{scheme}://{address}:{}", self.options.port)
     }
 
-    /// Whoever opens this may change settings.
-    pub fn owner_link(&self) -> String {
+    pub fn is_encrypted(&self) -> bool {
+        self.options.tls
+    }
+
+    pub fn invitation(&self) -> Invitation {
         let origin = self.origin([127, 0, 0, 1].into());
-        format!("{origin}/#owner={}", self.owner_token)
+        Invitation {
+            owner_link: format!("{origin}/#owner={}", self.owner_token),
+            join_link: self.join_links().swap_remove(0),
+            pin: self.pin(),
+        }
+    }
+
+    pub fn offer(&self, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
+        offer(&self.store, paths)
+    }
+
+    /// Stops offering files. Running downloads go on.
+    pub fn withdraw(&self, offer: &str) {
+        // Its owner may have removed it already.
+        let _ = self.remove_transfer(offer);
+    }
+
+    fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
+        self.store.remove_transfer(id)?;
+        lock(&self.zips).remove(id);
+        Ok(())
     }
 
     /// Links for other devices, the most likely to work first. Falls back to this computer only.
-    pub fn join_links(&self) -> Vec<String> {
+    fn join_links(&self) -> Vec<String> {
         let mut addresses: Vec<IpAddr> = network::local_addresses()
             .into_iter()
             .map(IpAddr::V4)
@@ -261,6 +328,24 @@ impl Server {
             "urls": urls,
             "qr": qr,
         }))
+    }
+}
+
+/// The reason why a file could not be saved may be gone after a moment.
+async fn retry_problems(server: Weak<Server>) {
+    let (mut wait, mut before) = (FIRST_RETRY, 0);
+    loop {
+        tokio::time::sleep(wait).await;
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        let left = server.run(|s| Ok(s.store.retry_problems()?)).await;
+        let left = left.unwrap_or(before);
+        wait = match left == 0 || left != before {
+            true => FIRST_RETRY,
+            false => LAST_RETRY.min(wait * 2),
+        };
+        before = left;
     }
 }
 
@@ -620,8 +705,7 @@ async fn remove_transfer(
                     false => ApiError::NOT_FOUND,
                 });
             }
-            s.store.remove_transfer(&id)?;
-            lock(&s.zips).remove(&id);
+            s.remove_transfer(&id)?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -778,8 +862,8 @@ mod tests {
     use super::*;
 
     /// Browsers do not let a page on http replace a cookie that was set over https.
-    #[test]
-    fn http_and_https_use_different_cookies() {
+    #[tokio::test]
+    async fn http_and_https_use_different_cookies() {
         let folder = tempfile::tempdir().unwrap();
         let cookie = |tls| {
             let options = Options {
