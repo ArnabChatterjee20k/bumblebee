@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 import { type AddressLink, takeAddressLink } from "./address-link";
-import { type Credentials, getInfo, type Info } from "./api";
+import { ApiError, type Credentials, getInfo, type Info } from "./api";
 import { loadName, saveName } from "./device-name";
 import { createDirect } from "./direct";
 import { Home } from "./home";
@@ -73,13 +73,21 @@ function ServerApp({ info }: { info: Info }) {
   useEffect(() => session.start(), []);
 
   useEffect(() => {
-    // The owner link also upgrades a device that is already paired.
-    if (!credentials || !(signedOut || (ready && credentials.owner))) return;
+    if (!credentials || !(signedOut || ready)) return;
+    // Used once and not kept, or a device that is forgotten later would connect again by itself.
     setCredentials(null);
-    session.pair(state?.me.name ?? loadName(), credentials).catch((error) => {
-      const linkFailed = "This link no longer works. Enter the PIN instead.";
-      setProblem(credentials.join || credentials.owner ? linkFailed : errorText(error));
-    });
+    const hasLink = Boolean(credentials.join || credentials.owner);
+    if (ready && !hasLink) return;
+    // Also when already connected: the owner link upgrades this device, and the computer may have
+    // forgotten it without this page knowing yet.
+    session.pair(state?.me.name ?? loadName(), credentials).then(
+      () => setProblem(null),
+      (error) => {
+        const isRefused = error instanceof ApiError && error.status === 403;
+        const linkFailed = "This link no longer works. Enter the PIN instead.";
+        if (session.signedOut) setProblem(hasLink && isRefused ? linkFailed : errorText(error));
+      },
+    );
   }, [credentials, signedOut, ready]);
 
   useEffect(() => {
@@ -100,7 +108,7 @@ function ServerApp({ info }: { info: Info }) {
   useEffect(() => {
     if (!ready || !room) return;
     setRoom(null);
-    void direct.useLink(room);
+    direct.useLink(room).catch(() => {}); // A damaged link; the page works without it.
   }, [ready, room]);
 
   if (signedOut && !credentials) {
@@ -130,7 +138,7 @@ function IntroducerApp() {
   const direct = useDirect();
   const [name, setName] = useState(loadName);
   const openLink = useCallback(({ kind, secret }: AddressLink) => {
-    if (kind === "pair") void direct.useLink(secret);
+    if (kind === "pair") direct.useLink(secret).catch(() => {}); // As above.
   }, []);
   useEffect(() => {
     direct.start();
