@@ -38,6 +38,10 @@ export abstract class Session {
     return ["done", "declined", "cancelled", "failed"].includes(this.stage);
   }
 
+  protected get savedTo(): DirectTransfer["savedTo"] {
+    return null;
+  }
+
   get snapshot(): DirectTransfer {
     return {
       id: this.id,
@@ -51,6 +55,7 @@ export abstract class Session {
       status: this.status,
       checkNumber: this.checkNumber,
       message: this.message,
+      savedTo: this.savedTo,
     };
   }
 
