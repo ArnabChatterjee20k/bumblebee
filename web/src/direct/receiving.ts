@@ -47,6 +47,11 @@ export class Receiving extends Session {
     this.stage = "waiting";
   }
 
+  protected override get savedTo() {
+    if (!this.accepted) return null;
+    return this.folder ? "folder" : "downloads";
+  }
+
   /** Shows the offer and what of it is already here. */
   async ask(control: ControlStream): Promise<void> {
     this.earlier = this.store.transfer(this.id).catch(() => null);
@@ -67,6 +72,8 @@ export class Receiving extends Session {
       this.reconnectKey = newKey;
     }
     if (this.stage === "saving" || this.stage === "done") {
+      // The sender forgets the earlier key once it hears the answer. Saving goes on without this.
+      await this.store.changeKey(this.id, this.reconnectKey, this.owner).catch(() => {});
       control.send(await this.acceptance(control, []));
       if (this.status === "saving") {
         await this.converse(control);

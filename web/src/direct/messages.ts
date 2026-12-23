@@ -21,7 +21,7 @@ export interface Offer {
   commitment?: string;
   /** Only in the first offer. An earlier version of the page doesn't send it. */
   reconnect?: ReconnectKey;
-  /** In later ones: shows that the sender knows the reconnect secret. */
+  /** Shows that the sender knows the secret of an earlier try. */
   proof?: string;
 }
 
@@ -36,6 +36,8 @@ export type Control =
   | Offer
   | Accept
   | { type: "random"; part: string }
+  /** First on a connection that came back, from both sides, before anything about the files. */
+  | { type: "known"; proof: string }
   | { type: "pinNeeded"; wrong: boolean }
   | { type: "pin"; pin: string }
   | { type: "stored"; bytes: number }
@@ -133,6 +135,9 @@ function check(message: Fields): Control {
     case "random":
       insist(isHex(message.part, 32));
       return { type, part: message.part };
+    case "known":
+      insist(isHex(message.proof, 64));
+      return { type, proof: message.proof };
     case "pinNeeded":
       return { type, wrong: message.wrong === true };
     case "pin":

@@ -2,23 +2,44 @@ import { WINDOW } from "./chunk-sender";
 import { Lane, type LaneSignal } from "./lane";
 import type { Link } from "./link";
 
-export type ConnectionSignal = { lane: number } & LaneSignal;
+/** `confirms`: this page tells how much data arrived. Pages of an earlier version do not. */
+export type ConnectionSignal = { lane: number; confirms?: true } & LaneSignal;
 
 /** One WebRTC connection slows down after every lost packet. Two carry about a third more. */
 const LANES = 2;
-const CONNECT_TIMEOUT = 20_000;
+/** Devices on one network need much less than this. */
+const CONNECT_TIMEOUT = 7000;
 /** Time for the last messages to leave. */
 const LINGER = 2000;
 const MAX_MESSAGE = 64 * 1024;
 /** The place of a message in the stream. */
 const NUMBER_LENGTH = 4;
+/**
+ * The most bytes under way on one lane. Without this limit Chrome sends in such bursts that it
+ * drops packets itself, and then waits for seconds.
+ */
+const UNCONFIRMED_HIGH = 512 * 1024;
+const CONFIRM_EVERY = 128 * 1024;
+/** For a page that does not confirm. */
 const DATA_HIGH = 4 * 1024 * 1024;
 const DATA_LOW = 1024 * 1024;
 const CONTROL_HIGH = 1024 * 1024;
 const CONTROL_LOW = 256 * 1024;
 
+const NOT_STARTED =
+  "This browser could not start a direct connection. Close and open the page on this device, then send again.";
 const UNREACHABLE =
   "The devices could not reach each other. Check that both are on the same Wi-Fi. Some networks, like guest Wi-Fi, stop devices from talking to each other: then use a computer running bumblebee.";
+
+interface DataLane {
+  readonly channel: RTCDataChannel;
+  sent: number;
+  /** What the other page confirmed of it. */
+  confirmed: number;
+  received: number;
+  /** What this page confirmed of it. */
+  told: number;
+}
 
 /** A link over WebRTC. The device that sends files makes the offer. */
 export class Connection implements Link {
@@ -32,7 +53,8 @@ export class Connection implements Link {
 
   private readonly lanes: Lane[] = [];
   private readonly control: RTCDataChannel;
-  private readonly data: RTCDataChannel[] = [];
+  private readonly data: DataLane[] = [];
+  private otherConfirms = false;
   private readonly controlQueue: string[] = [];
   private nextToSend = 0;
   private nextToDeliver = 0;
@@ -55,7 +77,7 @@ export class Connection implements Link {
       );
     }
     for (let lane = 0; lane < LANES; lane++) {
-      const send = (message: LaneSignal) => signal({ lane, ...message });
+      const send = (message: LaneSignal) => signal({ lane, confirms: true, ...message });
       this.lanes.push(new Lane(send, address, () => this.drop()));
     }
     const [first] = this.lanes as [Lane];
@@ -63,9 +85,10 @@ export class Connection implements Link {
     this.control.onmessage = ({ data }) => this.onControl(String(data));
     this.control.onbufferedamountlow = () => this.sendQueuedControl();
     for (const lane of this.lanes) {
-      const data = lane.openChannel("data", DATA_LOW);
-      data.onmessage = (event) => this.receiveData(event.data);
-      data.onbufferedamountlow = () => this.wakeData();
+      const channel = lane.openChannel("data", DATA_LOW);
+      const data = { channel, sent: 0, confirmed: 0, received: 0, told: 0 };
+      channel.onmessage = (event) => this.receiveOn(data, event.data);
+      channel.onbufferedamountlow = () => this.wakeIfRoom();
       this.data.push(data);
     }
     this.opened = this.open();
@@ -73,10 +96,16 @@ export class Connection implements Link {
   }
 
   async offer(): Promise<void> {
-    for (const lane of this.lanes) await lane.offer();
+    try {
+      for (const lane of this.lanes) await lane.offer();
+    } catch {
+      this.drop();
+      throw new Error(NOT_STARTED);
+    }
   }
 
-  receive({ lane, ...signal }: ConnectionSignal): void {
+  receive({ lane, confirms, ...signal }: ConnectionSignal): void {
+    if (confirms) this.otherConfirms = true;
     this.lanes[lane]?.receive(signal);
   }
 
@@ -88,13 +117,14 @@ export class Connection implements Link {
 
   async sendData(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
     if (this.closed) return;
-    const channel = this.emptiest();
-    if (channel.readyState !== "open") return;
+    const lane = this.emptiest();
+    if (lane.channel.readyState !== "open") return;
     const message = new Uint8Array(NUMBER_LENGTH + bytes.length);
     new DataView(message.buffer).setUint32(0, this.nextToSend++, true);
     message.set(bytes, NUMBER_LENGTH);
-    channel.send(message);
-    if (this.emptiest().bufferedAmount < DATA_HIGH) return;
+    lane.channel.send(message);
+    lane.sent += message.length;
+    if (this.hasRoom()) return;
     await new Promise<void>((resolve) => {
       this.wakeData = resolve;
     });
@@ -143,8 +173,39 @@ export class Connection implements Link {
     this.maxMessage = Math.min(MAX_MESSAGE, ...limits) - NUMBER_LENGTH;
   }
 
-  private emptiest(): RTCDataChannel {
-    return this.data.reduce((a, b) => (b.bufferedAmount < a.bufferedAmount ? b : a));
+  private emptiest(): DataLane {
+    return this.data.reduce((a, b) => (this.underWay(b) < this.underWay(a) ? b : a));
+  }
+
+  private underWay({ channel, sent, confirmed }: DataLane): number {
+    return this.otherConfirms ? sent - confirmed : channel.bufferedAmount;
+  }
+
+  private hasRoom(): boolean {
+    const limit = this.otherConfirms ? UNCONFIRMED_HIGH : DATA_HIGH;
+    return this.underWay(this.emptiest()) < limit;
+  }
+
+  private wakeIfRoom(): void {
+    if (this.hasRoom()) this.wakeData();
+  }
+
+  /** Bytes are data. Text confirms how many bytes of data arrived on this lane. */
+  private receiveOn(lane: DataLane, message: ArrayBuffer | string): void {
+    if (typeof message === "string") {
+      const confirmed = Number(message);
+      if (confirmed >= lane.confirmed && confirmed <= lane.sent) {
+        lane.confirmed = confirmed;
+        this.wakeIfRoom();
+      } else this.drop(); // only a hostile device does this
+      return;
+    }
+    lane.received += message.byteLength;
+    if (this.otherConfirms && lane.received - lane.told >= CONFIRM_EVERY) {
+      lane.told = lane.received;
+      lane.channel.send(String(lane.received));
+    }
+    this.receiveData(message);
   }
 
   /** Puts the messages of all lanes back in order. */
