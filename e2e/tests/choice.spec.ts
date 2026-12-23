@@ -156,9 +156,12 @@ test("a device chosen before the computer listed it is still chosen after a relo
   await guest.pair(server.address, PIN);
   const radio = pc.page.getByRole("radio", { name: "Guest" });
   await radio.check();
-  await pc.page.getByRole("radio", { name: "Directly" }).check();
+  // Both ways are there from the start, and nobody chose the direct one.
+  const through = pc.page.getByRole("radio", { name: "Through a computer" });
+  await expect(through).toBeChecked();
   await pc.page.unroute("**/api/state");
-  await expect(pc.page.getByRole("radio", { name: "Directly" })).toBeChecked();
+  await pc.page.waitForResponse(/\/api\/state$/);
+  await expect(through).toBeChecked();
   await pc.page.reload();
   await expect(radio).toBeChecked();
 });
