@@ -14,6 +14,8 @@ interface Options {
   /** Set it where a test cuts the connection, because browsers then write errors themselves. */
   connectionLossExpected: boolean;
   phoneScreen: { width: number; height: number };
+  /** Environment variables for the computer. */
+  serverSettings: Record<string, string>;
 }
 
 interface Fixtures {
@@ -49,6 +51,7 @@ export const test = base.extend<Options & Fixtures>({
   connectionLossExpected: [false, { option: true }],
   // The narrowest phones people still use.
   phoneScreen: [{ width: 360, height: 740 }, { option: true }],
+  serverSettings: [{}, { option: true }],
 
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names of the fixtures here.
   scratch: async ({}, use) => {
@@ -66,10 +69,10 @@ export const test = base.extend<Options & Fixtures>({
   // biome-ignore lint/correctness/noEmptyPattern: as above.
   host: async ({}, use) => use(thisComputer()),
 
-  start: async ({ scratch, host }, use) => {
+  start: async ({ scratch, host, serverSettings }, use) => {
     const running: Bumblebee[] = [];
     await use(async (...args) => {
-      const bumblebee = await Bumblebee.start(host, args, join(scratch, "config"));
+      const bumblebee = await Bumblebee.start(host, args, join(scratch, "config"), serverSettings);
       running.push(bumblebee);
       return bumblebee;
     });

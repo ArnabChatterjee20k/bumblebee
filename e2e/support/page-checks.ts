@@ -15,7 +15,9 @@ const EXPECTED =
   /Failed to load resource: .* status of (401|403)|WebSocket .* HTTP Authentication failed/;
 /** What browsers write themselves when the network or the server is gone, or can't save. */
 const CONNECTION_LOST =
-  /Failed to load resource: (net::|.* status of 500)|WebSocket connection to|(connection to ws:.* was interrupted|can’t establish a connection to the server at ws:|WebRTC: ICE failed)/;
+  /Failed to load resource: (net::|.* status of 50[03])|WebSocket connection to/;
+const CONNECTION_LOST_IN_FIREFOX =
+  /connection to ws:.* was interrupted|can’t establish a connection to the server at ws:|WebRTC: ICE failed/;
 
 /** Collects everything that must not happen on any page. */
 export async function watchPage(
@@ -24,10 +26,12 @@ export async function watchPage(
   problems: string[],
 ): Promise<void> {
   page.on("pageerror", (error) => problems.push(`Page error: ${error.stack ?? error.message}`));
+  const lost = [CONNECTION_LOST, CONNECTION_LOST_IN_FIREFOX];
   page.on("console", (message) => {
     if (message.type() !== "error") return;
     const text = message.text();
-    if (EXPECTED.test(text) || (connectionLossExpected && CONNECTION_LOST.test(text))) return;
+    if (EXPECTED.test(text)) return;
+    if (connectionLossExpected && lost.some((known) => known.test(text))) return;
     problems.push(`Console error: ${text}`);
   });
   await page.addInitScript(controlDirectBytes);

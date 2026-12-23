@@ -32,7 +32,8 @@ test("an upload goes on by itself after the phone lost the Wi-Fi", async ({
   const before = stored();
   expect(before).toBeLessThan(PIECES - 1);
   const card = phone.transfer(FILM);
-  await expect(card).toContainText("Sending goes on by itself.");
+  // When the browser doesn't notice, the page does after 30 seconds without progress.
+  await expect(card).toContainText("Sending goes on by itself.", { timeout: 45_000 });
   expect(await contentsOf(saveDir)).toEqual({});
 
   const { sent } = link.traffic();
