@@ -46,4 +46,4 @@ jobs:
     - run: npm ci
     - run: npx playwright install --with-deps chromium firefox
     - run: sudo env "PATH=$PATH" HOME=/root "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
-        WIFI_OTHER_PHONE=firefox npm run e2e:wifi -- probe --reporter=list
+        WIFI_PHONE=firefox npm run e2e:wifi -- transfers guest interrupted --reporter=list
