@@ -1,6 +1,7 @@
 /** Small pieces shared by several screens. */
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
+import { closeOnBack } from "./back-button";
 import type { OutgoingFile } from "./direct";
 import { canChooseFolder, filesFromInput } from "./files";
 import { Icon } from "./icons";
@@ -11,7 +12,10 @@ export const errorText = (error: unknown) =>
 export function Dialog(props: { title: string; onClose: () => void; children: ComponentChildren }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => dialog.current?.showModal(), []);
+  useEffect(() => {
+    dialog.current?.showModal();
+    return closeOnBack(() => dialog.current?.close());
+  }, []);
   return (
     <dialog ref={dialog} class="dialog" aria-labelledby={titleId} onClose={props.onClose}>
       <header class="dialog-header">
@@ -36,6 +40,8 @@ export function ChooseButton(props: {
   label: string;
   class?: string;
   disabled?: boolean;
+  /** The id of the text that says who gets the files. */
+  describedBy?: string;
   /** Before the browser's own window opens. */
   onOpen?: () => void;
   onChoose: (files: OutgoingFile[]) => void;
@@ -62,6 +68,7 @@ export function ChooseButton(props: {
         type="button"
         class={props.class ?? "button"}
         disabled={props.disabled}
+        aria-describedby={props.describedBy}
         onClick={() => {
           props.onOpen?.();
           input.current?.click();
