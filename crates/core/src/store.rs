@@ -413,7 +413,7 @@ impl Store {
     fn finished_unaware(&self, db: &Connection, fingerprint: &str) -> Result<Option<String>> {
         let found: Option<String> = db
             .query_row(
-                "UPDATE transfers SET sender_unaware = 0, off_sender_list = 0
+                "UPDATE transfers SET sender_unaware = 0
                  WHERE fingerprint = ?1 AND sender_unaware RETURNING id",
                 [fingerprint],
                 |r| r.get(0),
@@ -539,7 +539,8 @@ impl Store {
             .db()
             .query_row(
                 "UPDATE transfers SET off_sender_list = off_sender_list OR ?2,
-                 off_owner_list = off_owner_list OR ?3
+                 off_owner_list = off_owner_list OR ?3,
+                 sender_unaware = sender_unaware AND NOT ?2
                  WHERE id = ?1 RETURNING off_sender_list AND off_owner_list",
                 params![id, sender, owner],
                 |r| r.get(0),
