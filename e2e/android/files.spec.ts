@@ -1,4 +1,3 @@
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { contentsOf, hashFile, inFolder, makeFile, makeFiles, unzip } from "../support/files";
 import { COMPUTER } from "../support/test";
@@ -88,11 +87,7 @@ test("a file and a folder from the computer end up in Downloads", async ({
   await pc.chooseFolder(trip);
   const all = device.transfer("Goa trip").getByRole("link", { name: "Download all (.zip)" });
   await all.click();
-  const hash = await android.hashDownload("Goa trip.zip");
-  const pulled = join(scratch, "pulled");
-  await mkdir(pulled);
-  await android.adb("pull", "/sdcard/Download/Goa trip.zip", pulled);
-  const zip = join(pulled, "Goa trip.zip");
-  expect(await hashFile(zip)).toBe(hash);
+  await android.tap("Keep");
+  const zip = await android.pullDownload("Goa trip.zip", scratch);
   expect(await unzip(zip, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
 });

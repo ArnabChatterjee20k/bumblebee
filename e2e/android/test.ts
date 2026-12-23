@@ -36,24 +36,14 @@ export const test = base.extend<Fixtures>({
       const folder = info.outputPath();
       await mkdir(folder, { recursive: true });
       await phone.screenshot(folder, "phone");
-      console.log(
-        await phone
-          .adb(
-            "logcat",
-            "-d",
-            "-s",
-            "chromium:*",
-            "ConnectivityService:*",
-            "cr_NetworkChangeNotifier:*",
-          )
-          .then((t) => t.split("\n").slice(-40).join("\n")),
-      );
       const text = await phone.readScreen().catch((error) => String(error));
       console.log(`--- On the phone's screen\n${text}`);
       await writeFile(join(folder, "logcat.txt"), await phone.adb("logcat", "-d"));
     }
     await phone.disconnect();
-    expect(phone.problems, "problems on the page").toEqual([]);
+    // Chrome writes this about every download over http.
+    const problems = phone.problems.filter((text) => !text.includes("over an insecure connection"));
+    expect(problems, "problems on the page").toEqual([]);
   },
 
   android: async ({ bare, road }, use) => {

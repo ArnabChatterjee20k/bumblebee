@@ -1,5 +1,5 @@
 import { CHUNK, contentsOf, hashFile, MIB, makeFile } from "../support/files";
-import { COMPUTER } from "../support/test";
+import { COMPUTER, PIN } from "../support/test";
 import { wait } from "./phone";
 import { expect, test } from "./test";
 
@@ -38,8 +38,8 @@ for (const how of ["screen off", "another app"] as const) {
     await expect(android.device.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`, {
       timeout: 90_000,
     });
-    console.log(`up ${road.up} in all, ${road.up - sentBefore} after coming back`);
-    expect(road.up - sentBefore).toBeLessThan(FILM - back + EXTRA);
+    // Chrome may have cut the piece that was on its way, and that one is sent again.
+    expect(road.up - sentBefore).toBeLessThan(FILM - back + CHUNK + EXTRA);
     expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
   });
 
@@ -67,5 +67,31 @@ for (const how of ["screen off", "another app"] as const) {
 
     expect(await android.hashDownload("film.mp4", 90_000)).toBe(await hashFile(film));
     expect(road.down - before).toBeLessThan(FILM + EXTRA);
+  });
+
+  test(`a direct transfer goes on after 20 seconds with ${how}`, async ({
+    bare,
+    server,
+    newDevice,
+    scratch,
+  }) => {
+    await bare.pair(server.address, PIN);
+    const laptop = await newDevice("computer", "Ravi’s laptop");
+    await laptop.pair(server.address, PIN);
+    const film = await makeFile(scratch, "film.mp4", FILM);
+    await laptop.sendTo("Anna’s phone", "Directly");
+    await laptop.stallDirectAfter(3 * CHUNK);
+    await laptop.chooseFiles(film);
+    const card = bare.device.transfer("film.mp4");
+    await card.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect.poll(() => laptop.sentDirectly()).toBeGreaterThan(3 * CHUNK);
+    await bare.away(how, async () => {
+      await wait(AWAY);
+      console.log(`${how}, laptop: ${await laptop.transfer("film.mp4").innerText()}`);
+      await laptop.letDirectGoOn();
+    });
+    console.log(`${how}, phone: ${await bare.device.transfer("film.mp4").innerText()}`);
+    expect(await bare.hashDownload("film.mp4", 60_000)).toBe(await hashFile(film));
+    expect(await laptop.sentDirectly()).toBeLessThan(FILM + EXTRA);
   });
 }

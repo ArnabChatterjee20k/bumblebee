@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { type Browser, chromium, expect } from "@playwright/test";
 import { Device } from "../support/device";
+import { hashFile } from "../support/files";
 import { watchPage } from "../support/page-checks";
 
 const CHROME = "com.android.chrome";
+const FILES = "com.google.android.documentsui";
 const run = promisify(execFile);
 export const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
@@ -44,7 +46,8 @@ export class AndroidPhone {
 
   /** Chrome as after installing, but without its welcome screens. */
   async openChrome(name: string): Promise<Device> {
-    await this.shell(`am force-stop ${CHROME} && pm clear ${CHROME}`);
+    // The file picker remembers the last place.
+    for (const app of [CHROME, FILES]) await this.shell(`am force-stop ${app} && pm clear ${app}`);
     await this.shell(`pm grant ${CHROME} android.permission.POST_NOTIFICATIONS`);
     await this.shell(`am set-debug-app --persistent ${CHROME}`);
     await this.shell(
@@ -143,9 +146,14 @@ export class AndroidPhone {
     await this.device.page.getByRole("button", { name: "Choose files", exact: true }).click();
     // Chrome asks for the camera first, because one could also take a photo now.
     await this.tap("Don’t allow");
-    await this.tap("Show roots");
-    await this.tap("Downloads");
     const [first = "", ...others] = names;
+    // The list of places slides in, and a tap can come too early.
+    await expect(async () => {
+      await this.tap("Show roots");
+      await this.tap("Downloads");
+      await wait(1000);
+      expect(await this.readScreen()).toContain(first);
+    }).toPass({ timeout: 90_000 });
     await this.holdDown(first);
     for (const name of others) await this.tap(name);
     await this.tap("Select", "Open");
@@ -154,16 +162,8 @@ export class AndroidPhone {
   /** Taps “Choose folder” and picks a folder in the phone's Pictures. */
   async chooseFolder(name: string): Promise<void> {
     await this.device.page.getByRole("button", { name: "Choose folder", exact: true }).click();
-    await wait(4000);
-    console.log(`--- folder picker\n${await this.readScreen()}`);
-    await this.tap("Show roots");
-    await wait(1000);
-    console.log(`--- roots\n${await this.readScreen()}`);
-    await this.tap(await this.shell("getprop ro.product.model"));
     await this.tap("Pictures");
     await this.tap(name);
-    await wait(1000);
-    console.log(`--- in folder\n${await this.readScreen()}`);
     await this.tap("Use this folder");
     await this.tap("Allow");
     await wait(2000);
@@ -177,6 +177,15 @@ export class AndroidPhone {
       hash = (await this.shell(`sha256sum '/sdcard/Download/${name}'`)).split(" ")[0] ?? "";
     }).toPass({ timeout });
     return hash;
+  }
+
+  /** Copies a download into a new folder on this computer, and checks the copy. */
+  async pullDownload(name: string, scratch: string): Promise<string> {
+    const hash = await this.hashDownload(name);
+    const folder = await mkdtemp(join(scratch, "pulled-"));
+    await this.adb("pull", `/sdcard/Download/${name}`, folder);
+    expect(await hashFile(join(folder, name))).toBe(hash);
+    return join(folder, name);
   }
 
   /**
@@ -208,12 +217,6 @@ export class AndroidPhone {
       );
     }
     const back = await this.connect();
-    back.on("requestfailed", (r) =>
-      console.log(`failed: ${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText}`),
-    );
-    back.on("response", (r) => {
-      if (r.request().method() === "POST") console.log(`POST answered ${r.status()}`);
-    });
     this.current = new Device(back, name);
     await expect(this.current.page.locator("html")).toHaveAttribute("data-was-hidden", "yes");
   }

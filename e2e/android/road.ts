@@ -21,14 +21,6 @@ export class Road {
     private readonly port: number,
   ) {
     server.on("connection", (phone) => {
-      let sent = 0;
-      phone.on("data", (d) => {
-        sent += d.length;
-      });
-      phone.on("close", () => {
-        if (sent > 1_000_000)
-          console.log(`a connection closed after ${sent} bytes, ${this.up} in all`);
-      });
       const computer = connect(this.port, networkAddress());
       this.pass(phone, computer, (bytes) => {
         this.up += bytes;
