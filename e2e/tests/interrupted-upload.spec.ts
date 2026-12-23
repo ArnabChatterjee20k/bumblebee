@@ -1,4 +1,4 @@
-import { rm, writeFile } from "node:fs/promises";
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import type { Device } from "../support/device";
 import {
@@ -161,7 +161,7 @@ test("sending goes on by itself after the computer lost power", async ({
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
-test("a folder that could not be saved is saved once that is possible", async ({
+test("a folder is saved once the drive with the save folder is back", async ({
   phone,
   saveDir,
   scratch,
@@ -172,19 +172,23 @@ test("a folder that could not be saved is saved once that is possible", async ({
   phone.page.on("request", (request) => {
     if (/\/api\/transfers(\/[^/]+)?$/.test(request.url())) asked++;
   });
-  const obstacle = join(saveDir, "docs");
-  await phone.page.route("**/chunks", async (route) => {
-    await rm(obstacle, { recursive: true, force: true });
-    await writeFile(obstacle, "in the way");
-    await route.continue();
-  });
+  const elsewhere = `${saveDir}-elsewhere`;
+  await phone.page.route(
+    "**/chunks",
+    async (route) => {
+      await rename(saveDir, elsewhere);
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await phone.chooseFolder(folder);
   const card = phone.transfer("docs");
+  await expect(card).toContainText("can’t be reached. If it is on a drive, connect it again.");
   await expect(card).toContainText("Sending goes on by itself");
   for (let i = 0; i < 2; i++) await phone.page.waitForResponse(/\/api\/state$/);
   expect(asked).toBeLessThan(15);
 
-  await rm(obstacle);
+  await rename(elsewhere, saveDir);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
   expect(await contentsOf(saveDir)).toEqual(inFolder("docs", await contentsOf(folder)));
 });

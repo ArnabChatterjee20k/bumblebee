@@ -30,6 +30,11 @@ goes on. The page has to ask for the files again because a browser forgets them 
 **The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
 pieces themselves. A file gets its final name only when it is complete.
 
+**Written down first, then done.** The name a file will get is in the records before the file takes it. So a crash at any
+moment leaves something the next start can finish, and one function finishes files in every case: when they arrive, when a
+sender comes back, and at the start. A folder is made when the first file in it is saved, so a cancelled transfer leaves
+none behind.
+
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
 chosen over the newer private file system because it works on plain http, which is what a phone uses to open
 `http://192.168.…`. The stored pieces are themselves the record of what arrived, so data and progress can't disagree. The

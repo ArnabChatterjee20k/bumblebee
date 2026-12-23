@@ -1,7 +1,8 @@
-//! What happens to files when something goes wrong.
+//! What happens to files when something goes wrong: killed, removed, full, in the way.
 
 use std::fs;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use bumblebee_core::{Error, FileMeta, Recipient, Store, Transfer, chunk};
@@ -36,6 +37,64 @@ fn names(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+const TRIP: u32 = 400;
+
+fn save_trip(dir: &Path) {
+    let store = Store::open(dir).unwrap();
+    let files: Vec<_> = (0..TRIP)
+        .map(|i| meta(format!("trip/{i}.txt"), 50))
+        .collect();
+    let id = begin(&store, &files).id;
+    let frames: Vec<_> = (0..TRIP).map(|i| (i, &[7; 50][..])).collect();
+    send(&store, &id, &frames).unwrap();
+}
+
+/// Not a test of its own: the process that the next test kills.
+#[test]
+fn saves_until_killed() {
+    if let Ok(dir) = std::env::var("KILLED_WHILE_SAVING") {
+        save_trip(Path::new(&dir));
+    }
+}
+
+#[test]
+fn being_killed_while_saving_leaves_no_empty_or_second_file() {
+    let mut interrupted = 0;
+    for round in 0..200 {
+        let dir = tempfile::tempdir().unwrap();
+        let trip = dir.path().join("trip");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["saves_until_killed", "--exact"])
+            .env("KILLED_WHILE_SAVING", dir.path())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let some = 1 + round * 37 % (TRIP - 50);
+        while child.try_wait().unwrap().is_none() && !trip.join(format!("{some}.txt")).exists() {
+            std::hint::spin_loop();
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        if names(&trip).len() == TRIP as usize {
+            // Perhaps it was done, and then sending again rightly gives a second folder.
+            continue;
+        }
+        interrupted += 1;
+
+        save_trip(dir.path());
+        assert_eq!(names(dir.path()), ["trip"], "round {round}");
+        assert_eq!(names(&trip).len(), TRIP as usize, "round {round}");
+        for i in 0..TRIP {
+            let content = fs::read(trip.join(format!("{i}.txt"))).unwrap();
+            assert_eq!(content, [7; 50], "round {round}, file {i}");
+        }
+        if interrupted == 25 {
+            return;
+        }
+    }
+    panic!("only {interrupted} runs were stopped halfway");
 }
 
 #[test]
@@ -143,6 +202,22 @@ fn beginning_twice_at_once_gives_one_transfer() {
 }
 
 #[test]
+fn cancelling_before_anything_was_saved_leaves_no_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let files = [meta("trip/a", 1), meta("trip/b", 1)];
+    let id = begin(&store, &files).id;
+    store.remove_transfer(&id).unwrap();
+    assert!(names(dir.path()).is_empty());
+
+    // With something in it, it stays.
+    let id = begin(&store, &files).id;
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    store.remove_transfer(&id).unwrap();
+    assert_eq!(names(&dir.path().join("trip")), ["a"]);
+}
+
+#[test]
 fn many_files_with_one_name_are_saved_quickly() {
     let time = |name: fn(u32) -> String| {
         let dir = tempfile::tempdir().unwrap();
@@ -159,4 +234,140 @@ fn many_files_with_one_name_are_saved_quickly() {
         same < different * 4 + Duration::from_secs(1),
         "same name: {same:?}, different names: {different:?}"
     );
+}
+
+/// The tables as the first version made them.
+const FIRST_VERSION: &str = "
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL,
+        session TEXT NOT NULL UNIQUE);
+    CREATE TABLE transfers (id TEXT PRIMARY KEY, sender TEXT, recipient TEXT NOT NULL,
+        label TEXT NOT NULL, fingerprint TEXT NOT NULL, created INTEGER NOT NULL);
+    CREATE INDEX transfers_fingerprint ON transfers (fingerprint);
+    CREATE TABLE files (transfer TEXT NOT NULL REFERENCES transfers (id) ON DELETE CASCADE,
+        idx INTEGER NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+        modified INTEGER NOT NULL, received BLOB NOT NULL,
+        received_bytes INTEGER NOT NULL DEFAULT 0, destination TEXT NOT NULL,
+        reserved TEXT, complete INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (transfer, idx)) WITHOUT ROWID;
+    INSERT INTO settings VALUES ('pin', '123456');
+    INSERT INTO transfers VALUES ('t', 'phone', '@computer', 'trip', 'f', 1),
+        ('r', 'phone', '@everyone', 'b', 'g', 1);";
+
+#[test]
+fn goes_on_with_a_transfer_of_the_first_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".bumblebee");
+    // The folder got a number. Of four files one was saved, one has its name but not its
+    // data, one arrived halfway and one not at all.
+    let trip = dir.path().join("trip (1)");
+    fs::create_dir_all(&trip).unwrap();
+    fs::create_dir_all(state.join("incoming/t")).unwrap();
+    fs::create_dir_all(state.join("incoming/r")).unwrap();
+    fs::write(trip.join("saved"), "s").unwrap();
+    fs::write(trip.join("named"), "").unwrap();
+    fs::write(state.join("incoming/t/1"), "n").unwrap();
+    fs::write(
+        state.join("incoming/t/2"),
+        vec![2; chunk::CHUNK_SIZE as usize],
+    )
+    .unwrap();
+    fs::write(state.join("incoming/r/0"), "b").unwrap();
+    {
+        let db = rusqlite::Connection::open(state.join("state.db")).unwrap();
+        db.execute_batch(FIRST_VERSION).unwrap();
+        let large = chunk::CHUNK_SIZE + 1;
+        for (index, path, size, received, received_bytes, named, complete) in [
+            (0, "trip/saved", 1, 1, 1, true, true),
+            (1, "trip/named", 1, 1, 1, true, false),
+            (
+                2,
+                "trip/deep/half",
+                large,
+                1,
+                chunk::CHUNK_SIZE,
+                false,
+                false,
+            ),
+            (3, "trip/none", 1, 0, 0, false, false),
+        ] {
+            let place = trip.join(&path[5..]).to_str().unwrap().to_string();
+            db.execute(
+                "INSERT INTO files VALUES ('t', ?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![
+                    index,
+                    path,
+                    size,
+                    [received as u8],
+                    received_bytes,
+                    place,
+                    named.then_some(&place),
+                    complete
+                ],
+            )
+            .unwrap();
+        }
+        let part = state.join("incoming/r/0").to_str().unwrap().to_string();
+        db.execute(
+            "INSERT INTO files VALUES ('r', 0, 'b', 1, 0, x'01', 1, ?1, NULL, 1)",
+            [part],
+        )
+        .unwrap();
+    }
+
+    for _ in 0..2 {
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.setting("pin").unwrap().unwrap(), "123456");
+        assert_eq!(fs::read(trip.join("named")).unwrap(), b"n");
+        assert_eq!(store.missing("t").unwrap(), [(2, vec![1]), (3, vec![0])]);
+        let relayed = &store.downloads("r", None).unwrap()[0].location;
+        assert_eq!(fs::read(relayed).unwrap(), b"b");
+    }
+    let store = Store::open(dir.path()).unwrap();
+    let mut body = Vec::new();
+    chunk::encode(2, 1, b"e", &mut body);
+    chunk::encode(3, 0, b"x", &mut body);
+    store.receive("t", &chunk::decode(&body).unwrap()).unwrap();
+    assert!(store.transfer("t").unwrap().complete);
+    assert_eq!(names(dir.path()), ["trip (1)"]);
+    assert_eq!(names(&trip), ["deep", "named", "none", "saved"]);
+    assert_eq!(fs::read(trip.join("deep/half")).unwrap().len(), 8388609);
+}
+
+#[test]
+fn very_many_tiny_files_fit_in_one_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    // More than a process may have open.
+    let count = 25_000;
+    let files: Vec<_> = (0..count).map(|i| meta(format!("tiny/{i}"), 1)).collect();
+    let id = begin(&store, &files).id;
+    let frames: Vec<_> = (0..count).map(|i| (i, &b"a"[..])).collect();
+    send(&store, &id, &frames).unwrap();
+    assert!(store.transfer(&id).unwrap().complete);
+    assert_eq!(names(&dir.path().join("tiny")).len(), count as usize);
+}
+
+#[test]
+fn a_transfer_finished_at_the_start_is_not_sent_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [meta("trip/a", 1)];
+    // Everything arrived, and then the power went.
+    let id = {
+        let store = Store::open(dir.path()).unwrap();
+        let id = begin(&store, &files).id;
+        fs::write(dir.path().join(format!(".bumblebee/incoming/{id}/0")), "a").unwrap();
+        id
+    };
+    let db = rusqlite::Connection::open(dir.path().join(".bumblebee/state.db")).unwrap();
+    db.execute("UPDATE files SET received = x'01', received_bytes = 1", [])
+        .unwrap();
+    drop(db);
+
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(fs::read(dir.path().join("trip/a")).unwrap(), b"a");
+    let again = begin(&store, &files);
+    assert_eq!((&again.id, again.complete), (&id, true));
+    // Now the sender knows, so one more time is meant that way.
+    assert_ne!(begin(&store, &files).id, id);
 }
