@@ -123,7 +123,9 @@ test("a lost connection comes back by itself, also under new peer ids", async ()
   expect(phone.first().peer.id).toBe(tabletId());
 });
 
-async function reloadWhileSending(meanwhile = (_receiver: ReturnType<typeof start>) => {}) {
+async function reloadWhileSending(
+  meanwhile: (receiver: ReturnType<typeof start>) => void | Promise<void> = () => {},
+) {
   const devices = await twoDevices();
   const { phone, tablet, tabletId } = devices;
   const files = [file("big", 4 * CHUNK_SIZE)];
@@ -133,10 +135,11 @@ async function reloadWhileSending(meanwhile = (_receiver: ReturnType<typeof star
   await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
   phone.device.stop();
   await eventually(() => tablet.is("reconnecting"));
-  meanwhile(tablet);
+  await meanwhile(tablet);
   const reloaded = start("Phone", phone.store);
-  await eventually(() => expect(reloaded.device.state.peers[0]?.name).toBe("Tablet"));
-  await reloaded.device.send(reloaded.device.state.peers[0]?.id ?? "", files);
+  const receiverId = () => reloaded.device.state.peers.find(({ name }) => name === "Tablet")?.id;
+  await eventually(() => expect(receiverId()).toBeDefined());
+  await reloaded.device.send(receiverId() ?? "", files);
   return { ...devices, reloaded };
 }
 
@@ -641,6 +644,19 @@ test("offers that wait for an answer count for the limit, but are no reason to w
   await eventually(() => expect(tablet.first()).toMatchObject({ label: "c", status: "waiting" }));
 });
 
+test("an accepted transfer goes on after a reload, however many offers others make", async () => {
+  const { tablet, reloaded } = await reloadWhileSending(async (tablet) => {
+    const laptop = start("Laptop");
+    const tabletId = () =>
+      laptop.device.state.peers.find(({ name }) => name === "Tablet")?.id ?? "";
+    await eventually(() => expect(tabletId()).not.toBe(""));
+    for (let i = 0; i < 20; i++) await laptop.device.send(tabletId(), [file(`a${i}`, 5)]);
+    await eventually(() => expect(tablet.device.state.warning).toMatch(/takes no new files/));
+  });
+  await eventually(() => reloaded.is("done"));
+  expect(tablet.device.state.transfers.at(-1)?.status).toBe("done");
+});
+
 test("new tries at accepted files do not give numbers without end", async () => {
   const first = await twoDevices();
   const { tablet } = first;
@@ -664,6 +680,7 @@ test("new tries at accepted files do not give numbers without end", async () => 
   }
   expect(tries).toBe(21);
   expect(phone.first().message).toMatch(/Tablet takes no new files/);
+  expect(tablet.device.state.warning).toBe(null);
   expect(["active", "reconnecting"]).toContain(tablet.first().status);
 });
 
