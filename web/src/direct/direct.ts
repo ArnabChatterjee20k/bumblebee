@@ -37,6 +37,8 @@ const LOOK_EVERY = 3000;
 const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
+const DISTRUST_FOR = 60_000;
+const OTHERS_FIRST = 1000;
 const OFFER_TIMEOUT = 20_000;
 const PIN_TIMEOUT = 5 * 60_000;
 /** One less than the server allows, because every browser has a room of its own. */
@@ -65,6 +67,8 @@ export class DirectMode extends Observable implements Direct {
   /** Newest first, as shown. */
   private transfers: (Sending | Receiving)[] = [];
   private readonly seeking = new Set<Sending>();
+  /** Devices that lately said they were the receiver, but did not connect or prove it. */
+  private readonly unproven = new Set<string>();
   private readonly pinGuard = new PinGuard();
   private readonly wakeLock = new WakeLock();
   private rooms: string[] = [];
@@ -272,14 +276,16 @@ export class DirectMode extends Observable implements Direct {
   private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
     try {
       const { connection, reached } = await this.reach(sending, peer);
-      await sending.attach(new ControlStream(connection), reached);
+      if (await sending.attach(new ControlStream(connection), reached)) return;
     } catch (error) {
       // While reconnecting there will be another try.
-      if (!sending.searchTag) sending.fail(error);
+      if (!sending.searchTag) return sending.fail(error);
     } finally {
       this.seeking.delete(sending);
       this.chosen.delete(sending);
     }
+    this.unproven.add(peer.id);
+    setTimeout(() => this.unproven.delete(peer.id), DISTRUST_FOR);
   }
 
   /** A lost signal or a hiccup of the browser stops a connection from forming. So this tries again. */
@@ -336,6 +342,12 @@ export class DirectMode extends Observable implements Direct {
 
   private found(tag: string, peer: IntroducedPeer): void {
     for (const answered of this.asked) answered(tag, peer.id);
+    // Or one that never proves anything could take every turn by answering first.
+    if (this.unproven.has(peer.id)) setTimeout(() => this.reconnect(tag, peer), OTHERS_FIRST);
+    else this.reconnect(tag, peer);
+  }
+
+  private reconnect(tag: string, peer: IntroducedPeer): void {
     const sending = this.sendings.find(({ searchTag }) => searchTag === tag);
     if (!sending || this.seeking.has(sending)) return;
     this.seeking.add(sending);
