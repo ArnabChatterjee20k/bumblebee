@@ -122,7 +122,7 @@ Signals for it are `{"connection": "<random id>", "lane": 0|1, "confirms": true,
 
 `data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver. Every message starts with its place in the stream (u32, little-endian), counted over both lanes.
 
-The receiver answers on the same `data` channel with text: the number of bytes of all messages that arrived on it, after every 128 KiB. The sender keeps at most 512 KiB per lane unconfirmed, because browsers drop their own packets when given more. Both do so only when the other side's signals say `confirms`; pages of an earlier version don't, and work without it.
+The receiver answers on the same `data` channel with text: the number of bytes of all messages that arrived on it, after every 128 KiB. The sender keeps at most 512 KiB per lane unconfirmed, because browsers drop their own packets when given more. A number that is lower than the one before, higher than what was sent, or not a number ends the connection. Both do so only when the other side's signals say `confirms`; pages of an earlier version don't, and work without it.
 
 `control` messages:
 

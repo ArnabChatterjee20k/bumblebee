@@ -20,6 +20,7 @@ beforeEach(() => {
   downloads = [];
   started = [];
   FakePeerConnection.reachable = true;
+  FakeChannel.lie = null;
   vi.stubGlobal("WebSocket", server.socketClass);
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
@@ -309,6 +310,19 @@ test("little is on its way at once, so that the browser does not drop packets", 
   FakeChannel.mostUnconfirmed = 0;
   await sendBig();
   expect(FakeChannel.mostUnconfirmed).toBeLessThanOrEqual((512 + 64) * 1024);
+});
+
+test.each(["1e18", "-1", "NaN"])("a confirmation of %s ends the connection", async (lie) => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 2.5 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  const seen = new Set<string>();
+  phone.device.subscribe(() => seen.add(phone.first().status));
+  FakeChannel.lie = lie;
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(seen).toContain("reconnecting"));
+  FakeChannel.lie = null;
+  await eventually(() => phone.is("done"));
 });
 
 test("a page of the version before, which does not confirm, still gets everything", async () => {

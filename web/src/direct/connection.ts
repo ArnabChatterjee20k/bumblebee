@@ -197,8 +197,11 @@ export class Connection implements Link {
   /** Bytes are data. Text confirms how many bytes of data arrived on this lane. */
   private receiveOn(lane: DataLane, message: ArrayBuffer | string): void {
     if (typeof message === "string") {
-      lane.confirmed = Number(message);
-      this.wakeIfRoom();
+      const confirmed = Number(message);
+      if (confirmed >= lane.confirmed && confirmed <= lane.sent) {
+        lane.confirmed = confirmed;
+        this.wakeIfRoom();
+      } else this.drop(); // only a hostile device does this
       return;
     }
     lane.received += message.byteLength;

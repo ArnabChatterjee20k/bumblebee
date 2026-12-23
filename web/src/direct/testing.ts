@@ -296,6 +296,8 @@ export class FakeChannel {
   onbufferedamountlow: () => void = () => {};
   /** The most bytes that were on their way at once, as far as the sender can know. */
   static mostUnconfirmed = 0;
+  /** What a hostile page confirms instead of the truth. */
+  static lie: string | null = null;
   private sent = 0;
   private confirmed = 0;
   private other: FakeChannel | undefined;
@@ -325,7 +327,8 @@ export class FakeChannel {
       this.bufferedAmount -= size;
       if (this.other?.readyState === "open") {
         if (typeof copy === "string") this.other.confirmed = Number(copy);
-        this.other.onmessage({ data: copy });
+        const isConfirmation = typeof copy === "string" && /^\d+$/.test(copy);
+        this.other.onmessage({ data: isConfirmation ? (FakeChannel.lie ?? copy) : copy });
       }
       if (this.bufferedAmount <= this.bufferedAmountLowThreshold) this.onbufferedamountlow();
     });
