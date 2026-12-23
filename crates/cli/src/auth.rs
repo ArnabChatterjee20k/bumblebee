@@ -82,14 +82,17 @@ pub fn network_of(address: IpAddr) -> IpAddr {
 
 /// What lets a new device in.
 pub struct Access {
-    pub pin: PinChoice,
+    pub choice: PinChoice,
+    /// The PIN that `join` was made for.
+    pub pin: Option<String>,
     /// In the QR code.
     pub join: String,
 }
 
 impl Access {
-    pub fn new(pin: PinChoice) -> Self {
+    pub fn new(choice: PinChoice, pin: Option<String>) -> Self {
         Self {
+            choice,
             pin,
             join: join_token(),
         }
