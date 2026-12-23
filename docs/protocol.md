@@ -21,8 +21,9 @@ One binary, one web app:
   (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `save_folder_missing` 503,
   `save_folder_locked` 503 (bumblebee may not write to it), `internal` 500. `not_found` only means that the transfer, file or device does not exist. The two about the
   save folder pass when its owner fixes it, so a sender keeps trying.
-- The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
-  browsers share cookies between ports, and one computer can run several servers.
+- The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the computer>`. Browsers share
+  cookies between ports, and all servers of one computer accept the same session. Earlier versions used the id of the save folder; every cookie
+  that starts with `bumblebee_session_` is tried, the one for this folder first.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -39,7 +40,9 @@ One binary, one web app:
 `Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "created"}`.
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
-`GET …/files` says which and why. The other files are saved. Beginning with the same files tries those again, without sending them again.
+`GET …/files` says which and why. The other files are saved.
+The server tries those again by itself, and when it worked they no longer count. Asking for the transfer, or beginning with the
+same files, tries at once; nothing is sent again. A page must not call a transfer with `problems` saved.
 
 - `POST /api/pair` `{"name", "pin"?, "join"?, "owner"?}` → `{"device": Device}` and the cookie.
   Accepts any one of: the PIN, the join token (in the QR code), the owner token (in the link printed on
@@ -72,8 +75,10 @@ One binary, one web app:
 Owner only:
 
 - `GET /api/settings` → `{"pin": "123456"|null, "saveDir": "...", "urls": ["http://192.168.1.5:7878/#join=…"], "qr": "<svg …>"}`. `qr` is for `urls[0]`.
-- `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join token. Paired devices stay paired.
-- `DELETE /api/devices/{id}` → 204.
+- `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join token. Paired devices stay paired. The PIN is the same for all servers of the
+  computer, except one started with its own.
+- `DELETE /api/devices/{id}` → 204. Also ends its session with other servers of the computer. Its transfers there go within 10 seconds, or at their
+  next start.
 
 The web app reads `#join=`, `#owner=` and `#pair=` from the address, then clears the address bar.
 

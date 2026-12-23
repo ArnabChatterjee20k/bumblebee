@@ -52,18 +52,20 @@ export function Home(props: {
           <img src="/icon.svg" alt="" />
           bumblebee
         </p>
-        <button type="button" class="button" onClick={() => setOpen("add")}>
-          <Icon name="add" />
-          Add device
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          aria-label="Settings"
-          onClick={() => setOpen("settings")}
-        >
-          <Icon name="settings" />
-        </button>
+        <div class="top-buttons">
+          <button type="button" class="button" onClick={() => setOpen("add")}>
+            <Icon name="add" />
+            Add device
+          </button>
+          <button
+            type="button"
+            class="icon-button"
+            aria-label="Settings"
+            onClick={() => setOpen("settings")}
+          >
+            <Icon name="settings" />
+          </button>
+        </div>
       </header>
       {session && !session.reachable && (
         <p class="banner" role="alert">

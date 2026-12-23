@@ -41,6 +41,10 @@ const LOOK_FOR_REMOVED: Duration = Duration::from_secs(10);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
+/// How long to wait before trying to save files again that could not be saved. It doubles each
+/// time that nothing changed.
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const LAST_RETRY: Duration = Duration::from_secs(5 * 60);
 /// "off" when the PIN is turned off.
 const PIN_SETTING: &str = "pin";
 const SERVER_ID_SETTING: &str = "server-id";
@@ -113,8 +117,10 @@ impl Server {
             zips: Mutex::default(),
             introductions: Introductions::new(true),
         });
-        server.forget_removed()?;
+        // Trouble with the disk may be over the next time, and must not keep it from starting.
+        let _ = server.forget_removed();
         tokio::spawn(keep_forgetting(Arc::downgrade(&server)));
+        tokio::spawn(retry_problems(Arc::downgrade(&server)));
         Ok(server)
     }
 
@@ -293,8 +299,25 @@ async fn keep_forgetting(server: Weak<Server>) {
         let Some(server) = server.upgrade() else {
             return;
         };
-        // Trouble with the disk may be over the next time.
         let _ = server.run(|s| Ok(s.forget_removed()?)).await;
+    }
+}
+
+/// The reason why a file could not be saved may be gone after a moment.
+async fn retry_problems(server: Weak<Server>) {
+    let (mut wait, mut before) = (FIRST_RETRY, 0);
+    loop {
+        tokio::time::sleep(wait).await;
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        let left = server.run(|s| Ok(s.store.retry_problems()?)).await;
+        let left = left.unwrap_or(before);
+        wait = match left == 0 || left != before {
+            true => FIRST_RETRY,
+            false => LAST_RETRY.min(wait * 2),
+        };
+        before = left;
     }
 }
 

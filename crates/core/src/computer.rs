@@ -58,6 +58,9 @@ impl Computer {
         let devices: Vec<(Device, String)> = devices
             .query_map([], |r| Ok((read_device(r)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
+        if devices.is_empty() && !settings.iter().any(|(key, _)| key == "pin") {
+            return Ok(());
+        }
 
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
