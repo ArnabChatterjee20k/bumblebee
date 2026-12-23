@@ -195,3 +195,30 @@ async fn a_third_device_cannot_touch_what_is_not_for_it() {
     assert!(dir.path().join("report.txt").exists());
     assert_eq!(sees(sender.state().await), expect(&[]));
 }
+
+// Windows does not let a folder that is in use be moved.
+#[cfg(unix)]
+#[tokio::test]
+async fn trouble_with_the_disk_is_not_called_not_found() {
+    let dir = folder();
+    let drive = dir.path().join("drive");
+    let server = Server::start(&drive);
+    let phone = server.device("phone").await;
+    let id = phone.begin(computer(), &[("a", b"hello")]).await["transfer"]["id"].clone();
+    let id = id.as_str().unwrap();
+    fs::rename(&drive, dir.path().join("elsewhere")).unwrap();
+    assert_eq!(
+        error(phone.send_chunk(id, 0, 0, b"hello").await).await,
+        refused(503, "save_folder_missing")
+    );
+    // The page goes on by itself when the drive is back.
+    fs::rename(dir.path().join("elsewhere"), &drive).unwrap();
+    assert_eq!(phone.send_chunk(id, 0, 0, b"hello").await.status(), 204);
+
+    let shared = phone.send(everyone(), &[("b", b"hello")]).await;
+    fs::remove_file(drive.join(format!(".bumblebee/incoming/{shared}/0"))).unwrap();
+    for path in ["files/0", "zip"] {
+        let answer = phone.get(&format!("/api/transfers/{shared}/{path}")).await;
+        assert_eq!(error(answer).await, refused(404, "not_found"));
+    }
+}
