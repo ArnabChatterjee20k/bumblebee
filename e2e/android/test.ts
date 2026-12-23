@@ -36,6 +36,18 @@ export const test = base.extend<Fixtures>({
       const folder = info.outputPath();
       await mkdir(folder, { recursive: true });
       await phone.screenshot(folder, "phone");
+      console.log(
+        await phone
+          .adb(
+            "logcat",
+            "-d",
+            "-s",
+            "chromium:*",
+            "ConnectivityService:*",
+            "cr_NetworkChangeNotifier:*",
+          )
+          .then((t) => t.split("\n").slice(-40).join("\n")),
+      );
       const text = await phone.readScreen().catch((error) => String(error));
       console.log(`--- On the phone's screen\n${text}`);
       await writeFile(join(folder, "logcat.txt"), await phone.adb("logcat", "-d"));
@@ -45,7 +57,7 @@ export const test = base.extend<Fixtures>({
   },
 
   android: async ({ bare, road }, use) => {
-    await bare.device.pair(road.address, PIN);
+    await bare.pair(road.address, PIN);
     await use(bare);
   },
 });

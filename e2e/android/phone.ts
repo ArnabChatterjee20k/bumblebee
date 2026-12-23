@@ -8,7 +8,7 @@ import { watchPage } from "../support/page-checks";
 
 const CHROME = "com.android.chrome";
 const run = promisify(execFile);
-export const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+export const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** Something on the screen, of any app. */
 interface Item {
@@ -55,6 +55,16 @@ export class AndroidPhone {
     await watchPage(page, true, this.problems);
     this.current = new Device(page, name);
     return this.current;
+  }
+
+  /** Enters name and PIN, and confirms on the keyboard, which covers half of the page. */
+  async pair(address: string, pin: string): Promise<void> {
+    const { page, name } = this.device;
+    await page.goto(address);
+    await page.getByLabel("This device’s name").fill(name);
+    await page.getByLabel("PIN").fill(pin);
+    await page.getByLabel("PIN").press("Enter");
+    await this.device.isReady();
   }
 
   /** Without Playwright's defaults, which make a page believe that it is always visible. */
@@ -197,7 +207,14 @@ export class AndroidPhone {
         `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${CHROME}`,
       );
     }
-    this.current = new Device(await this.connect(), name);
+    const back = await this.connect();
+    back.on("requestfailed", (r) =>
+      console.log(`failed: ${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText}`),
+    );
+    back.on("response", (r) => {
+      if (r.request().method() === "POST") console.log(`POST answered ${r.status()}`);
+    });
+    this.current = new Device(back, name);
     await expect(this.current.page.locator("html")).toHaveAttribute("data-was-hidden", "yes");
   }
 

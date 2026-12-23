@@ -5,6 +5,7 @@ import base from "./playwright.config";
 export default defineConfig(base, {
   testDir: "android",
   workers: 1,
+  use: { ...base.use, screenshot: "off" },
   fullyParallel: false,
   retries: 0,
   timeout: 240_000,

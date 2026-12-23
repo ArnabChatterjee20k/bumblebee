@@ -38,6 +38,7 @@ for (const how of ["screen off", "another app"] as const) {
     await expect(android.device.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`, {
       timeout: 90_000,
     });
+    console.log(`up ${road.up} in all, ${road.up - sentBefore} after coming back`);
     expect(road.up - sentBefore).toBeLessThan(FILM - back + EXTRA);
     expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
   });
