@@ -36,6 +36,7 @@ for (const how of ["screen off", "another app"] as const) {
     const sentBefore = road.up;
     console.log(`${how}: ${left / MIB} MiB there when leaving, ${back / MIB} when back`);
     expect(back).toBeLessThan(FILM);
+    await expect(android.device.transfer("film.mp4")).toContainText("It stood still while");
     road.bytesPerSecond = Number.POSITIVE_INFINITY;
 
     await expect(android.device.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`, {
@@ -96,7 +97,7 @@ for (const how of ["screen off", "another app"] as const) {
     await laptop.letDirectGoOn();
 
     expect(await bare.hashDownload("film.mp4", 90_000)).toBe(await hashFile(film));
-    await expect(laptop.transfer("film.mp4")).toContainText("Anna’s phone has it");
+    await expect(laptop.transfer("film.mp4")).toContainText("Everything arrived at Anna’s phone");
     expect((await laptop.sentDirectly()) - before).toBeLessThan(FILM - 3 * CHUNK + EXTRA);
   });
 }

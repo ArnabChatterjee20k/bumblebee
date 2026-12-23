@@ -19,15 +19,17 @@ test("a file and a folder sent directly from a computer's browser end up in Down
   const card = bare.device.transfer("video.mp4");
   await card.getByRole("button", { name: "Accept", exact: true }).click();
   expect(await bare.hashDownload("video.mp4")).toBe(await hashFile(video));
-  await expect(laptop.transfer("video.mp4")).toContainText("Anna’s phone has it");
-  await expect(card).toContainText("Saved on this device");
+  await expect(laptop.transfer("video.mp4")).toContainText("Everything arrived at Anna’s phone");
+  await expect(card).toContainText("Arrived. Look for it in this phone’s Downloads.");
 
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, { "beach.jpg": 300_000, "day 1/boat.mp4": 9_000_000 });
   await laptop.chooseFolder(trip);
   const folder = bare.device.transfer("Goa trip");
   await folder.getByRole("button", { name: "Accept", exact: true }).click();
-  await bare.tap("Keep"); // see #150
+  // Chrome holds it back, and the page can't see that.
+  await expect(folder).toContainText("If the browser asks about “Goa trip.zip”, choose “Keep”.");
+  await bare.tap("Keep");
   const zip = await bare.pullDownload("Goa trip.zip", scratch);
   expect(await unzip(zip, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
 });
