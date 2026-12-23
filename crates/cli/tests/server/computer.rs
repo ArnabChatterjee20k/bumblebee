@@ -1,10 +1,11 @@
 //! What stays the same on one computer when the save folder changes.
 
 use std::fs;
+use std::time::Duration;
 
 use serde_json::json;
 
-use crate::support::{Server, body, error, everyone, folder, only, refused};
+use crate::support::{Device, Server, body, error, everyone, folder, only, refused};
 
 #[tokio::test]
 async fn another_save_folder_keeps_the_pin_and_the_connected_devices() {
@@ -58,6 +59,38 @@ async fn two_servers_side_by_side_agree_on_the_pin_and_the_devices() {
     let left = tablet.state().await["transfers"].clone();
     assert_eq!(left.as_array().unwrap().len(), 1);
     assert_eq!(left[0]["label"], "c");
+}
+
+#[tokio::test]
+async fn a_new_pin_ends_the_links_of_every_bumblebee_on_the_computer_once() {
+    let (config, first_dir, second_dir) = (folder(), folder(), folder());
+    let first = Server::start_on(config.path(), first_dir.path(), &[]);
+    let second = Server::start_on(config.path(), second_dir.path(), &[]);
+    let (owner, other_owner) = (first.owner().await, second.owner().await);
+    let link = async |owner: &Device| {
+        let settings = body(owner.get("/api/settings").await).await;
+        settings["urls"][0].as_str().unwrap().to_string()
+    };
+    let enter = async |server: &Server, link: &str| {
+        let join = link.split_once("#join=").unwrap().1;
+        let request = json!({"name": "late", "join": join});
+        server.stranger().post("/api/pair", request).await
+    };
+    let old = [link(&owner).await, link(&other_owner).await];
+    let settings = body(owner.put("/api/settings", json!({"pin": "honey"})).await).await;
+    let new = settings["urls"][0].as_str().unwrap();
+    for (server, old) in [(&first, &old[0]), (&second, &old[1])] {
+        let answer = enter(server, old).await;
+        assert_eq!(error(answer).await, refused(403, "wrong_pin"));
+    }
+
+    // Longer than it takes to look at what others changed: the one on the page stays right.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(link(&owner).await, new);
+    body(enter(&first, new).await).await;
+    let other_new = link(&other_owner).await;
+    assert_ne!(other_new, old[1]);
+    body(enter(&second, &other_new).await).await;
 }
 
 /// A service may only be allowed to write to its save folder.
