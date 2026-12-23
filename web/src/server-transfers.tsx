@@ -339,12 +339,15 @@ function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
             {transfer.files === 1 ? "Download" : "Download all (.zip)"}
           </a>
         )}
-        {mayRemove && forComputer && (
+        {mayRemove && !transfer.complete && (
+          <ConfirmButton label="Cancel" question="Stop receiving?" onConfirm={remove} />
+        )}
+        {mayRemove && transfer.complete && forComputer && (
           <button type="button" class="button quiet" onClick={remove}>
             Remove from list
           </button>
         )}
-        {mayRemove && !forComputer && (
+        {mayRemove && transfer.complete && !forComputer && (
           <ConfirmButton label="Remove" question="Delete these files?" onConfirm={remove} />
         )}
       </div>
