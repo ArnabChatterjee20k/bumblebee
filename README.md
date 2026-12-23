@@ -11,11 +11,59 @@ the phone: it uses the browser.
 
 You need it on one computer. It is a single program for Linux, macOS and Windows.
 
-**Ready to use:** download the file for your system from the
-[releases](https://github.com/ArnabChatterjee20k/bumblebee/releases), unpack it, and put `bumblebee` somewhere in your `PATH`.
-On macOS, allow it once under Privacy & Security, or run `xattr -d com.apple.quarantine bumblebee`.
+### Linux
 
-**From source**, with Rust 1.89+, a C compiler and Node 22+:
+In a terminal:
+
+```bash
+curl -fL https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-linux-$(uname -m).tar.gz | tar -xz
+sudo install bumblebee/bumblebee /usr/local/bin/
+bumblebee serve
+```
+
+It runs on any Linux with an x86-64 or 64-bit ARM processor, such as a Raspberry Pi with a 64-bit system.
+
+### macOS
+
+In the Terminal app:
+
+```bash
+curl -fL https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-macos-$(uname -m).tar.gz | tar -xz
+sudo mkdir -p /usr/local/bin && sudo install bumblebee/bumblebee /usr/local/bin/
+bumblebee serve
+```
+
+bumblebee is not signed by Apple. That only matters if you download it with a browser: macOS then says that it could not
+verify "bumblebee". Click **Done**, not "Move to Trash". Open System Settings, Privacy & Security, scroll down to the message about bumblebee and
+click **Open Anyway**. Or take the mark off in the Terminal: `xattr -d com.apple.quarantine bumblebee/bumblebee`.
+
+If macOS asks whether bumblebee may accept incoming connections, allow it. Otherwise the phone can't reach it.
+
+### Windows
+
+In PowerShell:
+
+```powershell
+curl.exe -fLO https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-windows-x86_64.zip
+Expand-Archive bumblebee-windows-x86_64.zip .
+Move-Item bumblebee\bumblebee.exe $env:LOCALAPPDATA\Microsoft\WindowsApps
+bumblebee serve
+```
+
+The last folder is one where Windows looks for programs, so `bumblebee` works in every new terminal.
+
+bumblebee is not signed. If you download it with a browser and Windows says "Windows protected your PC", click **More info**, then
+**Run anyway**. Start it from a terminal, not with a double click.
+
+When the Windows firewall asks, **allow it for private networks**. Otherwise the phone can't reach it. If it still can't, Windows may
+think your Wi-Fi is a public network: change that in the settings of the Wi-Fi.
+
+### By hand, or from source
+
+All files are on the [releases page](https://github.com/ArnabChatterjee20k/bumblebee/releases), with their checksums in `SHA256SUMS`. To
+update, install again the same way. [CHANGELOG.md](CHANGELOG.md) says what is new.
+
+From source, with Rust 1.89+, a C compiler and Node 22+:
 
 ```bash
 git clone https://github.com/ArnabChatterjee20k/bumblebee
@@ -128,9 +176,11 @@ When the server was stopped, start it again with the same folder. Waiting device
 ## Limits
 
 - Empty folders are skipped.
-- For direct transfers, both pages have to stay open, and a locked phone pauses them.
+- A phone stops sending when its screen is off or another app is open, and goes on when you come back to the page. A
+  download from the computer goes on without the page.
+- For direct transfers, both pages have to stay open. They are slower than a fast network: for big files, send through the computer.
 - Both devices need to be on the same network and able to reach each other.
-- Tested with Chrome. iPhones and Safari have not been tested.
+- Tested with Chrome and Firefox on computers, and with Chrome on an emulated Android phone. iPhones and Safari have not been tested.
 
 ## Development
 
