@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "playwright test",
-    "wifi": "playwright test -c wifi.config.ts"
+    "test:wifi": "playwright test -c wifi.config.ts",
+    "test:android": "playwright test -c android.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

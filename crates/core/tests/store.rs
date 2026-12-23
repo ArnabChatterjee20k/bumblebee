@@ -137,14 +137,15 @@ fn rejects_damaged_and_misplaced_chunks() {
 fn a_file_whose_last_step_failed_can_still_finish() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let files = [meta("f/sub/a", b"abc")];
+    let files = [meta("f/first", b"1"), meta("f/sub/a", b"abc")];
     let t = store.begin("phone", &Recipient::Computer, &files).unwrap();
+    send(&store, &t.id, 0, 0, b"1").unwrap();
     // A file where the sub-folder must go makes the final move fail.
     fs::write(dir.path().join("f/sub"), "in the way").unwrap();
-    assert!(send(&store, &t.id, 0, 0, b"abc").is_err());
+    assert!(send(&store, &t.id, 1, 0, b"abc").is_err());
     fs::remove_file(dir.path().join("f/sub")).unwrap();
     // Retrying the chunk is enough.
-    send(&store, &t.id, 0, 0, b"abc").unwrap();
+    send(&store, &t.id, 1, 0, b"abc").unwrap();
     assert_eq!(fs::read(dir.path().join("f/sub/a")).unwrap(), b"abc");
 }
 

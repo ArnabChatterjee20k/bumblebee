@@ -94,6 +94,12 @@ impl Server {
         self.child.wait().unwrap()
     }
 
+    /// Waits until it ends by itself.
+    #[cfg(unix)]
+    pub fn wait(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+
     /// In bytes, since it started.
     #[cfg(target_os = "linux")]
     pub fn peak_memory(&self) -> u64 {

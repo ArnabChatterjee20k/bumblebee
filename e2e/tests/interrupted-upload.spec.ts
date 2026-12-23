@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { rm, writeFile } from "node:fs/promises";
+import { rename } from "node:fs/promises";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
 
@@ -163,7 +163,7 @@ test("sending goes on by itself after the computer lost power", async ({
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
-test("a folder that could not be saved is saved once that is possible", async ({
+test("a folder is saved once the drive with the save folder is back", async ({
   phone,
   saveDir,
   scratch,
@@ -174,19 +174,23 @@ test("a folder that could not be saved is saved once that is possible", async ({
   phone.page.on("request", (request) => {
     if (/\/api\/transfers(\/[^/]+)?$/.test(request.url())) asked++;
   });
-  const obstacle = join(saveDir, "docs");
-  await phone.page.route("**/chunks", async (route) => {
-    await rm(obstacle, { recursive: true, force: true });
-    await writeFile(obstacle, "in the way");
-    await route.continue();
-  });
+  const elsewhere = `${saveDir}-elsewhere`;
+  await phone.page.route(
+    "**/chunks",
+    async (route) => {
+      await rename(saveDir, elsewhere);
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await phone.chooseFolder(folder);
   const card = phone.transfer("docs");
+  await expect(card).toContainText("can’t be reached. If it is on a drive, connect it again.");
   await expect(card).toContainText("Sending goes on by itself");
   for (let i = 0; i < 2; i++) await phone.page.waitForResponse(/\/api\/state$/);
   expect(asked).toBeLessThan(15);
 
-  await rm(obstacle);
+  await rename(elsewhere, saveDir);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
   expect(await contentsOf(saveDir)).toEqual(inFolder("docs", await contentsOf(folder)));
 });
@@ -284,6 +288,25 @@ test("files that changed meanwhile are sent as new ones", async ({ phone, saveDi
   await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
   await expect(card).toHaveCount(1);
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+});
+
+test("a second tab says that the first one is sending", async ({ phone, server, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
+
+  const tab = await phone.page.context().newPage();
+  await tab.goto(server.address);
+  const card = tab.getByRole("listitem", { name: "film.mp4" });
+  await expect(card).toContainText("Paused in another tab of this browser.");
+  await expect(card.getByRole("button", { name: "Choose the same files" })).toHaveCount(0);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Resume" }).click();
+  await expect(card).toContainText("Another tab of this browser is sending this.");
+  await phone.leave();
+  await expect(card).toContainText("Not finished. Choose the same files again to continue.");
 });
 
 test.describe("on a phone that falls asleep", () => {

@@ -12,7 +12,8 @@
     "format": "biome check --write .",
     "test": "npm test -w web",
     "e2e": "npm test -w e2e --",
-    "e2e:wifi": "npm run wifi -w e2e --"
+    "e2e:wifi": "npm run test:wifi -w e2e --",
+    "e2e:android": "npm run test:android -w e2e --"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12"
