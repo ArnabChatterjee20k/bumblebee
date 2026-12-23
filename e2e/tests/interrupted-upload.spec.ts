@@ -274,6 +274,25 @@ test("two folders dropped together continue when they are dropped again", async 
   });
 });
 
+test("files that changed meanwhile are sent as new ones", async ({ phone, saveDir, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await phone.page.reload();
+  await phone.goOnline();
+
+  await makeFile(scratch, "film.mp4", CHUNK);
+  await phone.chooseFiles(film, "Choose the same files");
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText("“film.mp4” has changed since.");
+  await card.getByRole("button", { name: "Send as new" }).click();
+  await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
+  await expect(card).toHaveCount(1);
+  expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+});
+
 test.describe("on a phone that falls asleep", () => {
   // Otherwise a minute.
   test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });
