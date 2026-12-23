@@ -16,6 +16,8 @@ use crate::error::ApiError;
 use crate::http::{PinChoice, SESSION_COOKIE};
 
 const YEAR: u32 = 365 * 24 * 60 * 60;
+/// Of one browser: one for each folder it was connected to with earlier versions.
+const MAX_SESSIONS: usize = 20;
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// Counts tries during the last minute, per address and in total.
@@ -125,6 +127,8 @@ pub fn sessions_of(headers: &HeaderMap, first: &[String]) -> Vec<String> {
         })
         .collect();
     found.sort_by_key(|(place, _)| *place);
+    // Each is looked up, and a stranger may send thousands.
+    found.truncate(MAX_SESSIONS);
     found.into_iter().map(|(_, session)| session).collect()
 }
 
@@ -204,6 +208,19 @@ mod tests {
         ] {
             assert!(!is_local_name(host, "desk"), "{host}");
         }
+    }
+
+    #[test]
+    fn the_session_for_this_folder_comes_first() {
+        let mut headers = HeaderMap::new();
+        let cookies =
+            "a=1; bumblebee_session_x=other; bumblebee_session_new=2; bumblebee_session_old=1";
+        headers.insert(header::COOKIE, cookies.parse().unwrap());
+        let first = [
+            "bumblebee_session_old".into(),
+            "bumblebee_session_new".into(),
+        ];
+        assert_eq!(sessions_of(&headers, &first), ["1", "2", "other"]);
     }
 
     #[test]
