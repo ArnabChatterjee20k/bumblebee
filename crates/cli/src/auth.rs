@@ -13,7 +13,7 @@ use axum::response::Response;
 use bumblebee_core::secret;
 
 use crate::error::ApiError;
-use crate::http::{PinChoice, SESSION_COOKIE};
+use crate::http::PinChoice;
 
 const YEAR: u32 = 365 * 24 * 60 * 60;
 /// Of one browser: one for each folder it was connected to with earlier versions.
@@ -113,14 +113,15 @@ pub fn check_pin(pin: &str) -> Result<(), ApiError> {
 
 /// The sessions a browser has with this computer, those with the `first` names in front. Earlier
 /// versions named the cookie after the save folder, so other names count too.
-pub fn sessions_of(headers: &HeaderMap, first: &[String]) -> Vec<String> {
+pub fn sessions_of(headers: &HeaderMap, first: &[String], tls: bool) -> Vec<String> {
+    let kind = cookie_name("", tls);
     let mut found: Vec<(usize, String)> = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|cookie| cookie.trim().split_once('='))
-        .filter(|(name, _)| name.starts_with(SESSION_COOKIE))
+        .filter(|(name, _)| name.starts_with(&kind))
         .map(|(name, value)| {
             let place = first.iter().position(|known| known == name);
             (place.unwrap_or(first.len()), value.to_string())
@@ -130,6 +131,13 @@ pub fn sessions_of(headers: &HeaderMap, first: &[String]) -> Vec<String> {
     // Each is looked up, and a stranger may send thousands.
     found.truncate(MAX_SESSIONS);
     found.into_iter().map(|(_, session)| session).collect()
+}
+
+/// Browsers share cookies between all they reach under one name, so each computer has its own. They
+/// also keep a cookie set over https from being used or replaced over http, so that has another.
+pub fn cookie_name(server_id: &str, tls: bool) -> String {
+    let kind = if tls { "secure_session" } else { "session" };
+    format!("bumblebee_{kind}_{server_id}")
 }
 
 pub fn session_cookie(name: &str, session: &str, secure: bool) -> String {
@@ -213,14 +221,16 @@ mod tests {
     #[test]
     fn the_session_for_this_folder_comes_first() {
         let mut headers = HeaderMap::new();
-        let cookies =
-            "a=1; bumblebee_session_x=other; bumblebee_session_new=2; bumblebee_session_old=1";
+        let cookies = "a=1; bumblebee_session_x=other; bumblebee_session_new=2; bumblebee_session_old=1; \
+             bumblebee_secure_session_new=3";
         headers.insert(header::COOKIE, cookies.parse().unwrap());
         let first = [
             "bumblebee_session_old".into(),
             "bumblebee_session_new".into(),
         ];
-        assert_eq!(sessions_of(&headers, &first), ["1", "2", "other"]);
+        assert_eq!(sessions_of(&headers, &first, false), ["1", "2", "other"]);
+        // Browsers do not let a page on http replace a cookie that was set over https.
+        assert_eq!(sessions_of(&headers, &first, true), ["3"]);
     }
 
     #[test]
