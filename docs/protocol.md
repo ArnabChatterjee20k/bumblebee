@@ -18,9 +18,16 @@ One binary, one web app:
 - JSON fields are camelCase. Times are milliseconds since 1970.
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
-  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500.
+  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `save_folder_missing` 503,
+  `too_slow` 503, `internal` 500. `not_found` only means that the transfer, file or device does not exist.
+  `save_folder_missing` passes when its drive is connected again, so a sender keeps trying. After any 5xx other than 507,
+  trying again can help.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
-  browsers share cookies between ports, and one computer can run several servers.
+  browsers share cookies between ports, and one computer can run several servers. With `--tls` it is
+  `bumblebee_secure_session_<id>` and `Secure`; browsers don't let a page on http replace such a cookie.
+- A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
+  requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
+  whole upload or download takes does not matter, and a download may pause.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -50,7 +57,7 @@ One binary, one web app:
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
   **Beginning is also resuming:** the same files from the same device to the same recipient give back the
-  unfinished transfer with only what is still missing.
+  unfinished transfer with only what is still missing. A list may have at most 200,000 files and 8 TiB in total, otherwise `invalid`.
 - `GET /api/transfers/{id}` → `{"transfer", "missing"}`. The sender uses it after a lost connection.
   A file in `missing` without chunks has arrived but could not be saved under its name; beginning again retries that.
 - `POST /api/transfers/{id}/chunks`, body = one or more frames, at most 9 MiB → 204. Repeats are harmless.

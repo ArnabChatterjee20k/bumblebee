@@ -11,7 +11,10 @@ import {
   choose,
   currentChoice,
   defaultTarget,
+  earlierChoice,
+  findEarlier,
   listTargets,
+  rememberChoice,
   type Target,
 } from "./targets";
 import { ChooseButton, errorText } from "./ui";
@@ -33,8 +36,10 @@ function awayText({ target }: Choice, removed: boolean): string {
   return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
 
-export function SendPanel({ session, direct }: { session: Session | null; direct: Direct }) {
+export function SendPanel(props: { session: Session | null; direct: Direct }) {
+  const { session, direct } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
+  const [earlier] = useState(earlierChoice);
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -45,10 +50,12 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
   const present = listTargets(state, direct.state.peers).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
+  const again = chosen ?? (earlier && findEarlier(earlier, present)) ?? null;
   const current = currentChoice(
-    chosen,
+    again,
     present,
-    defaultTarget(present, onComputer()),
+    // Files meant for someone who can't be found again must not go to the computer instead.
+    earlier ? undefined : defaultTarget(present),
     session !== null,
   );
   const { choice = null, targets = present, ready = false, removed = false } = current ?? {};
@@ -58,6 +65,8 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
   useEffect(() => {
     // Not when something was tapped since this was drawn.
     setChosen((now) => (now === chosen ? choice : now));
+    // A device chosen before the computer listed it can only be remembered from now on.
+    if (chosen && choice && !choice.isDefault && target) rememberChoice(choice);
   }, [target?.key, target?.name, target?.peerId, choice?.position]);
 
   // Once used, the choice of way stays on the screen, also when only one is possible right now.
@@ -66,6 +75,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
 
   const pick = (option: Choice) => {
     setChosen(option);
+    rememberChoice(option);
     setProblem(null);
   };
 
@@ -108,7 +118,13 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       event.preventDefault();
       setDragging(false);
       if (removed) return send([]);
-      if (!target) return setProblem("Connect another device first, then drop your files.");
+      if (!target) {
+        return setProblem(
+          targets.length === 0
+            ? "Connect another device first, then drop your files."
+            : "Nothing was sent. Choose who gets the files, then drop them again.",
+        );
+      }
       if (!ready) return send([]);
       try {
         const { files, emptyFolders } = await filesFromDrop(event.dataTransfer.items);
@@ -217,11 +233,27 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       <p class="away" aria-live="polite">
         {choice && !ready && awayText(choice, removed)}
       </p>
+      {targets.length > 0 && !removed && (
+        <p class="recipient" id={`${id}-recipient`}>
+          {target ? (
+            <>
+              To <strong>{target.name}</strong>
+              {showsWays && choice?.direct && ", directly"}
+            </>
+          ) : (
+            <>
+              First choose who gets the files.
+              {earlier && !chosen && ` It was ${earlier.name} before.`}
+            </>
+          )}
+        </p>
+      )}
       <div class="choose">
         <ChooseButton
           label="Choose files"
           class="button ink"
           disabled={!ready}
+          describedBy={`${id}-recipient`}
           onOpen={keepChoice}
           onChoose={send}
           onProblem={setProblem}
@@ -231,6 +263,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
           label="Choose folder"
           class="button ink"
           disabled={!ready}
+          describedBy={`${id}-recipient`}
           onOpen={keepChoice}
           onChoose={send}
           onProblem={setProblem}
@@ -243,8 +276,10 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       {dragging && (
         <div class="drop-zone" aria-hidden="true">
           <p>
-            {removed && "Choose who to send to first"}
-            {!target && !removed && "Connect another device first"}
+            {!target &&
+              (targets.length === 0
+                ? "Connect another device first"
+                : "First choose who gets the files")}
             {target && (ready ? `Drop to send to ${target.name}` : `${target.name} is not here`)}
           </p>
         </div>
