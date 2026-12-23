@@ -138,13 +138,75 @@ test("after Accept the progress and the end are where the button was", async ({
   await downloading;
   await expect(top.getByText("In this phone’s Downloads")).toBeInViewport({ ratio: 1 });
 
-  // Something new takes its place, and it does not come back afterwards.
+  // Something new comes first, and this stays below it.
   await phone.chooseFiles(await makeFile(scratch, "sunset.mp4", 1000));
-  await expect(top.getByRole("listitem")).toHaveCount(1);
-  await expect(top).toContainText("wants to send you sunset.mp4");
+  await expect(top.getByRole("listitem")).toHaveCount(2);
+  await expect(top.getByRole("listitem").first()).toContainText("wants to send you sunset.mp4");
   await top.getByRole("button", { name: "Decline" }).click();
-  await expect(top).toHaveCount(0);
-  await expect(otherPhone.transfer("beach.mp4")).toContainText("In this phone’s Downloads");
+  await expect(top.getByRole("listitem")).toHaveCount(1);
+  await expect(top).toContainText("In this phone’s Downloads");
+});
+
+test("a received file stays where it was while an older one still waits", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await otherPhone.page.setViewportSize({ width: 360, height: 640 });
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "old.txt", 10));
+  await expect(forYou(otherPhone)).toContainText("old.txt");
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
+  await otherPhone.accept("beach.mp4");
+  const place = forYou(otherPhone).getByText("In this phone’s Downloads");
+  await expect(place).toBeInViewport({ ratio: 1 });
+  await otherPhone.page.waitForTimeout(1000);
+  await expect(place).toBeInViewport({ ratio: 1 });
+});
+
+test("a finished file does not move the page under a finger when a new one arrives", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const { page } = otherPhone;
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "one.txt", 10));
+  await otherPhone.accept("one.txt");
+  await expect(forYou(otherPhone)).toContainText("In this phone’s Downloads");
+  const before = await page.getByRole("button", { name: "Choose files" }).boundingBox();
+  await page.evaluate(() => {
+    setInterval(() => document.body.dispatchEvent(new Event("pointerdown")), 100);
+  });
+  await phone.chooseFiles(await makeFile(scratch, "two.txt", 10));
+  await expect(page.getByRole("button", { name: /two\.txt Show$/ })).toBeVisible();
+  await page.waitForTimeout(700);
+  expect(await page.getByRole("button", { name: "Choose files" }).boundingBox()).toEqual(before);
+});
+
+test("files that are arriving never hide one that waits for an answer", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const { page } = otherPhone;
+  await page.setViewportSize({ width: 360, height: 640 });
+  await phone.stallDirectAfter(CHUNK);
+  await phone.sendTo(otherPhone.name, "Directly");
+  const top = forYou(otherPhone);
+  for (const name of ["old", "a", "b", "c"]) {
+    await phone.chooseFiles(await makeFile(scratch, `${name}.bin`, CHUNK * 2));
+    await expect(top.getByRole("listitem", { name: `${name}.bin` })).toBeVisible();
+    if (name === "old") continue;
+    const card = top.getByRole("listitem", { name: `${name}.bin` });
+    await card.getByRole("button", { name: "Accept" }).click();
+    await expect(card).not.toContainText("wants to send you");
+  }
+  const old = top.getByRole("listitem", { name: "old.bin" });
+  await expect(old.getByRole("button", { name: "Accept" })).toBeInViewport({ ratio: 1 });
+  await expect(top.getByRole("listitem").first()).toContainText("old.bin");
+  await expect(top.getByRole("listitem")).toHaveCount(4);
 });
 
 test("what was received stays at the top until it is removed", async ({
