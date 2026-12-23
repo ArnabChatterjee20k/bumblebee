@@ -17,11 +17,13 @@ const MAX_MESSAGE = 64 * 1024;
  * The most bytes under way on one lane. Without a limit Chrome sends in such bursts that it drops
  * packets itself, and then hardly recovers.
  */
-const IN_FLIGHT = 1024 * 1024;
+const IN_FLIGHT = 512 * 1024;
 const ACKNOWLEDGE_EVERY = 128 * 1024;
 const CONTROL_HIGH = 1024 * 1024;
 const CONTROL_LOW = 256 * 1024;
 
+const NOT_STARTED =
+  "This browser could not start a direct connection. Close and open the page on this device, then send again.";
 const UNREACHABLE =
   "The devices could not reach each other. Check that both are on the same Wi-Fi. Some networks, like guest Wi-Fi, stop devices from talking to each other: then use a computer running bumblebee.";
 
@@ -110,7 +112,12 @@ export class Connection implements Link {
   }
 
   async offer(): Promise<void> {
-    for (const lane of this.connections) await lane.offer();
+    try {
+      for (const lane of this.connections) await lane.offer();
+    } catch {
+      this.drop();
+      throw new Error(NOT_STARTED);
+    }
   }
 
   receive({ lane, ...signal }: ConnectionSignal): void {
