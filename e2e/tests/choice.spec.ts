@@ -1,0 +1,129 @@
+import type { Device } from "../support/device";
+import { contentsOf, hashFile, makeFile } from "../support/files";
+import { COMPUTER, expect, test } from "../support/test";
+
+test.use({ connectionLossExpected: true });
+
+const chooseFiles = ({ page }: Device) => page.getByRole("button", { name: "Choose files" });
+
+test("files for a device that left go to nobody else, and to it once it is back", async ({
+  start,
+  newDevice,
+  scratch,
+}) => {
+  const { address } = await start("introduce", "--port", "0");
+  const devices: Device[] = [];
+  for (const name of ["Anna", "Bob", "Cem"]) {
+    const device = await newDevice("phone", name);
+    await device.page.goto(address);
+    const settings = await device.openSettings();
+    await settings.getByLabel("This device’s name").fill(name);
+    await settings.getByRole("button", { name: "Save" }).click();
+    await expect(settings.getByText("Saved", { exact: true })).toBeVisible();
+    await device.closeDialog();
+    devices.push(device);
+  }
+  const [anna, bob, cem] = devices as [Device, Device, Device];
+  const letter = await makeFile(scratch, "letter.txt", 1000);
+
+  await cem.sendTo("Bob");
+  const chooser = await cem.openChooser();
+  await bob.leave();
+  await expect(chooseFiles(cem)).toBeDisabled();
+  await chooser.setFiles(letter);
+  await expect(cem.page.getByRole("alert")).toContainText("Nothing was sent");
+  await expect(cem.page.getByText("Bob is not here right now.")).toBeVisible();
+  await expect(cem.page.getByRole("radio", { name: "Bob" })).toBeChecked();
+  await expect(cem.transfer("letter.txt")).toHaveCount(0);
+
+  await bob.page.goto(address);
+  await expect(chooseFiles(cem)).toBeEnabled();
+  await expect(cem.page.getByRole("radio", { name: "Bob" })).toBeChecked();
+  await cem.chooseFiles(letter);
+  const { path } = await bob.accept("letter.txt");
+  expect(await hashFile(path)).toBe(await hashFile(letter));
+  await expect(anna.transfer("letter.txt")).toHaveCount(0);
+});
+
+test("files meant to go directly never go through the computer", async ({
+  server,
+  phone,
+  otherPhone,
+  saveDir,
+  scratch,
+}) => {
+  const letter = await makeFile(scratch, "letter.txt", 1000);
+  let uploads = 0;
+  phone.page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/api/transfers")) uploads++;
+  });
+  await phone.sendTo(otherPhone.name, "Directly");
+  const chooser = await phone.openChooser();
+  await otherPhone.leave();
+  await expect(chooseFiles(phone)).toBeDisabled();
+  await chooser.setFiles(letter);
+  await expect(phone.page.getByRole("alert")).toContainText("Nothing was sent");
+  const directly = phone.page.getByRole("radio", { name: "Directly" });
+  await expect(directly).toBeChecked();
+
+  await otherPhone.page.goto(server.address);
+  await expect(chooseFiles(phone)).toBeEnabled();
+  await expect(directly).toBeChecked();
+  await phone.chooseFiles(letter);
+  await otherPhone.accept("letter.txt");
+  expect(uploads).toBe(0);
+  expect(await contentsOf(saveDir)).toEqual({});
+
+  // Unless the person says so.
+  await otherPhone.leave();
+  await expect(chooseFiles(phone)).toBeDisabled();
+  await phone.page.getByRole("radio", { name: "Through a computer" }).check();
+  await phone.chooseFiles(letter);
+  await expect(
+    phone.page.getByRole("listitem").filter({ hasText: "can download it now, or later" }),
+  ).toBeVisible();
+  expect(uploads).toBe(1);
+});
+
+test("a chosen device that was removed says so, and files wait for a new choice", async ({
+  pc,
+  phone,
+  newDevice,
+  server,
+  scratch,
+}) => {
+  const guest = await newDevice("phone", "Guest");
+  await guest.page.goto(server.joinLink);
+  await guest.isReady();
+  const settings = await guest.openSettings();
+  await settings.getByLabel("This device’s name").fill("Guest");
+  await settings.getByRole("button", { name: "Save" }).click();
+  await guest.closeDialog();
+
+  await phone.sendTo("Guest");
+  const chooser = await phone.openChooser();
+  const row = (await pc.openSettings()).getByRole("listitem", { name: "Guest" });
+  await row.getByRole("button", { name: "Forget" }).click();
+  await row.getByRole("button", { name: "Forget it?" }).click();
+
+  await expect(phone.page.getByText("Guest was removed from the list.")).toBeVisible();
+  await expect(phone.page.getByRole("radio", { name: "Guest" })).toHaveCount(0);
+  await chooser.setFiles(await makeFile(scratch, "letter.txt", 1000));
+  await expect(phone.page.getByRole("alert")).toContainText("Nothing was sent");
+  await expect(phone.transfer("letter.txt")).toHaveCount(0);
+  await phone.sendTo(COMPUTER);
+  await expect(chooseFiles(phone)).toBeEnabled();
+  await expect(phone.page.getByText("was removed")).toHaveCount(0);
+});
+
+test("the chosen row looks the same with the mouse on it", async ({ pc, phone }) => {
+  await phone.isReady();
+  const radio = pc.page.getByRole("radio", { name: phone.name });
+  const row = pc.page.locator(".target").filter({ has: radio });
+  const background = () => row.evaluate((element) => getComputedStyle(element).backgroundColor);
+  await radio.check();
+  await pc.page.mouse.move(0, 0);
+  const without = await background();
+  await row.hover();
+  expect(await background()).toBe(without);
+});

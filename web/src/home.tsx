@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
-import { getSettings, type Settings } from "./api";
+import { getSettings, type Recipient, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus } from "./direct-transfers";
 import { Icon } from "./icons";
@@ -10,6 +10,7 @@ import { ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { ownName } from "./targets";
+import { errorText } from "./ui";
 
 export function Home(props: {
   /** null when the server only introduces devices to each other. */
@@ -23,9 +24,12 @@ export function Home(props: {
   useChanges(direct);
   const [open, setOpen] = useState<"add" | "settings" | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [settingsProblem, setSettingsProblem] = useState<string | null>(null);
   const isOwner = session?.state?.me.owner ?? false;
   useEffect(() => {
-    if (isOwner) getSettings().then(setSettings, () => {});
+    if (!isOwner) return;
+    setSettingsProblem(null);
+    getSettings().then(setSettings, (error) => setSettingsProblem(errorText(error)));
   }, [isOwner, open]);
 
   const isSending =
@@ -77,7 +81,13 @@ export function Home(props: {
         <Transfers session={session} direct={direct} saveDir={settings?.saveDir ?? null} />
       </main>
       {open === "add" && (
-        <AddDevice session={session} direct={direct} settings={settings} onClose={close} />
+        <AddDevice
+          session={session}
+          direct={direct}
+          settings={settings}
+          settingsProblem={settingsProblem}
+          onClose={close}
+        />
       )}
       {open === "settings" && (
         <SettingsDialog {...props} settings={settings} onSettings={setSettings} onClose={close} />
@@ -86,13 +96,28 @@ export function Home(props: {
   );
 }
 
+const sameRecipient = (a: Recipient, b: Recipient) =>
+  a.kind === b.kind && (a.kind !== "device" || b.kind !== "device" || a.id === b.id);
+
 function Transfers(props: { session: Session | null; direct: Direct; saveDir: string | null }) {
   const { session, direct, saveDir } = props;
   const state = session?.state ?? null;
   const uploads = session?.uploads ?? [];
   const uploading = new Set(uploads.map((upload) => upload.transfer?.id));
+  // The computer may list a transfer before its answer tells this page the id.
+  const isBeginning = ({ sender, complete, recipient, files, size }: Transfer) =>
+    sender === state?.me.id &&
+    !complete &&
+    uploads.some(
+      (upload) =>
+        !upload.transfer &&
+        upload.status !== "failed" &&
+        sameRecipient(upload.recipient, recipient) &&
+        upload.files.length === files &&
+        upload.size === size,
+    );
   const others = (state?.transfers ?? [])
-    .filter((transfer) => !uploading.has(transfer.id))
+    .filter((transfer) => !uploading.has(transfer.id) && !isBeginning(transfer))
     .sort((a, b) => b.created - a.created);
   const directTransfers = direct.state.transfers;
 

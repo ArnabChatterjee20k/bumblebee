@@ -56,6 +56,7 @@ One binary, one web app:
   **Beginning is also resuming:** the same files from the same device to the same recipient give back the
   unfinished transfer with only what is still missing. A list may have at most 200,000 files and 8 TiB in total, otherwise `invalid`.
 - `GET /api/transfers/{id}` → `{"transfer", "missing"}`. The sender uses it after a lost connection.
+  A file in `missing` without chunks has arrived but could not be saved under its name; beginning again retries that.
 - `POST /api/transfers/{id}/chunks`, body = one or more frames, at most 9 MiB → 204. Repeats are harmless.
   Only the sender may do this.
 - `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete", "problem"?}]`. `problem` is a sentence that can be
