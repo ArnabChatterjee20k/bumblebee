@@ -13,6 +13,8 @@ const GAP: &str = "   ";
 /// Narrower than this, text beside the code is hard to read.
 const NARROWEST: usize = 34;
 const SCAN: &str = "Scan this with your phone's camera.";
+const WARNING: &str = "Your browser will warn that this is not private, because this computer made \
+its own certificate. That is expected: tap Advanced, then Proceed.";
 
 pub struct Screen {
     /// `None` when nobody watches, as in a script or a log.
@@ -66,6 +68,9 @@ impl Screen {
         match &invitation.pin {
             Some(pin) => fact("PIN:", pin),
             None => fact("PIN:", "off, anyone on this network can connect"),
+        }
+        if is_encrypted(invitation) {
+            fact("Certificate:", WARNING);
         }
         if let Some(folder) = &start.saved_in {
             fact("Files are saved in:", folder);
@@ -150,6 +155,10 @@ fn print(text: &str) {
         .and_then(|()| output.flush());
 }
 
+fn is_encrypted(invitation: &Invitation) -> bool {
+    invitation.join_link.starts_with("https:")
+}
+
 fn unused(start: &Start) -> Option<String> {
     let options = start.unused.join(" and ");
     (!options.is_empty())
@@ -180,10 +189,15 @@ fn how_to_connect(
         address.to_string(),
         pin,
     ];
-    let parts: [&[&str]; 4] = [
+    let parts: [&[&str]; 5] = [
         &[&start.title],
         about_code.as_slice(),
         &connect.each_ref().map(String::as_str),
+        if is_encrypted(invitation) {
+            &[WARNING]
+        } else {
+            &[]
+        },
         &[start.how_to_stop],
     ];
     let mut lines = Vec::new();
@@ -308,6 +322,7 @@ mod tests {
             ] {
                 assert!(shown.contains(part), "{part} is missing:\n{shown}");
             }
+            assert_eq!(shown.contains("Your browser will warn"), scheme == "https");
         }
     }
 

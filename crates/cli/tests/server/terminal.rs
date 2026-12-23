@@ -2,6 +2,18 @@
 
 use crate::support::{Server, folder};
 
+#[test]
+fn with_tls_it_says_that_the_browser_will_warn() {
+    let dir = folder();
+    let path = dir.path().to_str().unwrap();
+    let shown = Server::run(&["serve", "--tls", "--dir", path])
+        .output
+        .join("\n");
+    assert!(shown.contains("Your browser will warn"), "{shown}");
+    let shown = Server::start(dir.path()).output.join("\n");
+    assert!(!shown.contains("will warn"), "{shown}");
+}
+
 /// Runs it in a pseudo-terminal, types `typed`, waits until it runs, and presses Ctrl-C.
 #[cfg(target_os = "linux")]
 fn in_a_terminal(config: &std::path::Path, typed: &str) -> String {
