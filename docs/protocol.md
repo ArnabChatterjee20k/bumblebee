@@ -13,6 +13,9 @@ One binary, one web app:
 | `bumblebee send <paths>` | `server`              | The same, and offers the given files to every device.                               |
 | `bumblebee introduce`    | `introducer`          | Only serves the web app and introduces devices. Stores nothing; for public hosting. |
 
+`bumblebee send` for a save folder that a running server already uses hands the files to that server instead of starting
+another; see [below](#handing-files-to-a-running-server).
+
 ## Conventions
 
 - JSON fields are camelCase. Times are milliseconds since 1970.
@@ -131,3 +134,15 @@ One ordered, reliable data channel `control` (JSON text) and one `data` (binary)
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
+
+## Handing files to a running server
+
+Between two runs of the binary on one computer; the web app has no part in it. While it runs, a server also listens on a free
+port of `127.0.0.1` and keeps `{"address": "127.0.0.1:…", "secret"}` in `.bumblebee/control` in the save folder. Only its user can read
+that file. It is removed at the end; one that a killed server left behind is recognised because nobody holds `.bumblebee/lock`.
+
+`bumblebee send` connects and writes two lines: the secret, and `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
+files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
+`{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
+wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+it understands says that bumblebee is already running.

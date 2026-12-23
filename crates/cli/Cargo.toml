@@ -36,7 +36,7 @@ rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pe
 rust-embed = "8.14.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "io-util", "macros", "net", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-stream = "0.1.19"
 
