@@ -54,12 +54,15 @@ impl Peer {
     }
 
     async fn next(&mut self) -> Value {
-        loop {
-            let message = tokio::time::timeout(Duration::from_secs(5), self.socket.next());
-            if let Message::Text(text) = message.await.expect("no answer").unwrap().unwrap() {
-                return serde_json::from_str(&text).unwrap();
+        let text = async {
+            loop {
+                if let Message::Text(text) = self.socket.next().await.unwrap().unwrap() {
+                    return serde_json::from_str(&text).unwrap();
+                }
             }
-        }
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(20), text).await;
+        answer.expect("no answer")
     }
 
     /// Waits until the list of peers has these names.
@@ -166,6 +169,95 @@ async fn devices_behind_the_same_public_address_are_nearby() {
 }
 
 #[tokio::test]
+async fn a_port_after_the_forwarded_address_is_ignored() {
+    let server = introducer();
+    let mut a = visitor(&server, "203.0.113.7:5123", "a", &[]).await;
+    let _b = visitor(&server, "203.0.113.7", "b", &[]).await;
+    assert_eq!(a.peers(&["b"]).await[0]["nearby"], true);
+    let mut c = visitor(&server, "[2001:db8::1]:443", "c", &[]).await;
+    let _d = visitor(&server, "[2001:db8::2]", "d", &[]).await;
+    assert_eq!(c.peers(&["d"]).await[0]["nearby"], true);
+}
+
+#[tokio::test]
+async fn devices_with_an_unknown_address_are_nearby_to_nobody() {
+    let server = introducer();
+    let mut a = visitor(&server, "unknown", "a", &[ROOM]).await;
+    let mut b = open(&server, &[]).await.unwrap();
+    b.hello("b", &[OTHER_ROOM]).await;
+    b.peers(&[]).await;
+    let mut same_as_proxy = visitor(&server, "127.0.0.1", "c", &[]).await;
+    same_as_proxy.peers(&[]).await;
+
+    a.say(json!({"type": "createCode"})).await;
+    let made = a.expect("code").await;
+    b.say(json!({"type": "useCode", "code": made["code"]}))
+        .await;
+    b.expect("codeAccepted").await;
+    b.hello("b", &[ROOM]).await;
+    assert_eq!(a.peers(&["b"]).await[0]["nearby"], false);
+
+    let mut more = Vec::new();
+    for _ in 0..70 {
+        more.push(open(&server, &[]).await.expect("too many for one address"));
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_does_not_read_gets_only_the_latest_list() {
+    let server = introducer();
+    let rooms: Vec<String> = (0..32).map(|i| format!("{i:0>128}")).collect();
+    let rooms: Vec<&str> = rooms.iter().map(String::as_str).collect();
+    let mut readers = Vec::new();
+    for i in 0..16 {
+        let address = format!("198.51.100.{i}");
+        readers.push(visitor(&server, &address, &format!("slow {i:02}"), &rooms).await);
+    }
+    let mut busy = visitor(&server, "203.0.113.1", "busy", &rooms).await;
+    for i in 0..190 {
+        busy.hello(&format!("name {i:03}"), &rooms).await;
+    }
+    busy.say(json!({"type": "createCode"})).await;
+    busy.expect("code").await;
+    #[cfg(target_os = "linux")]
+    {
+        let used = server.peak_memory();
+        assert!(used < 60 << 20, "{} MB were used", used >> 20);
+    }
+    let mut lists = 0;
+    let slow = &mut readers[0];
+    loop {
+        let message = slow.next().await;
+        lists += 1;
+        if message["peers"][0]["name"] == "name 189" {
+            break;
+        }
+    }
+    assert!(lists < 190, "{lists} lists were waiting");
+}
+
+#[tokio::test]
+async fn a_device_that_does_not_read_its_signals_is_dropped() {
+    let server = introducer();
+    let mut slow = visitor(&server, "198.51.100.1", "slow", &[ROOM]).await;
+    let mut busy = visitor(&server, "198.51.100.2", "busy", &[ROOM]).await;
+    busy.peers(&["slow"]).await;
+    let signal = json!({"type": "signal", "to": slow.id, "data": "x".repeat(60_000)});
+    for _ in 0..190 {
+        busy.say(signal.clone()).await;
+    }
+    busy.peers(&[]).await;
+    #[cfg(target_os = "linux")]
+    {
+        let used = server.peak_memory();
+        assert!(used < 40 << 20, "{} MB were used", used >> 20);
+    }
+    let end = async { while let Some(Ok(_)) = slow.socket.next().await {} };
+    let end = tokio::time::timeout(Duration::from_secs(20), end).await;
+    end.expect("it is still connected");
+}
+
+#[tokio::test]
 async fn a_code_works_once() {
     let server = introducer();
     let mut a = visitor(&server, "198.51.100.1", "a", &[]).await;
@@ -193,8 +285,10 @@ async fn nonsense_is_refused_and_oversized_messages_end_the_connection() {
     a.peers(&[]).await;
     a.say(json!({"type": "dance"})).await;
     assert_eq!(a.expect("error").await["code"], "invalid");
-    a.hello("a", &["too short"]).await;
-    assert_eq!(a.expect("error").await["code"], "invalid");
+    for room in ["too short", &"é".repeat(65), &"\u{1}".repeat(20)] {
+        a.hello("a", &[room]).await;
+        assert_eq!(a.expect("error").await["code"], "invalid");
+    }
     let _ = a.socket.send(Message::text("x".repeat(65 * 1024))).await;
     let end = tokio::time::timeout(Duration::from_secs(5), a.socket.next())
         .await

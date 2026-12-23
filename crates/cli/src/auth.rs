@@ -91,14 +91,21 @@ impl Access {
     pub fn new(pin: PinChoice) -> Self {
         Self {
             pin,
-            join: link_token(),
+            join: join_token(),
         }
     }
 }
 
-/// 128 random bits: enough for a secret, short enough for a QR code that scans easily.
+/// 128 random bits.
 pub fn link_token() -> String {
     secret::token()[..32].to_string()
+}
+
+/// 128 random bits as digits: they take up the least space in a QR code, and a smaller one fits more
+/// terminal windows.
+fn join_token() -> String {
+    let bits = u128::from_str_radix(&link_token(), 16).expect("hex digits are a number");
+    format!("{bits:039}")
 }
 
 pub fn check_pin(pin: &str) -> Result<(), ApiError> {
