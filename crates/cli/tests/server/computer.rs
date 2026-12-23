@@ -30,6 +30,7 @@ async fn two_servers_side_by_side_agree_on_the_pin_and_the_devices() {
     let first = Server::start_on(config.path(), first_dir.path(), &[]);
     let second = Server::start_on(config.path(), second_dir.path(), &[]);
     let guest = Server::start_on(config.path(), folder().path(), &["--pin", "guest"]);
+    let (phone, tablet) = (second.device("phone").await, second.device("tablet").await);
     let owner = first.owner().await;
     body(owner.put("/api/settings", json!({"pin": "honey"})).await).await;
     let late = second.stranger();
@@ -45,7 +46,6 @@ async fn two_servers_side_by_side_agree_on_the_pin_and_the_devices() {
     body(guest.stranger().post("/api/pair", own).await).await;
 
     // Removed at the first, a device is out at the second, and so is what it sent there.
-    let (phone, tablet) = (second.device("phone").await, second.device("tablet").await);
     phone.send(everyone(), &[("a", b"a")]).await;
     tablet.send(only(&phone), &[("b", b"b")]).await;
     tablet.send(everyone(), &[("c", b"c")]).await;
