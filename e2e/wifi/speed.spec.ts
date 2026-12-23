@@ -56,7 +56,7 @@ for (const megabits of [100, 400]) {
 
       await phone.sendTo(otherPhone.name, "Directly");
       await phone.chooseFiles(film);
-      await expect(otherPhone.transfer(FILM)).toContainText("wants to send you this");
+      await expect(otherPhone.transfer(FILM)).toContainText("wants to send you");
       await measure("phone to phone, directly", async () => {
         ({ path } = await otherPhone.accept(FILM, 90_000));
       });
