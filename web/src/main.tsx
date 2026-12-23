@@ -3,4 +3,9 @@ import { App } from "./app";
 import "./styles.css";
 
 const root = document.getElementById("app");
-if (root) render(<App />, root);
+const isSupported =
+  "showModal" in HTMLDialogElement.prototype &&
+  "arrayBuffer" in Blob.prototype &&
+  "WebAssembly" in window;
+// Otherwise the page stays empty and too-old.js says why.
+if (root && isSupported) render(<App />, root);

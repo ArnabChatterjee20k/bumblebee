@@ -110,10 +110,16 @@ async function call<T>(
 ): Promise<T> {
   let response: Response;
   let text: string;
+  // Not AbortSignal.any and .timeout, which phones from before 2024 don't have.
+  const stopper = new AbortController();
+  const stop = () => stopper.abort();
+  const stalled = setTimeout(stop, STALL_MS);
+  signal?.addEventListener("abort", stop);
+  if (signal?.aborted) stop();
   try {
     response = await fetch(path, {
       method,
-      signal: AbortSignal.any([AbortSignal.timeout(STALL_MS), ...(signal ? [signal] : [])]),
+      signal: stopper.signal,
       ...(body !== undefined && {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -122,6 +128,9 @@ async function call<T>(
     text = await response.text();
   } catch {
     throw unreachable();
+  } finally {
+    clearTimeout(stalled);
+    signal?.removeEventListener("abort", stop);
   }
   if (!response.ok) throw errorFrom(response.status, text);
   return (text ? JSON.parse(text) : undefined) as T;
@@ -140,8 +149,8 @@ export const forgetDevice = (id: string) =>
   call<void>("DELETE", `/api/devices/${encodeURIComponent(id)}`);
 export const getFiles = (id: string) => call<StoredFile[]>("GET", `${transferPath(id)}/files`);
 export const deleteTransfer = (id: string) => call<void>("DELETE", transferPath(id));
-export const beginTransfer = (recipient: Recipient, files: FileInfo[], signal?: AbortSignal) =>
-  call<TransferProgress>("POST", "/api/transfers", { recipient, files }, signal);
+export const beginTransfer = (recipient: Recipient, files: FileInfo[]) =>
+  call<TransferProgress>("POST", "/api/transfers", { recipient, files });
 export const getTransfer = (id: string, signal?: AbortSignal) =>
   call<TransferProgress>("GET", transferPath(id), undefined, signal);
 
