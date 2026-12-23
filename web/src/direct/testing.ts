@@ -140,6 +140,8 @@ type Listener = { onmessage?: (event: { data: string }) => void; onclose?: () =>
 /** Stands in for the server: one room called nearby, codes, and signals. */
 export class FakeServer {
   readonly sockets = new Set<FakeSocket>();
+  /** How many of the next signals never arrive. */
+  signalsToLose = 0;
   private count = 0;
 
   /** Give this to `vi.stubGlobal("WebSocket", …)`. */
@@ -183,7 +185,8 @@ class FakeSocket implements Listener {
     readonly id: string,
   ) {
     setImmediate(() => {
-      this.readyState = 1;
+      if (this.readyState === FakeSocket.CLOSED) return;
+      this.readyState = FakeSocket.OPEN;
       server.sockets.add(this);
       this.onopen?.();
     });
@@ -208,13 +211,17 @@ class FakeSocket implements Listener {
       if (right) this.deliver({ type: "codeAccepted", room: "a-room-from-a-code" });
       else this.deliver({ type: "error", code: "wrong_code", message: "Wrong code." });
     } else if (message.type === "signal") {
+      if (this.server.signalsToLose > 0) {
+        this.server.signalsToLose--;
+        return;
+      }
       const to = [...this.server.sockets].find(({ id }) => id === message.to);
       to?.deliver({ type: "signal", from: this.id, data: message.data });
     }
   }
 
   close(): void {
-    this.readyState = 3;
+    this.readyState = FakeSocket.CLOSED;
     this.server.sockets.delete(this);
     this.server.publishPeers();
     setImmediate(() => this.onclose?.());

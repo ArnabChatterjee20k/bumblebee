@@ -23,6 +23,7 @@ type Signal =
 
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
+const CONNECT_TRIES = 3;
 const OFFER_TIMEOUT = 20_000;
 const PIN_TIMEOUT = 5 * 60_000;
 const MAX_ROOMS = 32;
@@ -201,9 +202,7 @@ export class DirectMode extends Observable implements Direct {
 
   private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
     try {
-      const connection = this.openConnection(randomId(), peer);
-      await connection.offer();
-      await connection.opened;
+      const connection = await this.reach(sending, peer);
       sending.peer = { id: peer.id, name: peer.name };
       await sending.attach(new ControlStream(connection));
     } catch (error) {
@@ -211,6 +210,20 @@ export class DirectMode extends Observable implements Direct {
       if (!sending.searchTag) sending.fail(error);
     } finally {
       this.seeking.delete(sending);
+    }
+  }
+
+  /** One lost signal is enough to stop a connection from forming, so this tries again. */
+  private async reach(sending: Sending, peer: IntroducedPeer): Promise<Connection> {
+    for (let tries = 1; ; tries++) {
+      try {
+        const connection = this.openConnection(randomId(), peer);
+        await connection.offer();
+        await connection.opened;
+        return connection;
+      } catch (error) {
+        if (tries === CONNECT_TRIES || sending.ended) throw error;
+      }
     }
   }
 
