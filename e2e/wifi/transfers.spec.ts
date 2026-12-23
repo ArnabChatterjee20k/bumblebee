@@ -92,7 +92,8 @@ for (const [from, to] of [
     const several = await receiver.accept("movie.mp4 and 1 more");
     expect(await unzip(several.path, scratch)).toEqual(await contentsOf(join(scratch, "files")));
     await expect(sender.transfer("movie.mp4 and 1 more")).toContainText(
-      `Everything arrived at ${receiver.name}`,
+      // The computer's page is called "Browser on …".
+      new RegExp(`Everything arrived at .*${receiver.name}`),
     );
 
     const [movie = ""] = files;
