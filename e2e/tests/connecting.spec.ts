@@ -168,5 +168,6 @@ test("a PIN may have letters", async ({ start, saveDir, newDevice }) => {
   await phone.page.goto(server.address);
   // The number keypad has no letters.
   await expect(phone.page.getByLabel("PIN")).not.toHaveAttribute("inputmode");
+  await expect(phone.page.getByLabel("PIN")).toHaveAttribute("autocorrect", "off");
   await phone.pair(server.address, "bees");
 });

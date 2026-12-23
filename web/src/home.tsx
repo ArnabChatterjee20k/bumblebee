@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
-import { getSettings, type ServerState, type Settings, type Transfer } from "./api";
+import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus } from "./direct-transfers";
 import { type Handled, useHandled } from "./handled";
@@ -179,6 +179,9 @@ function Incoming(props: {
   );
 }
 
+const sameRecipient = (a: Recipient, b: Recipient) =>
+  a.kind === b.kind && (a.kind !== "device" || b.kind !== "device" || a.id === b.id);
+
 function Transfers(props: {
   session: Session | null;
   direct: Direct;
@@ -194,12 +197,17 @@ function Transfers(props: {
   const uploading = new Set(uploads.map((upload) => upload.transfer?.id));
   const atTop = new Set(waiting.map(({ key }) => key));
   // The computer may list a transfer before its answer tells this page the id.
-  const isBeginning = ({ sender, complete, files, size }: Transfer) =>
+  const isBeginning = ({ sender, complete, recipient, files, size }: Transfer) =>
     sender === state?.me.id &&
     !complete &&
-    uploads.some((upload) => {
-      return !upload.transfer && upload.files.length === files && upload.size === size;
-    });
+    uploads.some(
+      (upload) =>
+        !upload.transfer &&
+        upload.status !== "failed" &&
+        sameRecipient(upload.recipient, recipient) &&
+        upload.files.length === files &&
+        upload.size === size,
+    );
   const others = (state?.transfers ?? []).filter(
     (transfer) => !uploading.has(transfer.id) && !atTop.has(transfer.id) && !isBeginning(transfer),
   );
