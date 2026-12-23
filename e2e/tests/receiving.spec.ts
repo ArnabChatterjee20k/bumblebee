@@ -165,6 +165,27 @@ test("a received file stays where it was while an older one still waits", async 
   await expect(place).toBeInViewport({ ratio: 1 });
 });
 
+test("the first of three files stays where it was when it is accepted", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await otherPhone.page.setViewportSize({ width: 360, height: 640 });
+  await phone.stallDirectAfter(CHUNK);
+  await phone.sendTo(otherPhone.name, "Directly");
+  const top = forYou(otherPhone);
+  for (const name of ["a.bin", "b.bin", "c.bin"]) {
+    await phone.chooseFiles(await makeFile(scratch, name, CHUNK * 2));
+    await expect(top.getByRole("listitem", { name })).toBeVisible();
+  }
+  const first = top.getByRole("listitem").first();
+  await expect(first).toContainText("c.bin");
+  await first.getByRole("button", { name: "Accept" }).click();
+  await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
+  await expect(first).toContainText("c.bin");
+  await expect(first.getByText("Keep this page open")).toBeInViewport({ ratio: 1 });
+});
+
 test("a finished file does not move the page under a finger when a new one arrives", async ({
   phone,
   otherPhone,
@@ -205,7 +226,8 @@ test("files that are arriving never hide one that waits for an answer", async ({
   }
   const old = top.getByRole("listitem", { name: "old.bin" });
   await expect(old.getByRole("button", { name: "Accept" })).toBeInViewport({ ratio: 1 });
-  await expect(top.getByRole("listitem").first()).toContainText("old.bin");
+  // Only the one accepted last is still where it was.
+  await expect(top.getByRole("listitem").nth(1)).toContainText("old.bin");
   await expect(top.getByRole("listitem")).toHaveCount(4);
 });
 
