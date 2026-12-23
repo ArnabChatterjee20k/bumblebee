@@ -161,6 +161,65 @@ test("sending again while the first copy is still being saved loses nothing", as
   expect(downloads[0]?.content.size).toBe(wholeZip);
 });
 
+test("sending twice more while the first try is being saved leaves one row that can be accepted", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const folder = new FakeFolder();
+  let saveOn = () => {};
+  const held = new Promise<void>((resolve) => {
+    saveOn = resolve;
+  });
+  const { store } = tablet;
+  const markSaved = store.markSaved.bind(store);
+  store.markSaved = async (...args) => {
+    await held;
+    await markSaved(...args);
+  };
+  const files = [file("a", 5), file("b", 6)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id, folder.handle);
+  await eventually(() => tablet.is("saving"));
+
+  for (let again = 0; again < 2; again++) {
+    await phone.device.send(tabletId(), files);
+    await eventually(() => phone.is("waiting"));
+    await pause(20); // for the offer to arrive
+  }
+  saveOn();
+  await eventually(() => tablet.is("waiting"));
+  expect(tablet.device.state.transfers).toHaveLength(1);
+  await tablet.device.accept(tablet.first().id, folder.handle);
+  await eventually(() => phone.is("done"));
+  tablet.is("done");
+});
+
+test("removing a declined offer also removes what an earlier try stored", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const big = [file("big", 3 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), big);
+  await eventually(() => tablet.is("waiting"));
+  const { id } = tablet.first();
+  const piece = { file: 0, chunk: 0, data: new Uint8Array(CHUNK_SIZE) };
+  const reconnect = { tag: "", secret: "" };
+  tablet.device.decline(id);
+  await eventually(() => phone.is("declined"));
+  await tablet.store.putTransfer({
+    id,
+    reconnect,
+    owner: "an earlier try",
+    updated: Date.now(),
+    downloaded: false,
+  });
+  await tablet.store.putChunks(id, [piece]);
+
+  await phone.device.send(tabletId(), big);
+  await eventually(() => tablet.is("waiting"));
+  tablet.device.decline(id);
+  await tablet.device.dismiss(id);
+  expect((await tablet.store.arrived(id)).chunks.size).toBe(0);
+  expect(await tablet.store.transfers()).toEqual([]);
+});
+
 test("a PIN guards the receiver, with five tries across connections", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   await tablet.device.setReceivePin("2468");
