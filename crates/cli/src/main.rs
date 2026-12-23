@@ -11,7 +11,7 @@ use anyhow::bail;
 use bumblebee_core::{Error, Store};
 use bumblebee_server::control::News;
 use bumblebee_server::discovery::Discovery;
-use bumblebee_server::event::Event;
+use bumblebee_server::event::{Event, tidy};
 use bumblebee_server::http::{self, Invitation, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
 use bumblebee_server::screen::{Screen, Start};
@@ -203,15 +203,31 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     screen.start(&invitation, &start);
 
     // On its own thread, because a terminal can hold up whoever writes to it.
+    let (over, nothing_left) = tokio::sync::oneshot::channel();
     let watched = server.clone();
-    std::thread::spawn(move || report(&screen, &watched, events, invitation));
-    network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
+    std::thread::spawn(move || {
+        report(&screen, &watched, events, invitation, sending);
+        let _ = over.send(());
+    });
+    let stop = async {
+        tokio::select! {
+            () = stop_signal() => {}
+            _ = nothing_left => {}
+        }
+    };
+    network::serve(listener, tls, server.clone().routes(), stop).await;
     server.leave_network();
     Ok(())
 }
 
-/// Shows what happens, for as long as the server runs.
-fn report(screen: &Screen, server: &Server, mut events: Receiver<Event>, mut shown: Invitation) {
+/// Shows what happens. Returns when `sending` and nothing is offered any more.
+fn report(
+    screen: &Screen,
+    server: &Server,
+    mut events: Receiver<Event>,
+    mut shown: Invitation,
+    sending: bool,
+) {
     loop {
         let event = match events.blocking_recv() {
             // After missing some, this is the one that matters.
@@ -228,6 +244,16 @@ fn report(screen: &Screen, server: &Server, mut events: Receiver<Event>, mut sho
             continue;
         }
         screen.line(&event);
+        if sending && matches!(event, Event::Removed { .. } | Event::Withdrawn { .. }) {
+            match server.offered() {
+                Ok(left) if left.is_empty() => {
+                    screen.line(&"Nothing is offered any more, so bumblebee stops");
+                    return;
+                }
+                Ok(left) => screen.line(&format!("Still offered: {}", tidy(&left.join(", ")))),
+                Err(_) => {}
+            }
+        }
     }
 }
 
@@ -291,6 +317,10 @@ async fn hand_over(
         match news {
             Some(News::Line(line)) => screen.line(&line),
             Some(News::InvitationChanged(invitation)) => screen.invitation_changed(&invitation),
+            Some(News::Removed(line)) => {
+                screen.line(&line);
+                return Ok(Handed::Finished);
+            }
             None => bail!("the other bumblebee stopped, so your files are no longer offered"),
         }
     }

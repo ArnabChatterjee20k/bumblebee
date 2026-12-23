@@ -72,25 +72,44 @@ async fn it_says_that_the_pin_changed_but_not_what_it_is() {
 }
 
 #[tokio::test]
-async fn send_says_who_downloaded_the_files() {
+async fn send_says_who_downloaded_and_ends_when_the_offer_is_removed() {
     let (dir, source) = (folder(), folder());
     let letter = source.path().join("letter");
     fs::write(&letter, "dear").unwrap();
     let (letter, dir) = (letter.to_str().unwrap(), dir.path().to_str().unwrap());
-    let host = Server::run(&["send", letter, "--dir", dir]);
+    let mut host = Server::run(&["send", letter, "--dir", dir]);
     let mut guest = Server::run(&["send", letter, "--dir", dir]);
     assert_eq!(host.next_line(), "Also offering letter (1 file)");
-    let phone = host.device("phone").await;
-    assert_eq!(host.next_line(), "phone connected");
+    let owner = host.owner().await;
+    assert_eq!(host.next_line(), "desk connected");
 
-    let transfers = phone.state().await["transfers"].clone();
+    let transfers = owner.state().await["transfers"].clone();
     // The newest comes first.
-    let id = transfers[0]["id"].as_str().unwrap();
-    download(&phone, &format!("/api/transfers/{id}/files/0"), None).await;
-    assert_eq!(guest.next_line(), "phone downloaded letter");
-    assert_eq!(host.next_line(), "phone downloaded letter");
-    guest.kill();
-    assert_eq!(host.next_line(), "No longer offering letter (1 file)");
+    let offers = [&transfers[0]["id"], &transfers[1]["id"]].map(|id| id.as_str().unwrap());
+    let get_and_remove = async |id: &str| {
+        download(&owner, &format!("/api/transfers/{id}/files/0"), None).await;
+        let removed = owner.delete(&format!("/api/transfers/{id}")).await;
+        assert_eq!(removed.status(), 204);
+    };
+    let downloaded = "desk downloaded letter";
+    let removed = "letter was removed on the page and is no longer offered";
+
+    get_and_remove(offers[0]).await;
+    assert_eq!(
+        [guest.next_line(), guest.next_line()],
+        [downloaded, removed]
+    );
+    assert!(guest.wait().success());
+    assert_eq!([host.next_line(), host.next_line()], [downloaded, removed]);
+    assert_eq!(host.next_line(), "Still offered: letter (1 file)");
+
+    get_and_remove(offers[1]).await;
+    assert_eq!([host.next_line(), host.next_line()], [downloaded, removed]);
+    assert_eq!(
+        host.next_line(),
+        "Nothing is offered any more, so bumblebee stops"
+    );
+    assert!(host.wait().success());
 }
 
 #[test]

@@ -231,12 +231,21 @@ impl Server {
 
     /// Stops offering files. Running downloads go on.
     pub fn withdraw(&self, offer: &Offer) {
-        // Someone may have removed it on the page already.
+        // Someone may have removed it on the page already, which was announced then.
         if self.remove_transfer(&offer.id).is_ok() {
             self.announce(Event::Withdrawn {
                 what: offer.to_string(),
             });
         }
+    }
+
+    /// Everything this computer offers right now.
+    pub fn offered(&self) -> bumblebee_core::Result<Vec<String>> {
+        let transfers = self.store.transfers()?.into_iter();
+        let ours = transfers.filter(|transfer| transfer.sender.is_none());
+        Ok(ours
+            .map(|t| format!("{} ({})", t.label, count(t.files)))
+            .collect())
     }
 
     fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
@@ -751,6 +760,12 @@ async fn remove_transfer(
                 });
             }
             s.remove_transfer(&id)?;
+            if transfer.sender.is_none() {
+                s.announce(Event::Removed {
+                    transfer: id,
+                    what: transfer.label,
+                });
+            }
             Ok(StatusCode::NO_CONTENT)
         })
         .await
