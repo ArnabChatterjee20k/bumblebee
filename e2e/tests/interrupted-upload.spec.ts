@@ -331,3 +331,34 @@ test("a phone that was disconnected learns that its files wait", async ({ pc, ph
   await phone.page.getByRole("button", { name: "Connect" }).click();
   await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
 });
+
+test("a phone is told to stay on, and that sending stood still while it was away", async ({
+  phone,
+  scratch,
+}) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText("Keep the screen on and this page in front.");
+  await isHalfWay(stored);
+
+  const setHidden = (hidden: boolean) =>
+    phone.page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  // Android cuts the network of a page that is out of sight.
+  await setHidden(true);
+  await phone.goOffline();
+  await phone.page.waitForTimeout(8000);
+  await phone.slowDown(SLOW);
+  await setHidden(false);
+  await expect(card).toContainText(
+    "It stood still while the screen was off or another app was open. It goes on now.",
+  );
+  await phone.goOnline();
+  await expect(card).toContainText("Saved on", { timeout: 60_000 });
+});

@@ -15,6 +15,7 @@ import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./serve
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
+import { useStandstill } from "./standstill";
 import { listTargets, ownName, type Target } from "./targets";
 import { errorText } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
@@ -53,6 +54,13 @@ export function Home(props: {
     addEventListener("beforeunload", warn);
     return () => removeEventListener("beforeunload", warn);
   }, [isSending]);
+
+  useStandstill(
+    isSending ?? false,
+    () =>
+      sum(session?.uploads.map((upload) => upload.transferred) ?? []) +
+      sum(direct.state.transfers.map((transfer) => transfer.transferred)),
+  );
 
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
   const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
@@ -151,6 +159,8 @@ export function Home(props: {
     </>
   );
 }
+
+const sum = (numbers: number[]) => numbers.reduce((total, number) => total + number, 0);
 
 /** More accepted files than these would push everything else off the screen. */
 const ACCEPTED_SHOWN = 3;

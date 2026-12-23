@@ -15,6 +15,7 @@ import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { stayHint } from "./standstill";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
 import type { Upload } from "./upload";
@@ -44,7 +45,7 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
     case "preparing":
       return "Getting ready…";
     case "sending":
-      return "Sending. Keep this page open.";
+      return `Sending. ${stayHint()}`;
     case "waiting":
       return `${upload.message} Sending goes on by itself.`;
     case "paused":
