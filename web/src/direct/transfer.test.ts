@@ -330,7 +330,8 @@ test("files saved before a drop are not sent or saved twice", async () => {
   links[0].stopAfter = 2 * CHUNK_SIZE;
   await receiving.accept(folder.handle);
   await vi.waitFor(
-    async () => expect((await store.arrived(receiving.id)).saved).toEqual(new Map([[0, "small"]])),
+    async () =>
+      expect((await store.arrived(receiving.id)).saved).toMatchObject([{ file: 0, path: "small" }]),
     WAIT,
   );
   links[0].cut();
@@ -346,7 +347,7 @@ test("without a folder the second time, files saved in the first are sent again"
   links[0].stopAfter = 2 * CHUNK_SIZE;
   await receiving.accept(new FakeFolder().handle);
   await vi.waitFor(
-    async () => expect((await store.arrived(receiving.id)).saved.size).toBe(1),
+    async () => expect((await store.arrived(receiving.id)).saved).toHaveLength(1),
     WAIT,
   );
   links[0].cut();
@@ -371,14 +372,14 @@ test.each([
   old.links[0].stopAfter = 2 * CHUNK_SIZE;
   await old.receiving.accept(first.handle);
   await vi.waitFor(
-    async () => expect((await store.arrived(old.receiving.id)).saved.size).toBe(3),
+    async () => expect((await store.arrived(old.receiving.id)).saved).toHaveLength(3),
     WAIT,
   );
   old.links[0].cut();
 
   const second = other ? new FakeFolder() : first;
   first.folders.get("a")?.files.delete("one");
-  first.files.set("three", new Blob(["edited"]));
+  first.files.set("three", new Blob(["abc"]));
   const again = await connect(await makeSending(files));
   await again.receiving.accept(second.handle);
   await reaches(again.receiving, "done");
@@ -387,19 +388,22 @@ test.each([
   expect(small).toEqual(
     other
       ? { "a/one": "1", "a/two": "22", three: "333" }
-      : { "a/one": "1", "a/two": "22", three: "edited", "three (1)": "333" },
+      : { "a/one": "1", "a/two": "22", three: "abc", "three (1)": "333" },
   );
 });
 
 test("what an earlier version of the page noted as saved is fetched again", async () => {
   const files = [file("small", "s"), file("other", "o")];
   const { receiving } = await connect(await makeSending(files));
-  const owner = undefined as unknown as string;
-  await store.takeOver(
-    { id: receiving.id, reconnect: { tag: "", secret: "" }, updated: 0, downloaded: false, owner },
-    null,
-  );
-  await store.markSaved(receiving.id, 0, undefined as unknown as string, owner);
+  await store.transfers(); // creates the database
+  await new Promise<void>((resolve) => {
+    indexedDB.open(`test${databases}`).onsuccess = (event) => {
+      const database = (event.target as IDBOpenDBRequest).result;
+      const change = database.transaction("saved", "readwrite");
+      change.objectStore("saved").put(true, [receiving.id, 0]);
+      change.oncomplete = () => resolve();
+    };
+  });
   const folder = new FakeFolder();
   await receiving.accept(folder.handle);
   await reaches(receiving, "done");
@@ -483,7 +487,7 @@ test("a transfer never ends well when stored chunks are gone", async () => {
   store.file = async (id, index) => {
     if (index === 1) {
       const { owner } = (await store.transfer(id)) as TransferRecord;
-      await store.markSaved(id, index, "b", owner);
+      await store.markSaved(id, { file: index, path: "b", size: 3, modified: 1 }, owner);
     }
     return read(id, index);
   };
@@ -609,7 +613,7 @@ test.each(Array.from({ length: Number(process.env.SEEDS ?? 10) }, (_, i) => i))(
     const files = Array.from({ length: 1 + below(12) }, (_, i) =>
       file(`${i}`, noise(random() < 0.3 ? below(2.5 * CHUNK_SIZE) : below(3) * below(3000))),
     );
-    for (const name of ["putChunks", "arrived", "takeOver", "markSaved", "file"] as const) {
+    for (const name of ["putChunks", "arrived", "putTransfer", "markSaved", "file"] as const) {
       const real = store[name].bind(store) as (...args: unknown[]) => Promise<unknown>;
       Object.assign(store, {
         [name]: async (...args: unknown[]) => {

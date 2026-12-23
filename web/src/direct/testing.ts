@@ -1,5 +1,4 @@
 import type { Link } from "./link";
-import { randomId } from "./random";
 
 /** Two connected links. Whatever is sent arrives a moment later, in order per channel. */
 export class FakeLink implements Link {
@@ -78,7 +77,8 @@ export function pause(milliseconds: number): Promise<void> {
 
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
-  private readonly id = randomId();
+  /** Every change has its own time, as on a disk. */
+  private static changes = 0;
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
@@ -88,11 +88,6 @@ export class FakeFolder {
 
   get handle(): FileSystemDirectoryHandle {
     return this as unknown as FileSystemDirectoryHandle;
-  }
-
-  /** The other one may be a copy from the database. */
-  async isSameEntry(other: FakeFolder): Promise<boolean> {
-    return this.id === other.id;
   }
 
   async getDirectoryHandle(name: string, { create = false } = {}): Promise<FakeFolder> {
@@ -111,7 +106,7 @@ export class FakeFolder {
     if (this.folders.has(name)) throw new DOMException("", "TypeMismatchError");
     if (!this.files.has(name)) {
       if (!create) throw new DOMException("", "NotFoundError");
-      this.files.set(name, new Blob([]));
+      this.write(name, new Blob([]));
     }
     return {
       name,
@@ -120,11 +115,15 @@ export class FakeFolder {
         write: async (content: Blob) => {
           const error = this.writeError ?? this.top?.writeError;
           if (error) throw error;
-          this.files.set(name, content);
+          this.write(name, content);
         },
         close: async () => {},
       }),
     };
+  }
+
+  private write(name: string, content: Blob): void {
+    this.files.set(name, new File([content], name, { lastModified: ++FakeFolder.changes }));
   }
 
   async removeEntry(name: string): Promise<void> {

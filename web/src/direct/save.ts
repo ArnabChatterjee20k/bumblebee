@@ -1,3 +1,5 @@
+import type { SavedFile } from "./store";
+
 /** Leaves room for a " (123)" under the 255-byte limit most file systems have. */
 const MAX_COMPONENT = 240;
 const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³])\s*(\.|$)/i;
@@ -51,6 +53,8 @@ export class FreeNames {
   }
 }
 
+type SavedPlace = Omit<SavedFile, "file">;
+
 interface SavedFolder {
   handle: FileSystemDirectoryHandle;
   place: string;
@@ -63,23 +67,26 @@ export class FolderSaver {
   private readonly folders = new Map<string, SavedFolder>();
   private last: Promise<unknown> = Promise.resolve();
 
-  constructor(readonly root: FileSystemDirectoryHandle) {}
+  constructor(private readonly root: FileSystemDirectoryHandle) {}
 
-  /** Whether a file that was saved here earlier is still here, and whole. */
-  async has(place: string, size: number): Promise<boolean> {
+  /**
+   * Whether this very file is here, and nobody changed it. The time of the last change also tells
+   * it from a file of the same name and size in another folder.
+   */
+  async has({ path, size, modified }: SavedPlace): Promise<boolean> {
     try {
-      const names = place.split("/");
+      const names = path.split("/");
       let folder = this.root;
       for (const name of names.slice(0, -1)) folder = await folder.getDirectoryHandle(name);
       const handle = await folder.getFileHandle(names.at(-1) ?? "");
-      return (await handle.getFile()).size === size;
+      const file = await handle.getFile();
+      return file.size === size && file.lastModified === modified;
     } catch {
       return false;
     }
   }
 
-  /** Returns the place in the folder where the file is now. */
-  async save(path: string, content: Blob): Promise<string> {
+  async save(path: string, content: Blob): Promise<SavedPlace> {
     const cleaned = cleanPath(path);
     const slash = cleaned.lastIndexOf("/");
     // One at a time, so two files cannot find the same name free.
@@ -93,9 +100,9 @@ export class FolderSaver {
       const writable = await file.createWritable();
       await writable.write(content);
       await writable.close();
-      const { size } = await file.getFile();
+      const { size, lastModified } = await file.getFile();
       if (size !== content.size) throw new Error(`“${path}” could not be saved completely.`);
-      return place + file.name;
+      return { path: place + file.name, size, modified: lastModified };
     } catch (error) {
       await folder.removeEntry(file.name).catch(() => {});
       throw error;

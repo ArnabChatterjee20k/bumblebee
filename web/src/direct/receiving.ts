@@ -7,7 +7,7 @@ import { type Control, type Missing, missingBytes, type Offer, ProtocolError } f
 import { randomId } from "./random";
 import { cleanPath, FolderSaver, FreeNames } from "./save";
 import { prove, Session } from "./session";
-import type { Store, TransferRecord } from "./store";
+import type { SavedFile, Store, TransferRecord } from "./store";
 
 const PARALLEL_SAVES = 4;
 
@@ -136,19 +136,14 @@ export class Receiving extends Session {
     // The last chunk may have been stored just now, without a connection.
     if (this.stage === "saving") control.send(await this.acceptance(control, []));
     if (this.stage === "saving" || this.ended) return;
-    const earlier = await this.store.transfer(this.id);
-    const root = this.folder?.root;
-    const sameFolder = !root || (earlier?.folder && (await root.isSameEntry(earlier.folder)));
     // First take over, then look: from now on nobody else deletes what is here.
-    const record = {
+    await this.store.putTransfer({
       id: this.id,
       reconnect: this.reconnectKey,
       owner: this.owner,
       updated: Date.now(),
       downloaded: false,
-      folder: root ?? earlier?.folder,
-    };
-    await this.store.takeOver(record, sameFolder ? earlier : null);
+    });
     const missing = await this.findMissing();
     const acceptance = await this.acceptance(control, missing);
     if (this.control !== control) return;
@@ -201,12 +196,12 @@ export class Receiving extends Session {
     return missing;
   }
 
-  /** Files that are still where an earlier try put them. */
-  private async findSaved(folder: FolderSaver, saved: Map<number, string>): Promise<void> {
+  /** Files that an earlier try saved in the folder chosen now, and that are still there. */
+  private async findSaved(folder: FolderSaver, saved: SavedFile[]): Promise<void> {
     await Promise.all(
-      [...saved].map(async ([file, place]) => {
-        const size = this.files[file]?.size;
-        if (size !== undefined && (await folder.has(place, size))) this.givenToSave.add(file);
+      saved.map(async (one) => {
+        const whole = one.size === this.files[one.file]?.size;
+        if (whole && (await folder.has(one))) this.givenToSave.add(one.file);
       }),
     );
   }
@@ -289,8 +284,9 @@ export class Receiving extends Session {
         const file = this.toSave.shift();
         const path = file !== undefined && this.files[file]?.path;
         if (!path) return;
-        const place = (await this.folder?.save(path, await this.arrivedFile(file))) ?? "";
-        await this.store.markSaved(this.id, file, place, this.owner);
+        if (!this.folder) return;
+        const place = await this.folder.save(path, await this.arrivedFile(file));
+        await this.store.markSaved(this.id, { file, ...place }, this.owner);
       }
     } catch (error) {
       this.fail(error);
