@@ -320,6 +320,35 @@ test("a second tab says that the first one is sending", async ({ phone, server, 
   await expect(card).toContainText("Not finished. Choose the same files again to continue.");
 });
 
+test("stopping a file that is still arriving asks first", async ({ pc, phone, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
+  const card = pc.transfer("film.mp4");
+  await expect(card.getByRole("button", { name: "Remove from list" })).toHaveCount(0);
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await card.getByRole("button", { name: "Stop receiving?" }).click();
+  await expect(card).toHaveCount(0);
+});
+
+test("a phone that was disconnected learns that its files wait", async ({ pc, phone, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await pc.forgetOther();
+  const why = `You were disconnected from ${COMPUTER}. Connect again and “film.mp4” goes on.`;
+  await expect(phone.page.getByText(why)).toBeVisible();
+  await phone.goOnline();
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+});
+
 test.describe("on a phone that falls asleep", () => {
   // Otherwise a minute.
   test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });

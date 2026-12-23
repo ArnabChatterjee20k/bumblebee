@@ -1,0 +1,80 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { ServerState } from "./api";
+import type { Direct, OutgoingFile } from "./direct";
+import { directActive } from "./direct-transfers";
+import { howChosen } from "./files";
+import { listTargets, type Target } from "./targets";
+
+/** What this tab was sending directly, so that it can say how to go on after a reload. */
+export interface UnfinishedSend {
+  id: string;
+  /** The name of the other device. */
+  to: string;
+  /** Its key in the list, when the computer knows it. A name can belong to someone else later. */
+  key?: string;
+  label: string;
+  files: number;
+  size: number;
+  chosenAs: ReturnType<typeof howChosen>;
+}
+
+const KEY = "bumblebee.sending";
+
+// Not localStorage: another tab must not think that what this one is sending has stopped.
+const load = (): UnfinishedSend[] => JSON.parse(sessionStorage.getItem(KEY) ?? "[]");
+
+export const isSameSend = (a: UnfinishedSend, b: UnfinishedSend) =>
+  a.key === b.key &&
+  (a.key !== undefined || a.to === b.to) &&
+  a.label === b.label &&
+  a.files === b.files &&
+  a.size === b.size;
+
+/** The device it was going to, only when that is certain. */
+export const findReceiver = ({ key }: UnfinishedSend, targets: Target[]) =>
+  key === undefined ? undefined : targets.find((target) => target.key === key);
+
+export function useDirectSends(direct: Direct, state: ServerState | null) {
+  const [kept, setKept] = useState(load);
+  const started = useRef(new Set<string>());
+  useEffect(() => sessionStorage.setItem(KEY, JSON.stringify(kept)), [kept]);
+
+  const { transfers } = direct.state;
+  // They go on while the connect page is shown in place of this one.
+  for (const { id } of transfers) if (kept.some((send) => send.id === id)) started.current.add(id);
+  const over = kept
+    .filter(({ id }) => {
+      const transfer = transfers.find((other) => other.id === id);
+      return started.current.has(id) && !(transfer && directActive(transfer));
+    })
+    .map(({ id }) => id);
+  useEffect(() => {
+    if (over.length > 0) setKept((kept) => kept.filter(({ id }) => !over.includes(id)));
+  }, [over.join()]);
+
+  const send = async (peerId: string, files: OutgoingFile[]) => {
+    const target = listTargets(state, direct.state.peers).find((it) => it.peerId === peerId);
+    await direct.send(peerId, files);
+    const transfer = direct.state.transfers.find(
+      ({ id, direction, peer }) =>
+        direction === "send" && peer.id === peerId && !started.current.has(id),
+    );
+    if (!transfer) return;
+    started.current.add(transfer.id);
+    const { id, peer, label, size } = transfer;
+    const unfinished: UnfinishedSend = {
+      ...{ id, to: peer.name, label, size },
+      key: target?.recipient ? target.key : undefined,
+      files: files.length,
+      chosenAs: howChosen(files),
+    };
+    setKept((kept) => [...kept.filter((earlier) => !isSameSend(earlier, unfinished)), unfinished]);
+  };
+
+  return {
+    send,
+    /** From before the page was reloaded. */
+    unfinished: kept.filter(({ id }) => !started.current.has(id)),
+    forget: (id: string) => setKept((kept) => kept.filter((other) => other.id !== id)),
+  };
+}

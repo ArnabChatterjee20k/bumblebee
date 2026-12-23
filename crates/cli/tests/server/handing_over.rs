@@ -17,10 +17,15 @@ fn send(what: &Path, dir: &Path) -> Server {
 
 /// Where a server for `dir` says how it can be reached.
 fn contact(dir: &Path) -> std::path::PathBuf {
-    let dir = format!("{:?}", fs::canonicalize(dir).unwrap());
-    Path::new(env!("CARGO_TARGET_TMPDIR"))
+    // Each save folder of a test has its own settings.
+    contact_in(&dir.join(".bumblebee/config"), dir)
+}
+
+fn contact_in(settings: &Path, dir: &Path) -> std::path::PathBuf {
+    let name = format!("{:?}", fs::canonicalize(dir).unwrap());
+    settings
         .join("running")
-        .join(bumblebee_core::secret::hash(&dir))
+        .join(bumblebee_core::secret::hash(&name))
 }
 
 /// A folder with a file `letter`.
@@ -124,11 +129,11 @@ fn problems_with_handing_over_are_explained() {
 
 #[tokio::test]
 async fn only_who_knows_the_secret_may_hand_over_files() {
-    let dir = folder();
+    let (dir, settings) = (folder(), folder());
     let (_source, letter) = letter();
-    let server = Server::start(dir.path());
+    let server = Server::start_on(settings.path(), dir.path(), &[]);
     let phone = server.device("phone").await;
-    let control = contact(dir.path());
+    let control = contact_in(settings.path(), dir.path());
     // Others can often read what is in the save folder.
     assert!(!control.starts_with(dir.path()));
     #[cfg(unix)]
