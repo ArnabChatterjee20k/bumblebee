@@ -127,7 +127,6 @@ input {
   background: transparent;
   font-weight: 600;
   text-decoration: none;
-  white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -197,9 +196,14 @@ label {
 
 .field-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 4px;
+}
+
+.field-row input {
+  flex: 1 1 8rem;
 }
 
 .field-row .button {
@@ -215,8 +219,9 @@ label {
 
 .top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 4px 12px;
   max-width: 1120px;
   margin: 0 auto;
   padding: 12px 8px 12px 16px;
@@ -226,7 +231,6 @@ label {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-right: auto;
   font-size: 1.25rem;
   font-weight: 800;
   letter-spacing: -0.03em;
@@ -236,6 +240,49 @@ label {
   width: 36px;
   height: 36px;
   border-radius: 9px;
+}
+
+.top-buttons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+/* Lies over the page, so that nothing moves. */
+.waiting-bar {
+  position: fixed;
+  z-index: 1;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
+  border: 0;
+  border-bottom: 3px solid var(--honey);
+  background: var(--ink);
+  color: var(--honey);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.waiting-bar span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.waiting-bar strong {
+  flex: none;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: var(--honey);
+  color: var(--ink);
 }
 
 .banner {
@@ -252,6 +299,20 @@ label {
   max-width: 1120px;
   margin: 0 auto;
   padding: 0 12px 48px;
+}
+
+.settling {
+  pointer-events: none;
+}
+
+.incoming {
+  scroll-margin: 16px;
+  outline: none;
+}
+
+.name-note {
+  padding: 8px 6px 0;
+  font-size: 0.9rem;
 }
 
 .own-name {
@@ -410,11 +471,16 @@ label {
   font-weight: 400;
 }
 
+.recipient {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
 .choose {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr));
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 8px;
 }
 
 .button.ink {
@@ -471,6 +537,7 @@ label {
 
 .relay {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -491,6 +558,7 @@ label {
 
 /* Transfers */
 
+.incoming h2,
 .transfers h2 {
   margin: 0 6px 12px;
   font-size: 1.35rem;
@@ -522,6 +590,10 @@ label {
   background: var(--surface);
 }
 
+.incoming .card {
+  border: 2px solid var(--honey);
+}
+
 .card-title {
   font-size: 1.05rem;
   letter-spacing: -0.01em;
@@ -547,6 +619,7 @@ label {
 
 .confirm {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -601,14 +674,22 @@ label {
 }
 
 .progress-numbers {
-  display: grid;
-  grid-template-columns: 3.2em 1fr auto;
-  gap: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 4px;
   min-height: 1.4em;
   margin-top: 6px;
   font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.progress-numbers strong {
+  min-width: 3.2em;
+}
+
+.speed {
+  margin-left: auto;
 }
 
 .check-number {
@@ -666,13 +747,17 @@ summary {
 
 @media (max-width: 379px) {
   .top {
-    gap: 0;
+    gap: 4px;
     padding: 12px 4px 12px 12px;
   }
 
   .brand {
     gap: 8px;
     font-size: 1.1rem;
+  }
+
+  .top-buttons {
+    gap: 0;
   }
 
   .top .button {
@@ -695,6 +780,7 @@ summary {
   border-radius: 22px;
   background: var(--surface);
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .dialog::backdrop {
@@ -729,10 +815,15 @@ summary {
 
 .rows li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   min-height: 52px;
+}
+
+.rows li > :first-child {
+  flex: 1 1 7rem;
 }
 
 .rows li + li {
@@ -879,6 +970,21 @@ code {
     align-items: start;
     gap: 40px;
     padding: 12px 20px 48px;
+  }
+
+  /* The panel does not move when something arrives. */
+  .sending {
+    grid-row: 1 / span 2;
+    grid-column: 1;
+  }
+
+  .incoming,
+  .transfers {
+    grid-column: 2;
+  }
+
+  .home:has(.incoming) {
+    grid-template-rows: auto 1fr;
   }
 
   .top {
