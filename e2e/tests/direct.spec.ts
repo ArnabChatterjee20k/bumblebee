@@ -29,14 +29,23 @@ test("a phone sends a file and a folder directly to another phone", async ({
   const download = await otherPhone.accept("video.mp4");
   expect(download.name).toBe("video.mp4");
   expect(await hashFile(download.path)).toBe(await hashFile(video));
-  await expect(phone.transfer("video.mp4")).toContainText("Ravi’s phone has it");
-  await expect(question).toContainText("In this phone’s Downloads");
+  await expect(phone.transfer("video.mp4")).toContainText("Everything arrived at Ravi’s phone");
+  await expect(question).toContainText("Arrived. Look for it in this phone’s Downloads.");
 
   await phone.chooseFolder(trip);
   const zip = await otherPhone.accept("Goa trip");
   expect(zip.name).toBe("Goa trip.zip");
-  await expect(otherPhone.transfer("Goa trip")).toContainText("Downloads as “Goa trip.zip”");
   expect(await unzip(zip.path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
+  // Over http, Chrome holds a zip back until the person agrees, and the page can't see the answer.
+  const received = otherPhone.transfer("Goa trip");
+  await expect(received).toContainText(
+    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”. Look for “Goa trip.zip” in this phone’s Downloads.",
+  );
+  await expect(received).not.toContainText("Saved");
+  await expect(phone.transfer("Goa trip")).toContainText("Everything arrived at Ravi’s phone");
+  const again = await otherPhone.download(received.getByRole("button", { name: "Download again" }));
+  expect(again.name).toBe("Goa trip.zip");
+  expect(await hashFile(again.path)).toBe(await hashFile(zip.path));
 
   // The computer only introduced them.
   expect(await contentsOf(saveDir)).toEqual({});
@@ -79,8 +88,10 @@ test("files sent directly go into a folder of choice, next to what is there", as
   for (const time of ["first", "second"]) {
     await phone.chooseFolder(trip);
     await pc.page.getByRole("button", { name: "Accept into folder…" }).click();
-    await expect(phone.transfer("Goa trip"), `${time} time`).toContainText(`${COMPUTER} has it`);
-    await expect(pc.transfer("Goa trip")).toContainText("In the folder you chose");
+    await expect(phone.transfer("Goa trip"), `${time} time`).toContainText(
+      `Everything arrived at Browser on ${COMPUTER}`,
+    );
+    await expect(pc.transfer("Goa trip")).toContainText("Saved in the folder you chose");
     await pc.page.getByRole("button", { name: "Remove from list" }).click();
     await phone.page.getByRole("button", { name: "Remove from list" }).click();
   }

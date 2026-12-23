@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import { downloadsPlace } from "./device-name";
+import { keepHint, whereToLook } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import { percent } from "./format";
 import type { Target } from "./targets";
@@ -14,13 +14,18 @@ export const directActive = ({ status }: DirectTransfer) => !ENDED.includes(stat
 /** The folders people chose when they accepted, by transfer. */
 const chosenFolders = new Map<string, string>();
 
-function savedText({ id, files, label }: DirectTransfer): string {
-  const folder = chosenFolders.get(id);
-  if (folder === "") return "In the folder you chose";
-  if (folder !== undefined) return `In the folder “${folder}” you chose`;
-  return files === 1
-    ? `In ${downloadsPlace()}`
-    : `In ${downloadsPlace()} as “${label.replace(/[/\\]/g, "_")}.zip”`;
+const inWords = (...sentences: (string | null)[]) => sentences.filter(Boolean).join(" ");
+
+/** Said early, because the browser asks as soon as everything is here. */
+const keepHintFor = (transfer: DirectTransfer) =>
+  transfer.direction === "receive" && !chosenFolders.has(transfer.id) ? keepHint(transfer) : null;
+
+/** Only a chosen folder is sure to have it. What a browser does with a download can't be seen. */
+function arrivedAt(transfer: DirectTransfer): string {
+  const folder = chosenFolders.get(transfer.id);
+  if (folder === "") return "Saved in the folder you chose";
+  if (folder !== undefined) return `Saved in the folder “${folder}” you chose`;
+  return inWords("Arrived.", keepHint(transfer), whereToLook(transfer));
 }
 
 export function directStatus(transfer: DirectTransfer): string {
@@ -34,7 +39,10 @@ export function directStatus(transfer: DirectTransfer): string {
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;
     case "active":
-      return `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices.`;
+      return inWords(
+        `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices.`,
+        keepHintFor(transfer),
+      );
     case "paused":
       return "Paused";
     case "reconnecting":
@@ -44,7 +52,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "saving":
       return "Putting the files together…";
     case "done":
-      return sending ? `${peer.name} has it` : savedText(transfer);
+      return sending ? `Everything arrived at ${peer.name}` : arrivedAt(transfer);
     case "declined":
       return sending ? `${peer.name} said no` : "Declined";
     case "cancelled":
@@ -225,6 +233,11 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
             question={sending ? "Stop sending?" : "Stop receiving?"}
             onConfirm={() => direct.cancel(id)}
           />
+        )}
+        {!sending && status === "done" && !chosenFolders.has(id) && (
+          <button type="button" class="button" onClick={() => direct.downloadAgain(id)}>
+            Download again
+          </button>
         )}
         {!directActive(transfer) && (
           <button type="button" class="button quiet" onClick={() => direct.dismiss(id)}>

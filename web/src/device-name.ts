@@ -53,6 +53,38 @@ export function downloadsPlace(
   return `this ${commonName(userAgent)}’s Downloads`;
 }
 
+const MEDIA =
+  /\.(jpe?g|png|gif|webp|avif|heic|mp4|m4v|mov|webm|mkv|3gp|mp3|m4a|aac|ogg|opus|wav|flac)$/i;
+
+/**
+ * Over http, Chrome and its relatives hold many downloads back until the person chooses "Keep".
+ * The page can't see whether they ask, or what the answer was.
+ */
+export const mayAskToKeep = (
+  name: string,
+  userAgent = navigator.userAgent,
+  isSecure = isSecureContext,
+): boolean => !isSecure && /Chrome\//.test(userAgent) && !MEDIA.test(name);
+
+/** What was handed to the browser's downloads: one file, or a zip of several. */
+interface Downloaded {
+  label: string;
+  files: number;
+}
+
+const zipName = ({ label }: Downloaded) => `${label.replace(/[/\\]/g, "_")}.zip`;
+// The one file in a folder has the name of the folder here.
+const called = (download: Downloaded) => (download.files === 1 ? "it" : `“${zipName(download)}”`);
+
+/** What to do when the browser holds the file back, or null when it won't. */
+export const keepHint = (download: Downloaded): string | null =>
+  mayAskToKeep(download.files === 1 ? download.label : zipName(download))
+    ? `If the browser asks about ${called(download)}, choose “Keep”.`
+    : null;
+
+export const whereToLook = (download: Downloaded): string =>
+  `Look for ${called(download)} in ${downloadsPlace()}.`;
+
 export function guessName(userAgent = navigator.userAgent, random = Math.random()): string {
   return `${kindOfDevice(userAgent)} (${FLOWERS[Math.floor(random * FLOWERS.length)]})`;
 }
