@@ -26,6 +26,7 @@ use qrcode::{EcLevel, QrCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio_stream::StreamExt;
 
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
@@ -39,6 +40,8 @@ const ONLINE: Duration = Duration::from_secs(10);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
+/// A device that sends nothing for this long in the middle of a request is gone.
+const MAX_PAUSE: Duration = Duration::from_secs(60);
 /// "off" when the PIN is turned off.
 const PIN_SETTING: &str = "pin";
 const SERVER_ID_SETTING: &str = "server-id";
@@ -347,6 +350,14 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self> {
+        // On a time limit per piece, so a slow connection may take as long as it needs.
+        let request = request.map(|body| {
+            let pieces = body.into_data_stream().timeout(MAX_PAUSE);
+            axum::body::Body::from_stream(pieces.map(|piece| match piece {
+                Ok(piece) => piece,
+                Err(_) => Err(axum::Error::new("nothing arrived for too long")),
+            }))
+        });
         let body = Bytes::from_request(request, state).await;
         body.map(Body).map_err(|e| {
             ApiError::Invalid(format!("The request cannot be read: {}.", e.body_text()))
@@ -687,4 +698,25 @@ async fn introduce_paired(
         .introductions
         .clone()
         .connect(upgrade, from.ip(), Some(me.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_that_stops_is_given_up_but_a_slow_one_is_not() {
+        let pieces = |count: u32, pause| {
+            let pieces = tokio_stream::iter(0..count).then(move |_| async move {
+                tokio::time::sleep(pause).await;
+                Ok::<_, std::io::Error>("ab")
+            });
+            Request::new(axum::body::Body::from_stream(pieces))
+        };
+        let slow = Body::from_request(pieces(100, Duration::from_secs(30)), &()).await;
+        assert_eq!(slow.unwrap().0.len(), 200);
+        let stopped = Body::from_request(pieces(1, Duration::from_secs(3600)), &());
+        let result = tokio::time::timeout(Duration::from_secs(120), stopped).await;
+        assert!(matches!(result, Ok(Err(ApiError::Invalid(_)))));
+    }
 }

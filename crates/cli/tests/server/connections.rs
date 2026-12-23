@@ -1,0 +1,112 @@
+//! Connections that are slow, or do nothing at all.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::thread::{self, sleep};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use crate::support::{Server, computer, everyone, folder};
+
+/// Longer than the server waits for a request.
+const LONG: Duration = Duration::from_secs(20);
+
+fn connect(server: &Server, first: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
+    stream.write_all(first.as_bytes()).unwrap();
+    stream
+}
+
+fn is_closed_within(stream: &mut TcpStream, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    let mut buffer = [0; 4096];
+    while let Some(left) = end
+        .checked_duration_since(Instant::now())
+        .filter(|l| !l.is_zero())
+    {
+        stream.set_read_timeout(Some(left)).unwrap();
+        match stream.read(&mut buffer) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+#[test]
+fn connections_without_a_request_are_closed() {
+    let server = Server::run(&["introduce"]);
+    let request = "GET /api/info HTTP/1.1\r\nHost: localhost\r\n";
+    thread::scope(|scope| {
+        for (what, first) in [
+            ("silent", String::new()),
+            ("half a request", request.to_string()),
+            ("idle after a request", format!("{request}\r\n")),
+        ] {
+            let mut stream = connect(&server, &first);
+            scope.spawn(move || assert!(is_closed_within(&mut stream, LONG), "{what}"));
+        }
+        // Sending a little now and then does not help.
+        let mut dripping = connect(&server, request);
+        scope.spawn(move || {
+            let end = Instant::now() + LONG;
+            while dripping.write_all(b"A: b\r\n").is_ok() {
+                assert!(Instant::now() < end, "dripping");
+                sleep(Duration::from_secs(1));
+            }
+        });
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_uploads_and_downloads_are_not_cut_off() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let device = server.stranger();
+    let pairing = json!({"name": "phone", "join": server.join_token});
+    let answer = device.post("/api/pair", pairing).await;
+    let cookie = answer.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let film = vec![7; 24 << 20];
+    let sent = device.send(everyone(), &[("film", &film)]).await;
+    let begun = device.begin(computer(), &[("letter", b"dear")]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap().to_string();
+
+    let mut frame = Vec::new();
+    bumblebee_core::chunk::encode(0, 0, b"dear", &mut frame);
+    let head = format!(
+        "POST /api/transfers/{id}/chunks HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        frame.len()
+    );
+    let mut upload = connect(&server, &head);
+    let upload = tokio::task::spawn_blocking(move || {
+        for piece in frame.chunks(2) {
+            sleep(LONG / 20);
+            upload.write_all(piece).unwrap();
+        }
+        let mut answer = String::new();
+        upload.read_to_string(&mut answer).unwrap();
+        answer
+    });
+    let download = async {
+        let path = format!("/api/transfers/{sent}/files/0");
+        let mut answer = device.get(&path).await;
+        let mut length = 0;
+        for _ in 0..4 {
+            length += answer.chunk().await.unwrap().unwrap().len();
+            tokio::time::sleep(LONG / 4).await;
+        }
+        while let Some(piece) = answer.chunk().await.unwrap() {
+            length += piece.len();
+        }
+        length
+    };
+    let (upload, length) = tokio::join!(upload, download);
+    let answer = upload.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    assert_eq!(length, film.len());
+}

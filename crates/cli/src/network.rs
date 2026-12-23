@@ -1,23 +1,33 @@
 //! Addresses of this computer, and accepting connections with or without TLS.
 
+use std::fs;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
-use std::{fs, io};
 
 use anyhow::Context;
 use axum::Router;
-use axum::serve::{Listener, ListenerExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use axum::extract::{ConnectInfo, Request};
+use axum::serve::Listener;
+use hyper::server::conn::http1;
+use hyper::service::{Service, service_fn};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{ServerConfig, crypto};
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a connection may take to send the start of a request, and stay open between requests.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Open downloads get this long to finish after Ctrl-C.
 const GOODBYE: Duration = Duration::from_secs(2);
 
@@ -91,87 +101,64 @@ pub fn tls(dir: &Path) -> anyhow::Result<TlsAcceptor> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-struct TlsListener {
-    ready: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
-    address: SocketAddr,
-}
-
-impl TlsListener {
-    fn new(mut listener: TcpListener, acceptor: TlsAcceptor) -> io::Result<Self> {
-        let address = listener.local_addr()?;
-        let (sender, ready) = mpsc::channel(16);
-        tokio::spawn(async move {
-            loop {
-                let (stream, from) = Listener::accept(&mut listener).await;
-                let _ = stream.set_nodelay(true);
-                let (acceptor, sender) = (acceptor.clone(), sender.clone());
-                // On its own, so a slow visitor does not hold up the others.
-                tokio::spawn(async move {
-                    let handshake = acceptor.accept(stream);
-                    if let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await
-                    {
-                        let _ = sender.send((stream, from)).await;
-                    }
-                });
-            }
-        });
-        Ok(Self { ready, address })
-    }
-}
-
-impl Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, SocketAddr) {
-        match self.ready.recv().await {
-            Some(connection) => connection,
-            None => std::future::pending().await,
-        }
-    }
-
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        Ok(self.address)
-    }
-}
-
 /// Serves until `stop` resolves, then gives open requests a moment to finish.
 pub async fn serve(
-    listener: TcpListener,
+    mut listener: TcpListener,
     tls: Option<TlsAcceptor>,
     routes: Router,
-    stop: impl Future<Output = ()> + Send + 'static,
-) -> io::Result<()> {
-    let (stopping, stopped) = tokio::sync::oneshot::channel();
-    let stop = async move {
-        stop.await;
-        let _ = stopping.send(());
-    };
-    let routes = routes.into_make_service_with_connect_info::<SocketAddr>();
-    let serving = async {
-        match tls {
-            // `tap_io` is what lets axum pass on the address of the visitor.
-            Some(tls) => {
-                let listener = TlsListener::new(listener, tls)?.tap_io(|_| {});
-                axum::serve(listener, routes)
-                    .with_graceful_shutdown(stop)
-                    .await
+    stop: impl Future<Output = ()>,
+) {
+    let routes = TowerToHyperService::new(routes);
+    let (stopping, _) = watch::channel(());
+    let mut stop = pin!(stop);
+    loop {
+        // This `accept` waits a moment and goes on when the system has no room for more.
+        let (stream, from) = tokio::select! {
+            connection = Listener::accept(&mut listener) => connection,
+            () = &mut stop => break,
+        };
+        let _ = stream.set_nodelay(true);
+        let (tls, routes, stopped) = (tls.clone(), routes.clone(), stopping.subscribe());
+        // On its own, so a slow visitor does not hold up the others.
+        tokio::spawn(async move {
+            match tls {
+                None => talk(stream, from, routes, stopped).await,
+                Some(tls) => {
+                    if let Ok(Ok(stream)) = timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await {
+                        talk(stream, from, routes, stopped).await;
+                    }
+                }
             }
-            None => {
-                let listener = listener.tap_io(|stream| {
-                    let _ = stream.set_nodelay(true);
-                });
-                axum::serve(listener, routes)
-                    .with_graceful_shutdown(stop)
-                    .await
-            }
-        }
-    };
+        });
+    }
+    drop(listener);
+    let _ = stopping.send(());
+    let _ = timeout(GOODBYE, stopping.closed()).await;
+}
+
+/// Answers the requests of one connection. `axum::serve` would do, but it waits for them forever.
+async fn talk(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    from: SocketAddr,
+    routes: TowerToHyperService<Router>,
+    mut stopped: watch::Receiver<()>,
+) {
+    let answer = service_fn(move |mut request: Request<_>| {
+        request.extensions_mut().insert(ConnectInfo(from));
+        routes.call(request)
+    });
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(REQUEST_TIMEOUT)
+        .serve_connection(TokioIo::new(stream), answer)
+        .with_upgrades();
+    // Visitors that leave in the middle are nothing special.
+    let mut connection = pin!(connection);
     tokio::select! {
-        result = serving => result,
-        () = async {
-            let _ = stopped.await;
-            tokio::time::sleep(GOODBYE).await;
-        } => Ok(()),
+        _ = &mut connection => {}
+        _ = stopped.changed() => {
+            connection.as_mut().graceful_shutdown();
+            let _ = connection.await;
+        }
     }
 }

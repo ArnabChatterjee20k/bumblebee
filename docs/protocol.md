@@ -21,6 +21,8 @@ One binary, one web app:
   (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
   browsers share cookies between ports, and one computer can run several servers.
+- A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
+  requests, and when the body of a request pauses for a minute. How long a whole upload or download takes does not matter.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
