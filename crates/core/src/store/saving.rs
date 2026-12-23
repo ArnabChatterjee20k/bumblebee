@@ -86,7 +86,7 @@ impl Store {
         sync_files(&parts.collect::<Vec<_>>())?;
         let new_part = |file: &u32| files[file].received.iter().all(|byte| *byte == 0);
         if cfg!(target_vendor = "apple") || new.keys().any(new_part) {
-            sync_folder(&self.incoming_dir(transfer));
+            sync_folders([&*self.incoming_dir(transfer)]);
         }
 
         let mut db = self.db();
@@ -138,7 +138,7 @@ impl Store {
             for file in empty {
                 File::create(self.part_path(transfer, file.index))?;
             }
-            sync_folder(&self.incoming_dir(transfer));
+            sync_folders([&*self.incoming_dir(transfer)]);
         }
         let tx = db.transaction()?;
         for file in &waiting {
@@ -192,7 +192,7 @@ impl Store {
             let folders = path.ancestors().skip(1);
             changed.extend(folders.take_while(|folder| folder.starts_with(&self.save_dir)));
         }
-        changed.into_iter().for_each(sync_folder);
+        sync_folders(changed);
 
         let tx = db.transaction()?;
         for (index, location) in &saved {
@@ -584,7 +584,7 @@ fn sync_files(paths: &[PathBuf]) -> io::Result<()> {
 fn sync_file(path: &Path) -> io::Result<()> {
     let file = OpenOptions::new().write(true).open(path)?;
     // On a Mac `sync_data` empties the memory of the whole drive, which takes long. This only
-    // hands the data to the drive; `sync_folder` does the rest once for all files.
+    // hands the data to the drive; `sync_folders` does the rest once for all files.
     #[cfg(target_vendor = "apple")]
     let synced = rustix::fs::fsync(&file).map_err(io::Error::from);
     #[cfg(not(target_vendor = "apple"))]
@@ -596,10 +596,24 @@ fn sync_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Makes the names in a folder last. Not every system or disk can do this, and it is no reason to
-/// refuse a file.
-fn sync_folder(folder: &Path) {
-    if cfg!(unix) {
-        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+/// Makes the names in these folders last. Not every system or disk can do this, and it is no
+/// reason to refuse a file.
+fn sync_folders<'a>(folders: impl IntoIterator<Item = &'a Path>) {
+    if !cfg!(unix) {
+        return;
+    }
+    let mut last = None;
+    for folder in folders.into_iter().filter_map(|f| File::open(f).ok()) {
+        #[cfg(target_vendor = "apple")]
+        let _ = rustix::fs::fsync(&folder);
+        #[cfg(not(target_vendor = "apple"))]
+        let _ = folder.sync_all();
+        last = Some(folder);
+    }
+    // On a Mac this empties the memory of the whole drive, which takes long, so only once.
+    if cfg!(target_vendor = "apple")
+        && let Some(folder) = last
+    {
+        let _ = folder.sync_all();
     }
 }
