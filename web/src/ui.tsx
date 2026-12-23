@@ -159,7 +159,8 @@ export function FieldForm(props: {
           maxLength={props.maxLength}
           autocomplete="off"
           autocapitalize={props.exact ? "off" : undefined}
-          autocorrect={props.exact ? "off" : undefined}
+          // In lower case it would be set as a property, where the text "off" means on.
+          autoCorrect={props.exact ? "off" : undefined}
           spellcheck={props.exact ? false : undefined}
           inputMode={props.numeric ? "numeric" : undefined}
           aria-describedby={props.hint && `${id}-hint`}

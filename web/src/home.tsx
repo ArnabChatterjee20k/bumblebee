@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
-import { getSettings, type Settings, type Transfer } from "./api";
+import { getSettings, type Recipient, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus } from "./direct-transfers";
 import { Icon } from "./icons";
@@ -96,18 +96,26 @@ export function Home(props: {
   );
 }
 
+const sameRecipient = (a: Recipient, b: Recipient) =>
+  a.kind === b.kind && (a.kind !== "device" || b.kind !== "device" || a.id === b.id);
+
 function Transfers(props: { session: Session | null; direct: Direct; saveDir: string | null }) {
   const { session, direct, saveDir } = props;
   const state = session?.state ?? null;
   const uploads = session?.uploads ?? [];
   const uploading = new Set(uploads.map((upload) => upload.transfer?.id));
   // The computer may list a transfer before its answer tells this page the id.
-  const isBeginning = ({ sender, complete, files, size }: Transfer) =>
+  const isBeginning = ({ sender, complete, recipient, files, size }: Transfer) =>
     sender === state?.me.id &&
     !complete &&
-    uploads.some((upload) => {
-      return !upload.transfer && upload.files.length === files && upload.size === size;
-    });
+    uploads.some(
+      (upload) =>
+        !upload.transfer &&
+        upload.status !== "failed" &&
+        sameRecipient(upload.recipient, recipient) &&
+        upload.files.length === files &&
+        upload.size === size,
+    );
   const others = (state?.transfers ?? [])
     .filter((transfer) => !uploading.has(transfer.id) && !isBeginning(transfer))
     .sort((a, b) => b.created - a.created);
