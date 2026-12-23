@@ -60,8 +60,9 @@ a running server on port 7878.
 
 ### Secrets
 
-PIN, session, join and owner tokens, and room names never appear in logs, errors, test output, screenshots or issues. The
-startup message in the terminal is the one place that shows the PIN and the link. Compare secrets in constant time.
+PIN, session, join and owner tokens, and room names never appear in logs, errors, test output, screenshots or issues. Only the
+startup message shows the PIN and the link, and in a terminal, never in piped output, the message after they were changed.
+Compare secrets in constant time.
 
 ### Speed
 

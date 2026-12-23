@@ -59,7 +59,7 @@ bumblebee send holiday/ report.pdf
 ```
 
 Open the address on the phone and download single files, or everything as one zip. The files are offered until you press Ctrl-C;
-the terminal says when someone has downloaded them. It also ends when you remove them on the page.
+the terminal says when someone has downloaded them. It also ends when you remove them on the page, once running transfers are finished.
 
 If bumblebee is already running, just run `send` in a second terminal: the running one offers the files too, at the same address
 and with the same PIN, and devices that are already connected see them right away. That is the case when both use the same folder

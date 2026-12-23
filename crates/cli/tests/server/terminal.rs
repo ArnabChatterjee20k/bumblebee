@@ -1,6 +1,9 @@
 //! What people read in the terminal, attached to one and not.
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
 
 use reqwest::Method;
 use serde_json::json;
@@ -58,6 +61,50 @@ async fn it_says_what_devices_send_and_download() {
     assert_eq!(server.next_line(), "tablet downloaded film and 1 more");
 }
 
+/// A device, and its cookie for requests written by hand.
+async fn tablet(server: &Server) -> (Device, String) {
+    let tablet = server.stranger();
+    let pairing = json!({"name": "tablet", "join": server.join_token});
+    let answer = tablet.post("/api/pair", pairing).await;
+    let cookie = answer.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    assert_eq!(server.next_line(), "tablet connected");
+    (tablet, cookie)
+}
+
+/// Asks for the first file, but reads only the beginning.
+fn begin_download(server: &Server, cookie: &str, id: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
+    let request = format!(
+        "GET /api/transfers/{id}/files/0 HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    stream.read_exact(&mut [0; 700]).unwrap();
+    stream
+}
+
+/// Only then is it safe to press Ctrl-C.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_says_downloaded_only_when_the_browser_has_all_of_it() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let (tablet, cookie) = tablet(&server).await;
+    let photo = vec![1; 2_000_000];
+    let id = tablet.send(everyone(), &[("photo", &photo)]).await;
+    assert!(server.next_line().starts_with("tablet sent photo"));
+    let begin = || begin_download(&server, &cookie, &id);
+    // One leaves early, the other has yet to read what is on its way.
+    drop(begin());
+    let mut slow = begin();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Anything about the photo would come before this.
+    server.device("phone").await;
+    assert_eq!(server.next_line(), "phone connected");
+    slow.read_to_end(&mut Vec::new()).unwrap();
+    drop(slow);
+    assert_eq!(server.next_line(), "tablet downloaded photo");
+}
+
 #[tokio::test]
 async fn it_says_that_the_pin_changed_but_not_what_it_is() {
     let dir = folder();
@@ -86,30 +133,72 @@ async fn send_says_who_downloaded_and_ends_when_the_offer_is_removed() {
     let transfers = owner.state().await["transfers"].clone();
     // The newest comes first.
     let offers = [&transfers[0]["id"], &transfers[1]["id"]].map(|id| id.as_str().unwrap());
-    let get_and_remove = async |id: &str| {
+    let get = async |id: &str| {
         download(&owner, &format!("/api/transfers/{id}/files/0"), None).await;
+        assert_eq!(host.next_line(), "desk downloaded letter");
+    };
+    let remove = async |id: &str| {
         let removed = owner.delete(&format!("/api/transfers/{id}")).await;
         assert_eq!(removed.status(), 204);
     };
-    let downloaded = "desk downloaded letter";
     let removed = "letter was removed on the page and is no longer offered";
 
-    get_and_remove(offers[0]).await;
-    assert_eq!(
-        [guest.next_line(), guest.next_line()],
-        [downloaded, removed]
-    );
+    get(offers[0]).await;
+    assert_eq!(guest.next_line(), "desk downloaded letter");
+    remove(offers[0]).await;
+    assert_eq!(guest.next_line(), removed);
     assert!(guest.wait().success());
-    assert_eq!([host.next_line(), host.next_line()], [downloaded, removed]);
+    assert_eq!(host.next_line(), removed);
     assert_eq!(host.next_line(), "Still offered: letter (1 file)");
 
-    get_and_remove(offers[1]).await;
-    assert_eq!([host.next_line(), host.next_line()], [downloaded, removed]);
+    get(offers[1]).await;
+    remove(offers[1]).await;
+    assert_eq!(host.next_line(), removed);
     assert_eq!(
         host.next_line(),
         "Nothing is offered any more, so bumblebee stops"
     );
     assert!(host.wait().success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_last_offer_lets_running_transfers_finish() {
+    let (dir, source) = (folder(), folder());
+    let film = source.path().join("film");
+    fs::write(&film, vec![1; 30_000_000]).unwrap();
+    let (film, dir) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::run(&["send", film, "--dir", dir]);
+    let (tablet, cookie) = tablet(&server).await;
+    let owner = server.owner().await;
+    assert_eq!(server.next_line(), "desk connected");
+    let offer = tablet.state().await["transfers"][0]["id"].clone();
+    let offer = offer.as_str().unwrap();
+
+    let mut downloading = begin_download(&server, &cookie, offer);
+    let photos: [(&str, &[u8]); 2] = [("a", b"1"), ("b", b"2")];
+    let begun = tablet.begin(computer(), &photos).await;
+    let upload = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(tablet.send_chunk(upload, 0, 0, b"1").await.status(), 204);
+    owner.delete(&format!("/api/transfers/{offer}")).await;
+    assert!(server.next_line().starts_with("film was removed"));
+    assert_eq!(
+        server.next_line(),
+        "Nothing is offered any more. bumblebee stops when the running transfers are finished"
+    );
+
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut rest = Vec::new();
+    downloading.read_to_end(&mut rest).unwrap();
+    drop(downloading);
+    assert!(rest.len() > 29_990_000, "{}", rest.len());
+    assert_eq!(server.next_line(), "tablet downloaded film");
+    assert_eq!(tablet.send_chunk(upload, 1, 0, b"2").await.status(), 204);
+    assert!(server.next_line().starts_with("tablet sent a and 1 more"));
+    assert_eq!(
+        server.next_line(),
+        "All transfers are finished, so bumblebee stops"
+    );
+    assert!(server.wait().success());
 }
 
 #[test]
@@ -246,4 +335,6 @@ fn introduce_shows_addresses_that_can_be_opened() {
         .output
         .join("\n");
     assert!(!shown.contains("On another device"), "{shown}");
+    assert!(!shown.contains("in your own network"), "{shown}");
+    assert!(shown.contains("only on this computer"), "{shown}");
 }
