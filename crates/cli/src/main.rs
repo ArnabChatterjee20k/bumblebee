@@ -218,7 +218,8 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Shows what happens. Returns when `sending` and nothing is offered any more.
+/// Shows what happens. When `sending`, returns once nothing is offered any more and no transfer is
+/// running.
 fn report(
     screen: &Screen,
     server: &Server,
@@ -226,7 +227,16 @@ fn report(
     mut shown: Invitation,
     sending: bool,
 ) {
+    let mut stops_when_idle = false;
     loop {
+        if stops_when_idle && events.is_empty() {
+            if server.is_busy() {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            screen.line(&"All transfers are finished, so bumblebee stops");
+            return;
+        }
         let event = match events.blocking_recv() {
             // After missing some, this is the one that matters.
             Err(RecvError::Lagged(_)) => Event::InvitationChanged,
@@ -242,8 +252,17 @@ fn report(
             continue;
         }
         screen.line(&event);
+        if matches!(event, Event::Offered { .. }) {
+            stops_when_idle = false;
+        }
         if sending && matches!(event, Event::Removed { .. } | Event::Withdrawn { .. }) {
             match server.offered() {
+                Ok(left) if left.is_empty() && server.is_busy() => {
+                    stops_when_idle = true;
+                    screen.line(
+                        &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
+                    );
+                }
                 Ok(left) if left.is_empty() => {
                     screen.line(&"Nothing is offered any more, so bumblebee stops");
                     return;

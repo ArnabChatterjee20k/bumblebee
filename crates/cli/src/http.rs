@@ -42,6 +42,8 @@ use crate::zip::{Zip, ZipReader};
 use crate::{network, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
+/// A device that is quiet for this long won't go on with what it was sending. A locked phone may.
+const AWAY: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
@@ -127,6 +129,8 @@ pub struct Server {
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     /// How much of what each device has downloaded, until it has all of it.
     downloads: Mutex<HashMap<DownloadKey, Coverage>>,
+    /// Every running download holds a copy.
+    open_downloads: Arc<()>,
     /// Transfers that arrived during this run. Each is announced once.
     arrived: Mutex<HashSet<String>>,
     events: broadcast::Sender<Event>,
@@ -180,6 +184,7 @@ impl Server {
             last_seen: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
+            open_downloads: Arc::default(),
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
             introductions: Introductions::new(true),
@@ -244,6 +249,21 @@ impl Server {
         }
     }
 
+    /// Whether a device is downloading, or in the middle of sending something.
+    pub fn is_busy(&self) -> bool {
+        if Arc::strong_count(&self.open_downloads) > 1 {
+            return true;
+        }
+        let is_there = |device: &str| {
+            let seen = lock(&self.last_seen).get(device).copied();
+            seen.is_some_and(|at| at.elapsed() < AWAY)
+        };
+        let transfers = self.store.transfers().unwrap_or_default();
+        transfers
+            .iter()
+            .any(|t| !t.complete && t.sender.as_deref().is_some_and(is_there))
+    }
+
     /// Everything this computer offers right now.
     pub fn offered(&self) -> bumblebee_core::Result<Vec<String>> {
         let transfers = self.store.transfers()?.into_iter();
@@ -256,7 +276,6 @@ impl Server {
     fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
         self.store.remove_transfer(id)?;
         lock(&self.zips).remove(id);
-        lock(&self.downloads).retain(|key, _| key.transfer != id);
         Ok(())
     }
 
@@ -329,7 +348,9 @@ impl Server {
             etag: download.etag.clone(),
         };
         let (server, size) = (self.clone(), download.size);
+        let running = self.open_downloads.clone();
         Ok(download.respond(request, open, move |sent| {
+            let _ = &running;
             server.note_download(&key, size, sent, &device.name, &what);
         })?)
     }
