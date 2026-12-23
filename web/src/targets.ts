@@ -150,9 +150,24 @@ function findTarget(targets: Target[], chosen: Target): Target | undefined {
   );
 }
 
-/** Phones usually send to the computer; the computer itself sends to a phone. */
-export function defaultTarget(targets: Target[], onComputer: boolean): Target | undefined {
-  if (!onComputer) return targets[0];
-  const devices = targets.filter((target) => target.kind === "device");
-  return devices.find((device) => device.online) ?? devices[0];
+/** Files go to the computer unless the person chose someone. Another person is never a default. */
+export const defaultTarget = (targets: Target[]): Target | undefined =>
+  targets.find(({ key }) => key === COMPUTER);
+
+const CHOICE_KEY = "bumblebee.recipient";
+
+/** Keeps the choice for a reload of this tab, unless it can't be found again for certain. */
+export function rememberChoice({ target, direct }: Choice): void {
+  // Peer ids change with every connection, and a name can belong to someone else by then.
+  if (target.recipient) {
+    sessionStorage.setItem(CHOICE_KEY, JSON.stringify({ key: target.key, direct }));
+  } else {
+    sessionStorage.removeItem(CHOICE_KEY);
+  }
+}
+
+export function rememberedChoice(targets: Target[]): Choice | undefined {
+  const { key, direct } = JSON.parse(sessionStorage.getItem(CHOICE_KEY) ?? "{}");
+  const target = targets.find((option) => option.key === key);
+  return target && choose(target, direct);
 }

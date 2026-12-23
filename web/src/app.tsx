@@ -10,6 +10,7 @@ import { Session } from "./session";
 import { errorText } from "./ui";
 
 const RETRY_MS = 2000;
+const MAX_NAME = 60;
 
 export function App() {
   const [info, setInfo] = useState<Info | null>(null);
@@ -61,12 +62,15 @@ function ServerApp({ info }: { info: Info }) {
   const [credentials, setCredentials] = useState<Credentials | null>(info.pinRequired ? null : {});
   const [room, setRoom] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  /** What this device is called on the computer it comes from. */
+  const [nameElsewhere, setNameElsewhere] = useState<string | null>(null);
   useChanges(session);
   const { state, signedOut } = session;
   const ready = state !== null && !signedOut;
 
   const openLink = useCallback(({ kind, secret }: AddressLink) => {
     if (kind === "pair") setRoom(secret);
+    else if (kind === "name") setNameElsewhere(secret.trim().slice(0, MAX_NAME) || null);
     else setCredentials({ [kind]: secret });
   }, []);
   useAddressLink(openLink);
@@ -80,7 +84,7 @@ function ServerApp({ info }: { info: Info }) {
     if (ready && !hasLink) return;
     // Also when already connected: the owner link upgrades this device, and the computer may have
     // forgotten it without this page knowing yet.
-    session.pair(state?.me.name ?? loadName(), credentials).then(
+    session.pair(state?.me.name ?? nameElsewhere ?? loadName(), credentials).then(
       () => setProblem(null),
       (error) => {
         const isRefused = error instanceof ApiError && error.status === 403;
@@ -114,12 +118,15 @@ function ServerApp({ info }: { info: Info }) {
   if (signedOut && !credentials) {
     return (
       <Pairing
-        key={problem}
+        key={`${problem} ${nameElsewhere}`}
         computer={info.name}
         pinRequired={pinRequired}
-        name={loadName()}
+        name={nameElsewhere ?? loadName()}
         problem={problem}
-        onPair={(name, typed) => session.pair(name, typed)}
+        onPair={async (name, typed) => {
+          await session.pair(name, typed);
+          setNameElsewhere(null);
+        }}
       />
     );
   }
@@ -130,7 +137,43 @@ function ServerApp({ info }: { info: Info }) {
       direct={direct}
       name={state.me.name}
       onRename={(name) => session.rename(name)}
+      nameNote={
+        // Only after a tap: anyone can make a link with a name in it.
+        nameElsewhere &&
+        nameElsewhere !== state.me.name && (
+          <NameElsewhere
+            name={nameElsewhere}
+            onUse={() => session.rename(nameElsewhere)}
+            onClose={() => setNameElsewhere(null)}
+          />
+        )
+      }
     />
+  );
+}
+
+function NameElsewhere(props: { name: string; onUse: () => Promise<void>; onClose: () => void }) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const use = () => props.onUse().then(props.onClose, (error) => setProblem(errorText(error)));
+  return (
+    <div class="name-note">
+      <p class="untrusted">
+        On the other computer it is called <strong>{props.name}</strong>. Use that name here too?
+      </p>
+      <div class="actions">
+        <button type="button" class="button" onClick={use}>
+          Use it
+        </button>
+        <button type="button" class="button quiet" onClick={props.onClose}>
+          No
+        </button>
+      </div>
+      {problem && (
+        <p class="error" role="alert">
+          {problem}
+        </p>
+      )}
+    </div>
   );
 }
 

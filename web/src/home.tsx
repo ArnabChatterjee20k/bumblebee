@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
 import { getSettings, type Settings } from "./api";
@@ -18,6 +19,8 @@ export function Home(props: {
   direct: Direct;
   name: string;
   onRename: (name: string) => Promise<void>;
+  /** Something to say about the name of this device. */
+  nameNote?: ComponentChildren;
 }) {
   const { session, direct, name } = props;
   useChanges(session);
@@ -79,6 +82,7 @@ export function Home(props: {
             Others see this device as{" "}
             <strong>{session?.state ? ownName(session.state) : name}</strong>
           </p>
+          {props.nameNote}
         </div>
         <Transfers session={session} direct={direct} saveDir={settings?.saveDir ?? null} />
       </main>

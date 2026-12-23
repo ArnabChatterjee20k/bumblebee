@@ -12,6 +12,8 @@ import {
   defaultTarget,
   follow,
   listTargets,
+  rememberChoice,
+  rememberedChoice,
   type Target,
 } from "./targets";
 import { ChooseButton, errorText } from "./ui";
@@ -32,6 +34,11 @@ function awayText({ target, direct }: Choice, isListed: boolean): string {
   return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
 
+const defaultChoice = (targets: Target[]): Choice | null => {
+  const target = defaultTarget(targets);
+  return target ? choose(target) : null;
+};
+
 export function SendPanel({ session, direct }: { session: Session | null; direct: Direct }) {
   const [chosen, setChosen] = useState<Choice | null>(null);
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
@@ -44,8 +51,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
   const present = listTargets(state, direct.state.peers).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
-  const first = defaultTarget(present, onComputer());
-  const current = chosen ?? (first ? choose(first) : null);
+  const current = chosen ?? rememberedChoice(present) ?? defaultChoice(present);
   const { choice, targets, ready } = current
     ? follow(current, present)
     : { choice: null, targets: present, ready: false };
@@ -60,6 +66,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
 
   const pick = (option: Choice) => {
     setChosen(option);
+    rememberChoice(option);
     setProblem(null);
   };
 
@@ -95,7 +102,13 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       if (!event.dataTransfer || !hasFiles(event)) return;
       event.preventDefault();
       setDragging(false);
-      if (!target) return setProblem("Connect another device first, then drop your files.");
+      if (!target) {
+        return setProblem(
+          targets.length === 0
+            ? "Connect another device first, then drop your files."
+            : "Nothing was sent. Choose who gets the files, then drop them again.",
+        );
+      }
       if (!ready) return send([]);
       try {
         const { files, emptyFolders } = await filesFromDrop(event.dataTransfer.items);
@@ -197,6 +210,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       {state && choosingComputer && (
         <ChooseComputer
           current={state.computer}
+          ownName={state.me.name}
           nearby={state.nearby}
           onClose={() => setChoosingComputer(false)}
         />
@@ -204,11 +218,24 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       <p class="away" aria-live="polite">
         {choice && !ready && awayText(choice, present.includes(choice.target))}
       </p>
+      {targets.length > 0 && (
+        <p class="recipient" id={`${id}-recipient`}>
+          {target ? (
+            <>
+              To <strong>{target.name}</strong>
+              {showsWays && choice?.direct && ", directly"}
+            </>
+          ) : (
+            "First choose who gets the files."
+          )}
+        </p>
+      )}
       <div class="choose">
         <ChooseButton
           label="Choose files"
           class="button ink"
           disabled={!ready}
+          describedBy={`${id}-recipient`}
           onChoose={send}
           onProblem={setProblem}
         />
@@ -217,6 +244,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
           label="Choose folder"
           class="button ink"
           disabled={!ready}
+          describedBy={`${id}-recipient`}
           onChoose={send}
           onProblem={setProblem}
         />
@@ -228,7 +256,10 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       {dragging && (
         <div class="drop-zone" aria-hidden="true">
           <p>
-            {!target && "Connect another device first"}
+            {!target &&
+              (targets.length === 0
+                ? "Connect another device first"
+                : "First choose who gets the files")}
             {target && (ready ? `Drop to send to ${target.name}` : `${target.name} is not here`)}
           </p>
         </div>

@@ -1,3 +1,4 @@
+import { linkWithName } from "./address-link";
 import type { ServerState } from "./api";
 import { computerAddress } from "./computer-address";
 import { Dialog, FieldForm } from "./ui";
@@ -5,6 +6,8 @@ import { Dialog, FieldForm } from "./ui";
 /** Any computer that runs bumblebee can pass files on. Choosing one opens its page. */
 export function ChooseComputer(props: {
   current: string;
+  /** What this device is called, so that it keeps its name there. */
+  ownName: string;
   nearby: ServerState["nearby"];
   onClose: () => void;
 }) {
@@ -32,7 +35,11 @@ export function ChooseComputer(props: {
               <strong>{name}</strong>
               <small>{new URL(address).host}</small>
             </span>
-            <a class="button" href={address} aria-label={`Use ${name}`}>
+            <a
+              class="button"
+              href={linkWithName(address, props.ownName)}
+              aria-label={`Use ${name}`}
+            >
               Use
             </a>
           </li>
@@ -49,12 +56,16 @@ export function ChooseComputer(props: {
           label="Or type its address"
           hint="It’s shown where bumblebee runs, like 192.168.1.5:7878."
           action="Open"
+          done="Opened in a new tab. If nothing answers there, come back here and check the address."
           maxLength={260}
           onSubmit={(text) => {
             const address = computerAddress(text);
             if (!address)
               throw new Error("That is not an address. It looks like 192.168.1.5:7878.");
-            location.assign(address);
+            if (address === location.origin)
+              throw new Error("You are using this computer already.");
+            // The page can't find out if someone answers there, so this one stays open.
+            window.open(linkWithName(address, props.ownName), "_blank", "noopener");
           }}
         />
       </section>
