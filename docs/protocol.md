@@ -139,10 +139,11 @@ The receiver keeps every verified chunk in IndexedDB. The keys present there are
 ## Handing files to a running server
 
 Between two runs of the binary on one computer; the web app has no part in it. While it runs, a server also listens on a free
-port of `127.0.0.1` and keeps `{"address": "127.0.0.1:…", "secret"}` in `.bumblebee/control` in the save folder. Only its user can read
-that file. It is removed at the end; one that a killed server left behind is recognised because nobody holds `.bumblebee/lock`.
+port of `127.0.0.1` and keeps `{"address": "127.0.0.1:…", "secret"}` in `running/<hash of the save folder's path>` in the settings folder of
+its user, where others can't read it. It is removed at the end; one that a killed server left behind is recognised because nobody holds `.bumblebee/lock`.
 
-`bumblebee send` connects and writes two lines: the secret, and `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
+`bumblebee send` connects and writes the secret as a line. The server answers with the line `bumblebee`; without that within 3 seconds,
+the port belongs to another program now. Then `send` writes `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
 files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
 `{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
 wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer

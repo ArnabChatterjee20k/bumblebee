@@ -4,7 +4,7 @@ use std::io::{ErrorKind, IsTerminal};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use bumblebee_core::{Error, Store};
@@ -124,12 +124,10 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let private_dir = dir.join(".bumblebee");
     let store = match Store::open(&dir) {
-        Err(Error::AlreadyRunning(_)) if sending => {
-            match hand_over(&args, &dir, &private_dir, offered).await? {
-                Handed::Finished => return Ok(()),
-                Handed::Free(store) => store,
-            }
-        }
+        Err(Error::AlreadyRunning(_)) if sending => match hand_over(&args, &dir, offered).await? {
+            Handed::Finished => return Ok(()),
+            Handed::Free(store) => store,
+        },
         opened => opened.map_err(|error| cannot_open(error, &dir))?,
     };
     let save_dir = store.save_dir().to_path_buf();
@@ -174,7 +172,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     let server = Server::new(store, options)?;
 
     // Before the first line, so `send` works as soon as this says it is ready.
-    let _control = control::listen(server.clone(), &private_dir)
+    let _control = control::listen(server.clone(), &save_dir)
         .await
         .inspect_err(|e| eprintln!("`bumblebee send` cannot use this bumblebee: {e}"));
 
@@ -204,21 +202,16 @@ enum Handed {
 }
 
 /// Has the bumblebee that already runs for this folder offer the files, until Ctrl-C.
-async fn hand_over(
-    args: &ServeArgs,
-    dir: &Path,
-    private_dir: &Path,
-    offered: &[PathBuf],
-) -> anyhow::Result<Handed> {
+async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow::Result<Handed> {
     // It may be starting or stopping right now.
-    let mut tries = 0..20;
+    let give_up = Instant::now() + Duration::from_secs(4);
     let handed = loop {
-        if let Some(handed) = control::hand_over(private_dir, offered, args.tls).await? {
+        if let Some(handed) = control::hand_over(dir, offered, args.tls).await? {
             break handed;
         }
         match Store::open(dir) {
             Ok(store) => return Ok(Handed::Free(store)),
-            Err(Error::AlreadyRunning(_)) if tries.next().is_some() => {
+            Err(Error::AlreadyRunning(_)) if Instant::now() < give_up => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             Err(error) => return Err(cannot_open(error, dir)),
