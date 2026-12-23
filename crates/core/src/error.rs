@@ -12,12 +12,15 @@ pub enum Error {
     ChecksumMismatch,
     #[error("the disk is full")]
     DiskFull,
+    /// The name of the folder, not its whole path, because other devices see this.
+    #[error("The save folder “{0}” can’t be reached. If it is on a drive, connect it again.")]
+    SaveFolderMissing(String),
     #[error("bumblebee is already running for {0}")]
     AlreadyRunning(String),
     #[error("file error: {0}")]
     Io(io::Error),
     #[error("database error: {0}")]
-    Database(#[from] rusqlite::Error),
+    Database(rusqlite::Error),
 }
 
 impl From<io::Error> for Error {
@@ -26,5 +29,30 @@ impl From<io::Error> for Error {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Error::DiskFull,
             _ => Error::Io(error),
         }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DiskFull) => Error::DiskFull,
+            _ => Error::Database(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_without_space_means_the_disk_is_full() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t (data BLOB); PRAGMA max_page_count = 3;")
+            .unwrap();
+        let error = db
+            .execute("INSERT INTO t VALUES (zeroblob(100000))", [])
+            .unwrap_err();
+        assert!(matches!(error.into(), Error::DiskFull));
     }
 }
