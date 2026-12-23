@@ -105,12 +105,17 @@ pub fn remember(folder: &Path) -> io::Result<()> {
 
 /// The file that holds the last folder.
 fn memory() -> Option<PathBuf> {
+    Some(settings()?.join("save-folder"))
+}
+
+/// Where bumblebee keeps what belongs to the person and not to one save folder.
+pub fn settings() -> Option<PathBuf> {
     let from = |name| {
         env::var_os(name)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    let folder = from("BUMBLEBEE_CONFIG_DIR").or_else(|| {
+    from("BUMBLEBEE_CONFIG_DIR").or_else(|| {
         let shared = if cfg!(windows) {
             from("APPDATA")
         } else if cfg!(target_os = "macos") {
@@ -119,8 +124,7 @@ fn memory() -> Option<PathBuf> {
             from("XDG_CONFIG_HOME").or_else(|| env::home_dir().map(|home| home.join(".config")))
         };
         Some(shared?.join("bumblebee"))
-    })?;
-    Some(folder.join("save-folder"))
+    })
 }
 
 #[cfg(test)]
