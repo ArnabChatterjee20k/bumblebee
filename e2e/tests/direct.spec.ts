@@ -31,7 +31,7 @@ test("a phone sends a file and a folder directly to another phone", async ({
 
   await phone.chooseFiles(video);
   const question = otherPhone.transfer("video.mp4");
-  await expect(question).toContainText("Anna’s phone wants to send you this");
+  await expect(question).toContainText("Anna’s phone wants to send you video.mp4");
   // Both people see the same number, so nobody sits in between.
   const number = /\d{3} \d{3}/.exec(await question.innerText())?.[0] ?? "no number";
   await expect(phone.transfer("video.mp4")).toContainText(number);
