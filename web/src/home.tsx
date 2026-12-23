@@ -13,7 +13,7 @@ import { SendPanel } from "./send-panel";
 import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
-import { ownName } from "./targets";
+import { listTargets, ownName } from "./targets";
 import { errorText } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
 
@@ -54,7 +54,7 @@ export function Home(props: {
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
   const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
   const incoming = useIncoming(waiting);
-  const directSends = useDirectSends(direct);
+  const directSends = useDirectSends(direct, session?.state ?? null);
   const title = waiting[0] ? `(${waiting.length}) ${waiting[0].text}` : "bumblebee";
   useEffect(() => {
     document.title = title;
@@ -250,7 +250,8 @@ function Transfers(props: {
         <UnfinishedSendCard
           key={unfinished.id}
           unfinished={unfinished}
-          direct={direct}
+          targets={listTargets(state, direct.state.peers)}
+          inServerMode={state !== null}
           onSend={directSends.send}
           onForget={() => directSends.forget(unfinished.id)}
         />

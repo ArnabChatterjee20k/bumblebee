@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
+import type { ServerState } from "./api";
+import type { Direct, OutgoingFile } from "./direct";
 import { directActive } from "./direct-transfers";
 import { howChosen } from "./files";
+import { listTargets, type Target } from "./targets";
 
 /** What this tab was sending directly, so that it can say how to go on after a reload. */
 export interface UnfinishedSend {
   id: string;
-  /** The name of the other device. Its id changes with every connection. */
+  /** The name of the other device. */
   to: string;
+  /** Its key in the list, when the computer knows it. A name can belong to someone else later. */
+  key?: string;
   label: string;
   files: number;
   size: number;
@@ -19,15 +23,25 @@ const KEY = "bumblebee.sending";
 // Not localStorage: another tab must not think that what this one is sending has stopped.
 const load = (): UnfinishedSend[] => JSON.parse(sessionStorage.getItem(KEY) ?? "[]");
 
-export const isSameSend = (kept: UnfinishedSend, { peer, label, files, size }: DirectTransfer) =>
-  kept.to === peer.name && kept.label === label && kept.files === files && kept.size === size;
+export const isSameSend = (a: UnfinishedSend, b: UnfinishedSend) =>
+  a.key === b.key &&
+  (a.key !== undefined || a.to === b.to) &&
+  a.label === b.label &&
+  a.files === b.files &&
+  a.size === b.size;
 
-export function useDirectSends(direct: Direct) {
+/** The device it was going to, only when that is certain. */
+export const findReceiver = ({ key }: UnfinishedSend, targets: Target[]) =>
+  key === undefined ? undefined : targets.find((target) => target.key === key);
+
+export function useDirectSends(direct: Direct, state: ServerState | null) {
   const [kept, setKept] = useState(load);
   const started = useRef(new Set<string>());
   useEffect(() => sessionStorage.setItem(KEY, JSON.stringify(kept)), [kept]);
 
   const { transfers } = direct.state;
+  // They go on while the connect page is shown in place of this one.
+  for (const { id } of transfers) if (kept.some((send) => send.id === id)) started.current.add(id);
   const over = kept
     .filter(({ id }) => {
       const transfer = transfers.find((other) => other.id === id);
@@ -39,6 +53,7 @@ export function useDirectSends(direct: Direct) {
   }, [over.join()]);
 
   const send = async (peerId: string, files: OutgoingFile[]) => {
+    const target = listTargets(state, direct.state.peers).find((it) => it.peerId === peerId);
     await direct.send(peerId, files);
     const transfer = direct.state.transfers.find(
       ({ id, direction, peer }) =>
@@ -47,12 +62,13 @@ export function useDirectSends(direct: Direct) {
     if (!transfer) return;
     started.current.add(transfer.id);
     const { id, peer, label, size } = transfer;
-    const unfinished = {
+    const unfinished: UnfinishedSend = {
       ...{ id, to: peer.name, label, size },
+      key: target?.recipient ? target.key : undefined,
       files: files.length,
       chosenAs: howChosen(files),
     };
-    setKept((kept) => [...kept.filter((earlier) => !isSameSend(earlier, transfer)), unfinished]);
+    setKept((kept) => [...kept.filter((earlier) => !isSameSend(earlier, unfinished)), unfinished]);
   };
 
   return {
