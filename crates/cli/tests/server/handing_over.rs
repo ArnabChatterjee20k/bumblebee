@@ -105,7 +105,11 @@ fn problems_with_handing_over_are_explained() {
         assert!(!output.status.success());
         String::from_utf8(output.stderr).unwrap()
     };
-    assert!(fails(&["send", "/no/such/file"]).contains("/no/such/file"));
+    // Windows adds a drive and turns the slashes around.
+    let missing = Path::new("no").join("such").join("file");
+    let problem = fails(&["send", missing.to_str().unwrap()]);
+    assert!(problem.contains("cannot read"), "{problem}");
+    assert!(problem.contains(missing.to_str().unwrap()), "{problem}");
     assert!(fails(&["send", letter.to_str().unwrap(), "--tls"]).contains("without --tls"));
 }
 
