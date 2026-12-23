@@ -109,7 +109,13 @@ copy of it with the peer's `address`, when given.
 
 One ordered, reliable data channel `control` (JSON text) and one `data` (binary). The sending device makes the offer. No STUN or TURN: files never leave the local network.
 
-`data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver.
+A link is two WebRTC connections, lane 0 and lane 1. Each has its own `data` channel; `control` is on lane 0. All channels are negotiated: on lane 0 `control` is id 0 and `data` is id 1, on lane 1 `data` is id 0.
+
+Signals for it are `{"connection": "<random id>", "lane": 0|1, "confirms": true, "description"|"candidate"}`.
+
+`data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver. Every message starts with its place in the stream (u32, little-endian), counted over both lanes.
+
+The receiver answers on the same `data` channel with text: the number of bytes of all messages that arrived on it, after every 128 KiB. The sender keeps at most 512 KiB per lane unconfirmed, because browsers drop their own packets when given more. Both do so only when the other side's signals say `confirms`; pages of an earlier version don't, and work without it.
 
 `control` messages:
 

@@ -5,7 +5,7 @@ import { DirectMode } from "./direct";
 import type { DirectTransfer } from "./index";
 import { withAddress } from "./lane";
 import { Store } from "./store";
-import { FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
+import { FakeChannel, FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
 
 // Only a hang should fail a test, never a slow machine.
 vi.setConfig({ testTimeout: 60_000 });
@@ -245,6 +245,26 @@ test("a browser that cannot start a connection gets another chance, then plain w
   await eventually(() => phone.is("failed"));
   expect(phone.first().message).toMatch(/could not start a direct connection/);
 });
+
+test("little is on its way at once, so that the browser does not drop packets", async () => {
+  FakeChannel.mostUnconfirmed = 0;
+  await sendBig();
+  expect(FakeChannel.mostUnconfirmed).toBeLessThanOrEqual((512 + 64) * 1024);
+});
+
+test("a page of the version before, which does not confirm, still gets everything", async () => {
+  server.earlierVersion = true;
+  await sendBig();
+});
+
+async function sendBig(): Promise<void> {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 2.5 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("done"));
+  expect(downloads[0]?.content.size).toBe(2.5 * CHUNK_SIZE);
+}
 
 test("a browser without WebRTC", async () => {
   const { phone, tabletId } = await twoDevices();
