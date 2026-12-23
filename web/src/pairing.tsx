@@ -58,7 +58,9 @@ export function Pairing(props: {
               maxLength={12}
               autocomplete="off"
               autocapitalize="off"
-              inputMode="numeric"
+              // In lower case it would be set as a property, where the text "off" means on.
+              autoCorrect="off"
+              spellcheck={false}
               aria-describedby={`${id}-hint ${id}-problem`}
               aria-invalid={problem !== null}
               onInput={(event) => setPin(event.currentTarget.value)}

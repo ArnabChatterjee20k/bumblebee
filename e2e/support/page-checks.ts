@@ -1,0 +1,89 @@
+import type { Page } from "@playwright/test";
+
+declare global {
+  interface Window {
+    /** Bytes of files this page has put on direct connections. */
+    sentDirectly: number;
+    /** From this many bytes on, direct connections stand still. */
+    directLimit: number;
+    letDirectGoOn: () => void;
+  }
+}
+
+/** How the page learns that it is not connected yet, or that a PIN was wrong. */
+const EXPECTED =
+  /Failed to load resource: .* status of (401|403)|WebSocket .* HTTP Authentication failed/;
+/** What browsers write themselves when the network or the server is gone, or can't save. */
+const CONNECTION_LOST = /Failed to load resource: (net::|.* status of 500)|WebSocket connection to/;
+
+/** Collects everything that must not happen on any page. */
+export async function watchPage(
+  page: Page,
+  connectionLossExpected: boolean,
+  problems: string[],
+): Promise<void> {
+  page.on("pageerror", (error) => problems.push(`Page error: ${error.stack ?? error.message}`));
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const text = message.text();
+    if (EXPECTED.test(text) || (connectionLossExpected && CONNECTION_LOST.test(text))) return;
+    problems.push(`Console error: ${text}`);
+  });
+  await page.addInitScript(controlDirectBytes);
+  await page.addInitScript(reportSidewaysScrolling);
+}
+
+// The functions below run in the page.
+
+/** A stalled network at an exact place, however fast or busy this computer is. */
+function controlDirectBytes(): void {
+  window.sentDirectly = 0;
+  window.directLimit = Number.POSITIVE_INFINITY;
+  const { send } = RTCDataChannel.prototype;
+  const waiting: { channel: RTCDataChannel; data: never }[] = [];
+  RTCDataChannel.prototype.send = function (this: RTCDataChannel, data: never) {
+    window.sentDirectly += (data as ArrayBufferView).byteLength ?? 0;
+    const passes = waiting.length === 0 && window.sentDirectly <= window.directLimit;
+    if (typeof data === "string" || passes) send.call(this, data);
+    else waiting.push({ channel: this, data });
+  } as typeof send;
+  const goOn = () => {
+    for (let next = waiting[0]; next; next = waiting[0]) {
+      const { channel, data } = next;
+      // Browsers close a channel that is given too much at once.
+      if (channel.readyState === "open" && channel.bufferedAmount > 4_000_000)
+        return void setTimeout(goOn, 5);
+      if (channel.readyState === "open") send.call(channel, data);
+      waiting.shift();
+    }
+  };
+  window.letDirectGoOn = () => {
+    window.directLimit = Number.POSITIVE_INFINITY;
+    goOn();
+  };
+}
+
+/** Looks after every change, because the widest moment is rarely the last one. */
+function reportSidewaysScrolling(): void {
+  const reported = new Set<string>();
+  let planned = false;
+  const look = () => {
+    planned = false;
+    for (const area of [document.documentElement, ...document.querySelectorAll("dialog[open]")]) {
+      if (area.scrollWidth <= area.clientWidth) continue;
+      const right = area.getBoundingClientRect().left + area.clientWidth;
+      const wide = [...area.querySelectorAll("*")].filter(
+        (element) => element.getBoundingClientRect().right > right + 0.5,
+      );
+      const what = wide.map((element) => `${element.tagName}.${element.className}`).join(", ");
+      if (reported.has(what)) continue;
+      reported.add(what);
+      console.error(`Wider than the screen (${area.scrollWidth} > ${area.clientWidth}): ${what}`);
+    }
+  };
+  new MutationObserver(() => {
+    if (planned) return;
+    planned = true;
+    requestAnimationFrame(look);
+  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+}

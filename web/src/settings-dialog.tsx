@@ -70,6 +70,7 @@ function PinSetting(props: {
         value={props.pin ?? ""}
         action={props.pin ? "Change" : "Turn on"}
         maxLength={MAX_PIN}
+        exact
         onSubmit={(pin) => props.onChange(checkPin(pin))}
       />
       {props.pin && (
@@ -110,7 +111,10 @@ function ConnectedDevices({ session, state }: { session: Session; state: ServerS
   const others = state.devices.filter(({ id }) => id !== state.me.id);
   const forget = (id: string) =>
     forgetDevice(id)
-      .then(() => session.refresh())
+      .then(() => {
+        setProblem(null);
+        return session.refresh();
+      })
       .catch((error) => setProblem(errorText(error)));
   return (
     <DeviceRows
@@ -131,7 +135,12 @@ function RememberedDevices({ direct }: { direct: Direct }) {
       empty="None are here right now."
       devices={direct.state.peers.filter(({ paired }) => paired)}
       problem={problem}
-      onForget={(id) => direct.unpair(id).catch((error) => setProblem(errorText(error)))}
+      onForget={(id) =>
+        direct.unpair(id).then(
+          () => setProblem(null),
+          (error) => setProblem(errorText(error)),
+        )
+      }
     />
   );
 }

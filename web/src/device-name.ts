@@ -39,7 +39,7 @@ export function guessName(userAgent = navigator.userAgent, random = Math.random(
 }
 
 /** The page is open on the computer that runs bumblebee. */
-export const onComputer = () => /^(localhost|127\.|\[::1\])/.test(location.hostname);
+export const onComputer = () => /^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(location.hostname);
 
 /** The name chosen earlier, or a guess that is then kept. */
 export function loadName(computer?: string): string {
