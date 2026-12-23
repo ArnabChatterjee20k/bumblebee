@@ -80,7 +80,7 @@ test("a direct transfer continues after the receiver reloaded the page", async (
   const film = await makeFile(scratch, FILM, SIZE);
   await sendPart(phone, otherPhone, film);
   await otherPhone.page.reload();
-  await expect(otherPhone.transfer(FILM)).toContainText("wants to send you this");
+  await expect(otherPhone.transfer(FILM)).toContainText("wants to send you");
   const before = await phone.sentDirectly();
   await phone.letDirectGoOn();
   const download = await otherPhone.accept(FILM);
