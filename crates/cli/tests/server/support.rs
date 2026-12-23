@@ -25,7 +25,7 @@ pub struct Device {
 }
 
 pub fn command(arguments: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_bumblebee"));
+    let mut command = Command::new(std::env::var("BIN").unwrap());
     command
         // Tests must not depend on, or change, what the person running them chose.
         .env("BUMBLEBEE_CONFIG_DIR", env!("CARGO_TARGET_TMPDIR"))
