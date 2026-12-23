@@ -8,6 +8,7 @@ import { watchPage } from "../support/page-checks";
 
 const CHROME = "com.android.chrome";
 const run = promisify(execFile);
+export const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** Something on the screen, of any app. */
 interface Item {
@@ -98,14 +99,110 @@ export class AndroidPhone {
     });
   }
 
-  async describeScreen(title: string): Promise<void> {
-    const items = await this.screen();
-    console.log(
-      `--- ${title}\n${items
-        .filter(({ text, about, id }) => text || about || id)
-        .map((i) => `${i.app} | ${i.id} | ${i.text} | ${i.about} | ${i.x},${i.y}`)
-        .join("\n")}`,
-    );
+  /** What can be read on the screen, line by line. */
+  async readScreen(): Promise<string> {
+    const lines = (await this.screen()).map(({ text, about }) => text || about);
+    return lines.filter(Boolean).join("\n");
+  }
+
+  /** Waits for something with one of these texts and taps it. */
+  async tap(...texts: string[]): Promise<void> {
+    const { x, y } = await this.find(...texts);
+    await this.shell(`input tap ${x} ${y}`);
+  }
+
+  async holdDown(text: string): Promise<void> {
+    const { x, y } = await this.find(text);
+    await this.shell(`input swipe ${x} ${y} ${x} ${y} 1000`);
+  }
+
+  private async find(...texts: string[]): Promise<Item> {
+    const wanted = texts.map((text) => text.toLowerCase());
+    let found: Item | undefined;
+    await expect(async () => {
+      found = (await this.screen()).find((item) =>
+        [item.text, item.about].some((text) => text && wanted.includes(text.toLowerCase())),
+      );
+      expect(found, `“${texts.join("” or “")}” on the screen`).toBeDefined();
+    }).toPass({ timeout: 30_000 });
+    return found as Item;
+  }
+
+  /** Taps “Choose files” and picks these from the phone's Downloads. */
+  async chooseFiles(names: string[]): Promise<void> {
+    await this.device.page.getByRole("button", { name: "Choose files", exact: true }).click();
+    // Chrome asks for the camera first, because one could also take a photo now.
+    await this.tap("Don’t allow");
+    await this.tap("Show roots");
+    await this.tap("Downloads");
+    const [first = "", ...others] = names;
+    await this.holdDown(first);
+    for (const name of others) await this.tap(name);
+    await this.tap("Select", "Open");
+  }
+
+  /** Taps “Choose folder” and picks a folder in the phone's Pictures. */
+  async chooseFolder(name: string): Promise<void> {
+    await this.device.page.getByRole("button", { name: "Choose folder", exact: true }).click();
+    await wait(4000);
+    console.log(`--- folder picker\n${await this.readScreen()}`);
+    await this.tap("Show roots");
+    await wait(1000);
+    console.log(`--- roots\n${await this.readScreen()}`);
+    await this.tap(await this.shell("getprop ro.product.model"));
+    await this.tap("Pictures");
+    await this.tap(name);
+    await wait(1000);
+    console.log(`--- in folder\n${await this.readScreen()}`);
+    await this.tap("Use this folder");
+    await this.tap("Allow");
+    await wait(2000);
+    console.log(`--- allowed\n${await this.readScreen()}`);
+  }
+
+  /** SHA-256 of a file on the phone, once it is there under its own name. */
+  async hashDownload(name: string, timeout = 60_000): Promise<string> {
+    let hash = "";
+    await expect(async () => {
+      hash = (await this.shell(`sha256sum '/sdcard/Download/${name}'`)).split(" ")[0] ?? "";
+    }).toPass({ timeout });
+    return hash;
+  }
+
+  /**
+   * Leaves the page as a person does, and comes back. Nothing is connected to Chrome meanwhile,
+   * because that alone could keep the page awake.
+   */
+  async away(how: "screen off" | "another app", meanwhile: () => Promise<void>): Promise<void> {
+    const { name, page } = this.device;
+    await page.evaluate(() => {
+      document.addEventListener("visibilitychange", () => {
+        document.documentElement.dataset.wasHidden = "yes";
+      });
+    });
+    await this.disconnect();
+    if (how === "screen off") {
+      await this.shell("input keyevent KEYCODE_SLEEP");
+      await expect
+        .poll(() => this.shell("dumpsys power | grep mWakefulness="))
+        .toMatch(/Asleep|Dozing/);
+    } else {
+      await this.shell("am start -a android.settings.SETTINGS");
+    }
+    await meanwhile();
+    if (how === "screen off") {
+      await this.wake();
+    } else {
+      await this.shell(
+        `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${CHROME}`,
+      );
+    }
+    this.current = new Device(await this.connect(), name);
+    await expect(this.current.page.locator("html")).toHaveAttribute("data-was-hidden", "yes");
+  }
+
+  async wake(): Promise<void> {
+    await this.shell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard");
   }
 
   async screenshot(folder: string, name: string): Promise<void> {

@@ -16,7 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  IMAGE: system-images;android-36;google_apis;x86_64
+  IMAGE: system-images;android-37.2;google_apis;x86_64
   ANDROID_AVD_HOME: /home/runner/avd
 
 jobs:
@@ -37,7 +37,6 @@ jobs:
       - name: Start the emulator
         run: |
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-          "$sdk/sdkmanager" --list 2>/dev/null | grep 'system-images.*google_apis.*x86_64' | sort -u || true
           (yes || true) | "$sdk/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_7
