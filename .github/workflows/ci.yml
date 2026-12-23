@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'fix-*']
 
 permissions:
   contents: read
@@ -11,7 +11,7 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   # On main, let every commit finish.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,6 +29,18 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+
+  # On its own, so a failing web test does not hide what the other jobs would say.
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
       - run: npm run build
       - uses: actions/upload-artifact@v7
         with:
@@ -39,7 +51,7 @@ jobs:
 
   rust:
     # The binary contains the page, so it is built with the real one.
-    needs: web
+    needs: page
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +73,7 @@ jobs:
       - run: cargo test --workspace --locked
 
   e2e:
-    needs: web
+    needs: page
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -92,7 +104,7 @@ jobs:
 
   speed:
     # For information. Runners are too uneven to fail a change on.
-    needs: web
+    needs: page
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
