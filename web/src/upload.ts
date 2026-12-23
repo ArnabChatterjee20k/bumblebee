@@ -56,7 +56,9 @@ export function* batches(missing: Missing, sizes: number[]): Generator<Piece[]> 
   if (batch.length > 0) yield batch;
 }
 
-const hasChunks = (missing: Missing) => missing.some(([, chunks]) => chunks.length > 0);
+/** All data has arrived, but saving a file under its name failed. */
+const isUnsaved = (missing: Missing) =>
+  missing.length > 0 && missing.every(([, chunks]) => chunks.length === 0);
 
 const totalLength = (pieces: Piece[]) => pieces.reduce((sum, piece) => sum + piece.length, 0);
 
@@ -145,11 +147,11 @@ export class Upload extends Observable {
           : await this.begin();
         if (signal.aborted) return;
         this.stored = this.size - this.bytesIn(missing);
-        if (!transfer.complete && !hasChunks(missing)) {
-          // Saving a file under its name failed. Beginning again makes the server retry that.
+        if (isUnsaved(missing)) {
+          // Beginning again makes the server retry that.
           ({ transfer, missing } = await this.begin());
           if (signal.aborted) return;
-          if (!transfer.complete && !hasChunks(missing)) {
+          if (isUnsaved(missing)) {
             throw new ApiError(500, "internal", "The computer could not save the files yet.");
           }
         }
@@ -159,7 +161,10 @@ export class Upload extends Observable {
           return this.set("done");
         }
         this.set("sending");
-        await this.sendAll(missing, signal);
+        // Nothing missing: the last file is being finished right now. Beginning again at that moment
+        // could send everything a second time.
+        if (missing.length === 0) await sleep(500, signal);
+        else await this.sendAll(missing, signal);
       } catch (error) {
         if (signal.aborted) return;
         if (!this.canRetry(error)) return;

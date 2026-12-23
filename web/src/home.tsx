@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
-import { getSettings, type Settings } from "./api";
+import { getSettings, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus } from "./direct-transfers";
 import { Icon } from "./icons";
@@ -101,8 +101,15 @@ function Transfers(props: { session: Session | null; direct: Direct; saveDir: st
   const state = session?.state ?? null;
   const uploads = session?.uploads ?? [];
   const uploading = new Set(uploads.map((upload) => upload.transfer?.id));
+  // The computer may list a transfer before its answer tells this page the id.
+  const isBeginning = ({ sender, complete, files, size }: Transfer) =>
+    sender === state?.me.id &&
+    !complete &&
+    uploads.some((upload) => {
+      return !upload.transfer && upload.files.length === files && upload.size === size;
+    });
   const others = (state?.transfers ?? [])
-    .filter((transfer) => !uploading.has(transfer.id))
+    .filter((transfer) => !uploading.has(transfer.id) && !isBeginning(transfer))
     .sort((a, b) => b.created - a.created);
   const directTransfers = direct.state.transfers;
 

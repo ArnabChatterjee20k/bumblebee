@@ -232,6 +232,24 @@ test("a file that could not be saved is tried again with pauses, until it works"
   }
 });
 
+test("a transfer that is just being finished is not begun a second time", async () => {
+  const { server, upload } = setup([file("a", 10)]);
+  const { getTransfer } = server.calls;
+  let asked = 0;
+  server.errors = [lost()];
+  server.calls.getTransfer = async (...args) => {
+    // The computer looked at the transfer just before the last piece was done, and at what is
+    // missing just after.
+    if (++asked === 1) return { transfer: { id: "t1", complete: false } as Transfer, missing: [] };
+    server.received.add("0:0");
+    return getTransfer(...args);
+  };
+  await upload.start();
+  expect(upload.status).toBe("done");
+  expect(server.begun).toBe(1);
+  expect(server.requests).toEqual([]);
+});
+
 test.each(["cancel", "pause, cancel", "pause, answer, cancel"])(
   "a transfer whose id arrives late is deleted: %s",
   async (steps) => {
