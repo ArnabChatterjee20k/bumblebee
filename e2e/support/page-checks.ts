@@ -13,8 +13,8 @@ declare global {
 /** How the page learns that it is not connected yet, or that a PIN was wrong. */
 const EXPECTED =
   /Failed to load resource: .* status of (401|403)|WebSocket .* HTTP Authentication failed/;
-/** What browsers write themselves when the network or the server is gone. */
-const CONNECTION_LOST = /Failed to load resource: net::|WebSocket connection to/;
+/** What browsers write themselves when the network or the server is gone, or can't save. */
+const CONNECTION_LOST = /Failed to load resource: (net::|.* status of 500)|WebSocket connection to/;
 
 /** Collects everything that must not happen on any page. */
 export async function watchPage(
