@@ -7,6 +7,7 @@ import { DirectCard, directActive, directStatus, UnfinishedSendCard } from "./di
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
 import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
+import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
 import { SendPanel } from "./send-panel";
@@ -29,6 +30,7 @@ export function Home(props: {
   const { session, direct, name } = props;
   useChanges(session);
   useChanges(direct);
+  useKnownDevices(direct.state.peers);
   const [open, setOpen] = useState<"add" | "settings" | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsProblem, setSettingsProblem] = useState<string | null>(null);
