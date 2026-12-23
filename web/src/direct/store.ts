@@ -123,6 +123,12 @@ export class Store {
     });
   }
 
+  markDownloaded(id: string, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store, record) =>
+      store("transfers").put({ ...record, updated: Date.now(), downloaded: true }),
+    );
+  }
+
   forget(id: string, owner: string): Promise<void> {
     return this.writeAsOwner(id, owner, (store) => {
       store("transfers").delete(id);
@@ -172,12 +178,12 @@ export class Store {
   private writeAsOwner(
     id: string,
     owner: string,
-    change: (store: (name: string) => IDBObjectStore) => void,
+    change: (store: (name: string) => IDBObjectStore, record: TransferRecord) => void,
   ): Promise<void> {
     return this.write(["transfers", "saved", "chunks"], (store) => {
       const request: IDBRequest<TransferRecord | undefined> = store("transfers").get(id);
       request.onsuccess = () => {
-        if (request.result?.owner === owner) change(store);
+        if (request.result?.owner === owner) change(store, request.result);
       };
     });
   }

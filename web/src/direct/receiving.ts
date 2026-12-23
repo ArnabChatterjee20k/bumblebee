@@ -141,7 +141,13 @@ export class Receiving extends Session {
     if (this.stage === "saving") control.send(await this.acceptance(control, []));
     if (this.stage === "saving" || this.ended) return;
     // First take over, then look: from now on nobody else deletes what is here.
-    await this.remember({ downloaded: false });
+    await this.store.putTransfer({
+      id: this.id,
+      reconnect: this.reconnectKey,
+      owner: this.owner,
+      updated: Date.now(),
+      downloaded: false,
+    });
     const missing = await this.findMissing();
     const acceptance = await this.acceptance(control, missing);
     if (this.control !== control) return;
@@ -171,11 +177,6 @@ export class Receiving extends Session {
     if (this.paused) control.send({ type: "pause" });
     if (this.folder) for (const file of this.files.keys()) this.saveIfComplete(file);
     if (this.remaining.size === 0) this.allStored();
-  }
-
-  private remember({ downloaded }: { downloaded: boolean }): Promise<void> {
-    const { id, reconnectKey: reconnect, owner } = this;
-    return this.store.putTransfer({ id, reconnect, owner, downloaded, updated: Date.now() });
   }
 
   private async acceptance(control: ControlStream, missing: Missing): Promise<Control> {
@@ -233,7 +234,7 @@ export class Receiving extends Session {
       const { content, name } = await this.collect();
       if (this.ended) return;
       this.releaseDownload = this.download(content, name);
-      await this.remember({ downloaded: true });
+      await this.store.markDownloaded(this.id, this.owner);
     }
     if (this.ended) return;
     this.transferred = this.size;
