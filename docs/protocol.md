@@ -54,6 +54,10 @@ another; see [below](#handing-files-to-a-running-server).
 - `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}]}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner.
+- `POST /api/reachable` `{"address": "http://192.168.1.5:7878"}` → `{"answers": bool}`: whether bumblebee runs there in server mode.
+  The server asks that address for `/api/info`, follows no redirects, and says nothing else about it; every no takes 3 seconds.
+  `invalid` for anything but http and a private IPv4 address, so for names and https the page can't know. At most 10 questions a
+  minute per address and 30 in total, then `too_many_attempts`.
 - `PUT /api/me` `{"name"}` → `Device`. Renames this device; the name is cleaned as when pairing.
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
