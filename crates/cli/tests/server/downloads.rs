@@ -66,9 +66,13 @@ async fn a_file_downloads_whole_or_in_parts() {
     assert!(whole == big);
     let disposition = headers["content-disposition"].to_str().unwrap();
     assert!(disposition.starts_with("attachment; filename=\""));
-    assert!(disposition.ends_with(
-        "filename*=UTF-8''%E0%A4%A8%E0%A4%AE%E0%A4%B8%E0%A5%8D%E0%A4%A4%E0%A5%87%20%221%22.html"
-    ));
+    // Windows allows no quotes in names, so they were replaced when the file arrived.
+    let one = if cfg!(windows) { "_1_" } else { "%221%22" };
+    let name = format!("%E0%A4%A8%E0%A4%AE%E0%A4%B8%E0%A5%8D%E0%A4%A4%E0%A5%87%20{one}.html");
+    assert!(
+        disposition.ends_with(&format!("filename*=UTF-8''{name}")),
+        "{disposition}"
+    );
     assert_eq!(headers["content-type"], "text/html");
     assert_eq!(headers["x-content-type-options"], "nosniff");
     let missing = device.get(&format!("/api/transfers/{id}/files/1")).await;
