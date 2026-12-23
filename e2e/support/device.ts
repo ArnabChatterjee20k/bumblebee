@@ -110,10 +110,11 @@ export class Device {
     await expect(this.page.getByRole("dialog")).toHaveCount(0);
   }
 
-  /** What this page sends directly stands still after this many bytes. */
+  /** What this page sends directly stands still after this many more bytes. */
   async stallDirectAfter(bytes: number): Promise<void> {
-    await this.page.evaluate((limit) => {
-      window.directLimit = limit;
+    await this.page.evaluate((more) => {
+      window.letDirectGoOn();
+      window.directLimit = window.sentDirectly + more;
     }, bytes);
   }
 
