@@ -30,7 +30,8 @@ another; see [below](#handing-files-to-a-running-server).
   that kind is tried, the one for this folder first.
 - A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
-  whole upload or download takes does not matter, and a download may pause.
+  whole upload or download takes does not matter, and a download may pause. An answer with a
+  file or zip ends its connection, and counts as downloaded when the browser has closed it.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -56,7 +57,7 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   this computer), or nothing when the PIN is off. With a valid session already, a correct owner
   token upgrades that device; otherwise the existing device is returned.
   At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
-  random bits, new on every start, and keep working meanwhile.
+  random bits, new on every start, and keep working meanwhile. The join token is made of digits, which keeps the QR code small.
 - `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner. `saveProblem` is a sentence for the owner, null for
@@ -163,5 +164,7 @@ its user, where others can't read it. It is removed at the end; one that a kille
 the port belongs to another program now. Then `send` writes `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
 files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
 `{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
-wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+wrong secret gets no answer. After that the server sends a line for each thing worth telling: `{"line": "<text>"}` when a device has
+downloaded the files, `{"invitationChanged": {…}}` with the new PIN and links, and `{"removed": "<text>"}`, the last one, when someone
+removed the files on the page. Both sides are the same program, so this may change with any version; a `send` that gets no answer
 it understands says that bumblebee is already running.

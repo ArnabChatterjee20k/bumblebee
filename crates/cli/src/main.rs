@@ -3,18 +3,22 @@
 use std::io::{ErrorKind, IsTerminal};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use bumblebee_core::{Computer, Error, Store};
+use bumblebee_server::control::News;
 use bumblebee_server::discovery::Discovery;
-use bumblebee_server::http::{self, Invitation, Offer, Options, PinChoice, Server};
+use bumblebee_server::event::{Event, tidy};
+use bumblebee_server::http::{self, Invitation, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
+use bumblebee_server::screen::{Screen, Start};
 use bumblebee_server::{auth, control, network};
 use clap::{Args, Parser, Subcommand};
-use qrcode::render::unicode::Dense1x2;
 use tokio::net::TcpListener;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const PORT: u16 = 7878;
 
@@ -84,7 +88,14 @@ fn main() -> ExitCode {
     let result = runtime.block_on(async {
         match cli.command {
             Command::Serve(options) => serve(options, &[]).await,
-            Command::Send { paths, options } => serve(options, &paths).await,
+            Command::Send { paths, options } => {
+                for path in &paths {
+                    if let Ok(false) = path.try_exists() {
+                        bail!("There is no file or folder called {}.", path.display());
+                    }
+                }
+                serve(options, &paths).await
+            }
             Command::Introduce {
                 port,
                 bind,
@@ -178,22 +189,99 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         .await
         .inspect_err(|e| eprintln!("`bumblebee send` cannot use this bumblebee: {e}"));
 
-    println!("\nbumblebee is ready.\n");
-    show_invitation(&server.invitation()?, args.no_qr)?;
     let hint = if chosen_now {
         ""
     } else {
         "  (change with --dir)"
     };
-    println!("  Files are saved in: {}{hint}", save_dir.display());
-    if let Some(offer) = offer {
-        show_offer(&offer);
-    }
-    println!("\nPress Ctrl-C to stop.");
+    let start = Start {
+        title: "bumblebee is ready.".into(),
+        saved_in: Some(format!("{}{hint}", save_dir.display())),
+        offer,
+        unused: Vec::new(),
+        how_to_stop: match sending {
+            true => "It says below when someone has downloaded your files. Press Ctrl-C to stop.",
+            false => "Press Ctrl-C to stop.",
+        },
+    };
+    let screen = Screen::new(!args.no_qr);
+    let events = server.events();
+    let invitation = server.invitation()?;
+    screen.start(&invitation, &start);
 
-    network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
+    // On its own thread, because a terminal can hold up whoever writes to it.
+    let (over, nothing_left) = tokio::sync::oneshot::channel();
+    let watched = server.clone();
+    std::thread::spawn(move || {
+        report(&screen, &watched, events, invitation, sending);
+        let _ = over.send(());
+    });
+    let stop = async {
+        tokio::select! {
+            () = stop_signal() => {}
+            _ = nothing_left => {}
+        }
+    };
+    network::serve(listener, tls, server.clone().routes(), stop).await;
     server.leave_network();
     Ok(())
+}
+
+/// Shows what happens. When `sending`, returns once nothing is offered any more and no transfer is
+/// running.
+fn report(
+    screen: &Screen,
+    server: &Server,
+    mut events: Receiver<Event>,
+    mut shown: Invitation,
+    sending: bool,
+) {
+    let mut stops_when_idle = false;
+    loop {
+        if stops_when_idle && events.is_empty() {
+            if server.is_busy() {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            screen.line(&"All transfers are finished, so bumblebee stops");
+            return;
+        }
+        let event = match events.blocking_recv() {
+            // After missing some, this is the one that matters.
+            Err(RecvError::Lagged(_)) => Event::InvitationChanged,
+            Err(RecvError::Closed) => return,
+            Ok(event) => event,
+        };
+        if matches!(event, Event::InvitationChanged) {
+            if let Ok(invitation) = server.invitation()
+                && invitation != shown
+            {
+                screen.invitation_changed(&invitation);
+                shown = invitation;
+            }
+            continue;
+        }
+        screen.line(&event);
+        if matches!(event, Event::Offered { .. }) {
+            stops_when_idle = false;
+        }
+        if sending && matches!(event, Event::Removed { .. } | Event::Withdrawn { .. }) {
+            match server.offered() {
+                Ok(left) if left.is_empty() && server.is_busy() => {
+                    stops_when_idle = true;
+                    screen.line(
+                        &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
+                    );
+                }
+                Ok(left) if left.is_empty() => {
+                    screen.line(&"Nothing is offered any more, so bumblebee stops");
+                    return;
+                }
+                Ok(left) => screen.line(&format!("Still offered: {}", tidy(&left.join(", ")))),
+                Err(_) => {}
+            }
+        }
+    }
 }
 
 enum Handed {
@@ -207,7 +295,7 @@ enum Handed {
 async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow::Result<Handed> {
     // It may be starting or stopping right now.
     let give_up = Instant::now() + Duration::from_secs(4);
-    let handed = loop {
+    let mut handed = loop {
         if let Some(handed) = control::hand_over(dir, offered, args.tls).await? {
             break handed;
         }
@@ -219,52 +307,44 @@ async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow:
             Err(error) => return Err(cannot_open(error, dir)),
         }
     };
-    let folder = std::path::absolute(dir)?;
-    println!(
-        "\nbumblebee is already running for {}, and offers your files.\n",
-        folder.display()
-    );
-    show_invitation(&handed.invitation, args.no_qr)?;
-    show_offer(&handed.offer);
-    let unused: Vec<&str> = [
+    let unused = [
         ("--port", args.port.is_some()),
         ("--pin", args.pin.is_some()),
         ("--no-pin", args.no_pin),
         ("--name", args.name.is_some()),
         ("--no-discovery", args.no_discovery),
-    ]
-    .into_iter()
-    .filter_map(|(flag, given)| given.then_some(flag))
-    .collect();
-    if !unused.is_empty() {
-        let unused = unused.join(" and ");
-        println!("  Not used:           {unused}, because it keeps its own settings");
-    }
-    println!("\nPress Ctrl-C to stop offering them.");
-    tokio::select! {
-        () = stop_signal() => Ok(Handed::Finished),
-        () = handed.ended() => bail!("the other bumblebee stopped, so your files are no longer offered"),
-    }
-}
-
-fn show_invitation(invitation: &Invitation, no_qr: bool) -> anyhow::Result<()> {
-    let link = &invitation.join_link;
-    println!("  On this computer:   {}", invitation.owner_link);
-    println!("  On another device:  {link}");
-    if !no_qr {
-        println!("\n{}\n", terminal_qr(link)?);
-    }
-    match &invitation.pin {
-        Some(pin) => println!("  PIN:                {pin}"),
-        None => println!("  PIN:                off, anyone on this network can connect"),
-    }
-    Ok(())
-}
-
-fn show_offer(offer: &Offer) {
-    println!("  Offering:           {offer}");
-    for path in &offer.skipped {
-        println!("  Skipped:            {path}");
+    ];
+    let folder = std::path::absolute(dir)?;
+    let start = Start {
+        title: format!(
+            "bumblebee is already running for {}, and offers your files.",
+            folder.display()
+        ),
+        saved_in: None,
+        offer: Some(handed.offer.clone()),
+        unused: unused
+            .into_iter()
+            .filter_map(|(option, given)| given.then_some(option))
+            .collect(),
+        how_to_stop: "It says below when someone has downloaded them. Press Ctrl-C to stop offering them.",
+    };
+    let screen = Screen::new(!args.no_qr);
+    screen.start(&handed.invitation, &start);
+    let mut stop = pin!(stop_signal());
+    loop {
+        let news = tokio::select! {
+            () = &mut stop => return Ok(Handed::Finished),
+            news = handed.news() => news,
+        };
+        match news {
+            Some(News::Line(line)) => screen.line(&line),
+            Some(News::InvitationChanged(invitation)) => screen.invitation_changed(&invitation),
+            Some(News::Removed(line)) => {
+                screen.line(&line);
+                return Ok(Handed::Finished);
+            }
+            None => bail!("the other bumblebee stopped, so your files are no longer offered"),
+        }
     }
 }
 
@@ -281,11 +361,46 @@ fn ask_for_folder(can_ask: bool) -> anyhow::Result<Option<PathBuf>> {
 
 async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()> {
     let listener = listen(address).await?;
-    println!(
-        "bumblebee introduces devices on http://{}",
-        listener.local_addr()?
-    );
-    println!("Press Ctrl-C to stop.");
+    let port = listener.local_addr()?.port();
+    println!("\nbumblebee introduces devices to each other, and never sees their files.\n");
+    let everywhere = address.ip().is_unspecified();
+    if everywhere || address.ip().is_loopback() {
+        let here = match everywhere {
+            true => Ipv4Addr::LOCALHOST.into(),
+            false => address.ip(),
+        };
+        println!(
+            "  On this computer:   http://{}",
+            SocketAddr::new(here, port)
+        );
+    }
+    let others = match everywhere {
+        // Only the likeliest, as in `serve`: others can be networks inside this computer, such as
+        // Docker's.
+        true => network::local_addresses()
+            .into_iter()
+            .take(1)
+            .map(IpAddr::V4)
+            .collect(),
+        false => vec![address.ip()],
+    };
+    for other in others.into_iter().filter(|other| !other.is_loopback()) {
+        println!(
+            "  On another device:  http://{}",
+            SocketAddr::new(other, port)
+        );
+    }
+    let reach = match address.ip().is_loopback() {
+        true => {
+            "This address works only on this computer. For other devices, leave out --bind, or put a proxy with https in front."
+        }
+        false => {
+            "These addresses work in your own network. For devices elsewhere, it needs a public address with https."
+        }
+    };
+    println!("\n{reach}");
+    println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
+    println!("\nPress Ctrl-C to stop.");
     let routes = http::introducer_routes(trust_proxy);
     network::serve(listener, None, routes, stop_signal()).await;
     Ok(())
@@ -296,6 +411,10 @@ fn cannot_open(error: Error, dir: &Path) -> anyhow::Error {
         Error::AlreadyRunning(_) => {
             anyhow::anyhow!("{error}.\nStop it first, or use another folder with --dir.")
         }
+        Error::Io(error) => anyhow::anyhow!(
+            "{}. Choose another folder with --dir",
+            save_folder::explain(dir, &error)
+        ),
         error => anyhow::Error::new(error).context(format!("cannot use {}", dir.display())),
     }
 }
@@ -335,16 +454,6 @@ fn cannot_listen(error: std::io::Error, port: u16) -> anyhow::Error {
         ),
         _ => anyhow::Error::new(error).context(format!("cannot listen on port {port}")),
     }
-}
-
-fn terminal_qr(link: &str) -> std::io::Result<String> {
-    let code = http::qr_code(link)?;
-    // Terminals are mostly dark, and scanners want dark modules on a light ground.
-    Ok(code
-        .render::<Dense1x2>()
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
-        .build())
 }
 
 /// Ctrl-C, or being told to stop by the system.
