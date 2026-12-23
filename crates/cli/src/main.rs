@@ -315,9 +315,15 @@ async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()>
             SocketAddr::new(other, port)
         );
     }
-    println!(
-        "\nThese addresses work in your own network. For devices elsewhere, it needs a public address with https."
-    );
+    let reach = match address.ip().is_loopback() {
+        true => {
+            "This address works only on this computer. For other devices, leave out --bind, or put a proxy with https in front."
+        }
+        false => {
+            "These addresses work in your own network. For devices elsewhere, it needs a public address with https."
+        }
+    };
+    println!("\n{reach}");
     println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
     println!("\nPress Ctrl-C to stop.");
     let routes = http::introducer_routes(trust_proxy);
