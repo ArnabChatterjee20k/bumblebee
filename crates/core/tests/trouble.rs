@@ -415,6 +415,12 @@ fn very_many_tiny_files_fit_in_one_request() {
 
 #[test]
 fn a_transfer_finished_at_the_start_is_not_sent_twice() {
+    for tidied in [false, true] {
+        finish_at_the_start(tidied);
+    }
+}
+
+fn finish_at_the_start(tidied: bool) {
     let dir = tempfile::tempdir().unwrap();
     let files = [meta("trip/a", 1)];
     // Everything arrived, and then the power went.
@@ -431,6 +437,13 @@ fn a_transfer_finished_at_the_start_is_not_sent_twice() {
 
     let store = open(dir.path());
     assert_eq!(fs::read(dir.path().join("trip/a")).unwrap(), b"a");
+    if tidied {
+        // The sender saw that it is there, so sending the same again is meant that way.
+        store.take_off_list(&id, true, false).unwrap();
+        assert_ne!(begin(&store, &files).id, id);
+        assert!(store.transfer(&id).is_ok(), "the owner still has it");
+        return;
+    }
     let again = begin(&store, &files);
     assert_eq!((&again.id, again.complete), (&id, true));
     // Now the sender knows, so one more time is meant that way.
@@ -479,9 +492,4 @@ fn what_could_not_be_saved_is_tried_again_and_keeps_its_reason_until_then() {
     // The sender was told to send it again and does not know that it worked meanwhile.
     assert_eq!(begin(&store, &files).id, id);
     assert_eq!(names(dir.path()), ["d", "d (1)"]);
-
-    // The sender saw it and tidied its list, so sending the same again is meant that way.
-    store.take_off_list(&id, true, false).unwrap();
-    assert_ne!(begin(&store, &files).id, id);
-    assert!(store.transfer(&id).is_ok(), "the owner still has it");
 }
