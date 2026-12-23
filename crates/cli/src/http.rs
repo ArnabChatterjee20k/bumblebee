@@ -701,9 +701,11 @@ async fn remove_device(
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
-            s.store.remove_device(&id)?;
+            let removed = s.store.remove_device(&id);
+            // Its open connection ends even if the store had trouble.
             lock(&s.last_seen).remove(&id);
             s.introductions.remove_device(&id);
+            removed?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
