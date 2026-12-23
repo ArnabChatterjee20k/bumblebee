@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
-use bumblebee_core::{Device, FileMeta, Recipient, Store, Transfer, secret};
+use bumblebee_core::{Device, Error, FileMeta, Recipient, Store, Transfer, secret};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use serde::de::DeserializeOwned;
@@ -211,6 +211,19 @@ impl Server {
             .get(&device.id)
             .is_some_and(|at| at.elapsed() < ONLINE);
         DeviceInfo { device, online }
+    }
+
+    /// Why nothing can be saved right now, for the owner, who may know the path and can fix it.
+    fn save_problem(&self) -> Option<String> {
+        let folder = self.store.save_dir().display();
+        match self.store.save_problem()? {
+            Error::SaveFolderMissing(_) => Some(format!(
+                "Can’t reach the save folder {folder}. If it is on a drive, connect it again."
+            )),
+            _ => Some(format!(
+                "Can’t save into {folder}. Allow bumblebee to write to it."
+            )),
+        }
     }
 
     /// The transfer, if this device may know about it.
@@ -455,6 +468,10 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 .collect();
             let mut transfers = s.store.transfers()?;
             transfers.retain(|transfer| may_see(&me, transfer));
+            let save_problem = match me.owner {
+                true => s.save_problem(),
+                false => None,
+            };
             let nearby = s.options.discovery.as_ref().map(Discovery::nearby);
             Ok(Json(json!({
                 "me": s.describe(me),
@@ -462,6 +479,7 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 "devices": devices,
                 "transfers": transfers,
                 "nearby": nearby.unwrap_or_default(),
+                "saveProblem": save_problem,
             })))
         })
         .await
