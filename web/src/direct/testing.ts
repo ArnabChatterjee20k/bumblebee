@@ -77,6 +77,8 @@ export function pause(milliseconds: number): Promise<void> {
 
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
+  /** Every change has its own time, as on a disk. */
+  private static changes = 0;
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
@@ -104,7 +106,7 @@ export class FakeFolder {
     if (this.folders.has(name)) throw new DOMException("", "TypeMismatchError");
     if (!this.files.has(name)) {
       if (!create) throw new DOMException("", "NotFoundError");
-      this.files.set(name, new Blob([]));
+      this.write(name, new Blob([]));
     }
     return {
       name,
@@ -113,11 +115,15 @@ export class FakeFolder {
         write: async (content: Blob) => {
           const error = this.writeError ?? this.top?.writeError;
           if (error) throw error;
-          this.files.set(name, content);
+          this.write(name, content);
         },
         close: async () => {},
       }),
     };
+  }
+
+  private write(name: string, content: Blob): void {
+    this.files.set(name, new File([content], name, { lastModified: ++FakeFolder.changes }));
   }
 
   async removeEntry(name: string): Promise<void> {
@@ -139,7 +145,13 @@ type Listener = { onmessage?: (event: { data: string }) => void; onclose?: () =>
 
 /** Stands in for the server: one room called nearby, codes, and signals. */
 export class FakeServer {
+  /** The room of each code. */
+  readonly codes = new Map<string, string>();
   readonly sockets = new Set<FakeSocket>();
+  /** How many of the next signals never arrive. */
+  signalsToLose = 0;
+  /** True: pages look like those of the version before, which did not confirm data. */
+  earlierVersion = false;
   private count = 0;
 
   /** Give this to `vi.stubGlobal("WebSocket", …)`. */
@@ -184,7 +196,8 @@ class FakeSocket implements Listener {
     readonly id: string,
   ) {
     setImmediate(() => {
-      this.readyState = 1;
+      if (this.readyState === FakeSocket.CLOSED) return;
+      this.readyState = FakeSocket.OPEN;
       server.sockets.add(this);
       this.onopen?.();
     });
@@ -203,19 +216,28 @@ class FakeSocket implements Listener {
       if (!known) this.deliver({ type: "welcome", id: this.id, address: "" });
       this.server.publishPeers();
     } else if (message.type === "createCode") {
-      this.deliver({ type: "code", code: "482913", room: "a-room-from-a-code" });
+      const code = String(482_913 + this.server.codes.size);
+      const room = `the-room-of-code-${code}`;
+      this.server.codes.set(code, room);
+      this.deliver({ type: "code", code, room });
     } else if (message.type === "useCode") {
-      const right = message.code === "482913";
-      if (right) this.deliver({ type: "codeAccepted", room: "a-room-from-a-code" });
+      const room = this.server.codes.get(message.code);
+      if (room) this.deliver({ type: "codeAccepted", room });
       else this.deliver({ type: "error", code: "wrong_code", message: "Wrong code." });
     } else if (message.type === "signal") {
+      if (this.server.signalsToLose > 0) {
+        this.server.signalsToLose--;
+        return;
+      }
       const to = [...this.server.sockets].find(({ id }) => id === message.to);
-      to?.deliver({ type: "signal", from: this.id, data: message.data });
+      const data = { ...message.data };
+      if (this.server.earlierVersion) delete data.confirms;
+      to?.deliver({ type: "signal", from: this.id, data });
     }
   }
 
   close(): void {
-    this.readyState = 3;
+    this.readyState = FakeSocket.CLOSED;
     this.server.sockets.delete(this);
     this.server.publishPeers();
     setImmediate(() => this.onclose?.());
@@ -227,6 +249,8 @@ export class FakePeerConnection {
   static readonly all: FakePeerConnection[] = [];
   /** False: like a network that keeps devices apart. */
   static reachable = true;
+  /** How many of the next connections the browser refuses to start. */
+  static startsToFail = 0;
   connectionState = "new";
   localDescription: (RTCSessionDescriptionInit & { toJSON(): RTCSessionDescriptionInit }) | null =
     null;
@@ -244,6 +268,10 @@ export class FakePeerConnection {
   }
 
   async setLocalDescription(): Promise<void> {
+    if (FakePeerConnection.startsToFail > 0) {
+      FakePeerConnection.startsToFail--;
+      throw new Error("Failed to execute 'setLocalDescription'");
+    }
     const type = this.remoteDescription ? "answer" : "offer";
     const sdp = `v=0\r\na=fingerprint:sha-256 AB:${this.number}\r\n`;
     this.localDescription = { type, sdp, toJSON: () => ({ type, sdp }) };
@@ -270,7 +298,7 @@ export class FakePeerConnection {
   }
 }
 
-class FakeChannel {
+export class FakeChannel {
   readyState = "connecting";
   bufferedAmount = 0;
   bufferedAmountLowThreshold = 0;
@@ -278,6 +306,12 @@ class FakeChannel {
   onclose: () => void = () => {};
   onmessage: (event: { data: unknown }) => void = () => {};
   onbufferedamountlow: () => void = () => {};
+  /** The most bytes that were on their way at once, as far as the sender can know. */
+  static mostUnconfirmed = 0;
+  /** What a hostile page confirms instead of the truth. */
+  static lie: string | null = null;
+  private sent = 0;
+  private confirmed = 0;
   private other: FakeChannel | undefined;
 
   connect(other: FakeChannel | undefined): void {
@@ -294,9 +328,20 @@ class FakeChannel {
     const size = data.length;
     const copy = typeof data === "string" ? data : data.slice().buffer;
     this.bufferedAmount += size;
+    if (typeof data !== "string") {
+      this.sent += size;
+      FakeChannel.mostUnconfirmed = Math.max(
+        FakeChannel.mostUnconfirmed,
+        this.sent - this.confirmed,
+      );
+    }
     setImmediate(() => {
       this.bufferedAmount -= size;
-      if (this.other?.readyState === "open") this.other.onmessage({ data: copy });
+      if (this.other?.readyState === "open") {
+        if (typeof copy === "string") this.other.confirmed = Number(copy);
+        const isConfirmation = typeof copy === "string" && /^\d+$/.test(copy);
+        this.other.onmessage({ data: isConfirmation ? (FakeChannel.lie ?? copy) : copy });
+      }
       if (this.bufferedAmount <= this.bufferedAmountLowThreshold) this.onbufferedamountlow();
     });
   }

@@ -1,4 +1,8 @@
-export type AddressLink = { kind: "join" | "owner" | "pair"; secret: string };
+export type AddressLink = { kind: "join" | "owner" | "pair" | "name"; secret: string };
+
+/** Another computer has its own page, which does not know what this device is called. */
+export const linkWithName = (address: string, name: string) =>
+  `${address}/#name=${encodeURIComponent(name)}`;
 
 /** A link that was cut off is passed on as it is, and then refused like one that is too old. */
 function decoded(secret: string): string {
@@ -11,7 +15,7 @@ function decoded(secret: string): string {
 
 /** Takes the secret out of the address, so it is not left in history or shared by accident. */
 export function takeAddressLink(): AddressLink | null {
-  const match = /^#(join|owner|pair)=(.+)$/.exec(location.hash);
+  const match = /^#(join|owner|pair|name)=(.+)$/.exec(location.hash);
   if (!match?.[1] || !match[2]) return null;
   history.replaceState(null, "", location.pathname);
   return { kind: match[1] as AddressLink["kind"], secret: decoded(match[2]) };

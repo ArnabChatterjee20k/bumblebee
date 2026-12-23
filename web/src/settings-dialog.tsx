@@ -1,6 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
 import { forgetDevice, type ServerState, type Settings, setPin } from "./api";
+import { MAX_NAME } from "./device-name";
 import type { Direct } from "./direct";
+import { forgetKnown } from "./known-devices";
 import type { Session } from "./session";
 import { ConfirmButton, Dialog, errorText, FieldForm } from "./ui";
 
@@ -30,7 +32,7 @@ export function SettingsDialog(props: {
         value={props.name}
         action="Save"
         done="Saved"
-        maxLength={60}
+        maxLength={MAX_NAME}
         onSubmit={props.onRename}
       />
       {state && settings && (
@@ -129,18 +131,23 @@ function ConnectedDevices({ session, state }: { session: Session; state: ServerS
 
 function RememberedDevices({ direct }: { direct: Direct }) {
   const [problem, setProblem] = useState<string | null>(null);
+  const forget = (id: string) => {
+    const name = direct.state.peers.find((peer) => peer.id === id)?.name;
+    direct.unpair(id).then(
+      () => {
+        if (name) forgetKnown(name);
+        setProblem(null);
+      },
+      (error) => setProblem(errorText(error)),
+    );
+  };
   return (
     <DeviceRows
       title="Remembered devices"
       empty="None are here right now."
       devices={direct.state.peers.filter(({ paired }) => paired)}
       problem={problem}
-      onForget={(id) =>
-        direct.unpair(id).then(
-          () => setProblem(null),
-          (error) => setProblem(errorText(error)),
-        )
-      }
+      onForget={forget}
     />
   );
 }
