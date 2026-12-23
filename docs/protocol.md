@@ -177,6 +177,7 @@ Both sides show the same 6-digit check number, so people can see that nobody sit
 Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, there is no number.
 
 - Hanging up and trying again must not give more guesses. The receiver counts offers that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns, after 20 it answers new offers with `cancel` and `"reason": "tries"`. The sender ends an offer that had 5 numbers without an answer.
+- Both pages show the number while the receiver is asked, before anything is sent, and say when to compare it. It protects only people who do, and in time. The sender is not asked: a device in between that accepts at once gets the files.
 - Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.

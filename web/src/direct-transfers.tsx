@@ -82,7 +82,11 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
       {checkNumber && (status === "waiting" || status === "pinNeeded") && (
         <p class="check-number">
           <strong>{checkNumber.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</strong>
-          <span>{peer.name} should show the same number.</span>
+          <span>
+            {peer.name} should show the same number. If the network or the computer running
+            bumblebee is not yours, compare them before{" "}
+            {sending ? `${peer.name} accepts` : "you accept"}.
+          </span>
         </p>
       )}
       {numberMissing && directActive(transfer) && (
