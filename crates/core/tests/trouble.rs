@@ -46,3 +46,19 @@ fn a_list_may_not_claim_more_than_the_limit() {
     assert!(names(&dir.path().join(".bumblebee/incoming")).is_empty());
     begin(&store, &[meta("a", largest)]);
 }
+
+#[test]
+fn beginning_twice_at_once_gives_one_transfer() {
+    let files: Vec<_> = (0..500).map(|i| meta(format!("trip/{i}"), 5)).collect();
+    for _ in 0..50 {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| begin(&store, &files));
+            }
+        });
+        assert_eq!(store.transfers().unwrap().len(), 1);
+        assert!(names(dir.path()).len() <= 1);
+    }
+}

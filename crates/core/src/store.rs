@@ -375,39 +375,53 @@ impl Store {
                 "more than {most} TiB; send it in parts"
             )));
         }
-        let fingerprint = fingerprint(sender, recipient, files);
-        let unfinished = self
-            .db()
-            .query_row(
-                "SELECT t.id FROM transfers t WHERE t.fingerprint = ?1 AND EXISTS
-                 (SELECT 1 FROM files f WHERE f.transfer = t.id AND NOT f.complete)",
-                [&fingerprint],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(id) = unfinished {
-            self.finish_leftovers(&id)?;
-            return self.transfer(&id);
-        }
-
         let cleaned = files
             .iter()
             .map(|f| paths::clean(&f.path, cfg!(windows)))
             .collect::<Result<Vec<_>>>()?;
-        let id = secret::id();
-        let incoming = self.incoming_dir(&id);
-        fs::create_dir(&incoming)?;
-        let created = self.insert(&id, sender, recipient, files, &cleaned, &fingerprint);
-        if let Err(error) = created {
-            let _ = fs::remove_dir_all(&incoming);
-            return Err(error);
-        }
+        let fingerprint = fingerprint(sender, recipient, files);
+        let id = self.find_or_insert(sender, recipient, files, &cleaned, &fingerprint)?;
         self.finish_leftovers(&id)?;
         self.transfer(&id)
     }
 
+    /// One step, so the same request twice at the same time cannot add two transfers.
+    fn find_or_insert(
+        &self,
+        sender: &str,
+        recipient: &Recipient,
+        files: &[FileMeta],
+        cleaned: &[String],
+        fingerprint: &str,
+    ) -> Result<String> {
+        let mut db = self.db();
+        let unfinished = db
+            .query_row(
+                "SELECT t.id FROM transfers t WHERE t.fingerprint = ?1 AND EXISTS
+                 (SELECT 1 FROM files f WHERE f.transfer = t.id AND NOT f.complete)",
+                [fingerprint],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(id) = unfinished {
+            return Ok(id);
+        }
+
+        let id = secret::id();
+        let incoming = self.incoming_dir(&id);
+        fs::create_dir(&incoming)?;
+        let created = self.insert(&mut db, &id, sender, recipient, files, cleaned, fingerprint);
+        if let Err(error) = created {
+            let _ = fs::remove_dir_all(&incoming);
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn insert(
         &self,
+        db: &mut Connection,
         id: &str,
         sender: &str,
         recipient: &Recipient,
@@ -417,7 +431,6 @@ impl Store {
     ) -> Result<()> {
         // Each folder gets a free name once, so its files stay together.
         let mut folders: HashMap<&str, PathBuf> = HashMap::new();
-        let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO transfers VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
