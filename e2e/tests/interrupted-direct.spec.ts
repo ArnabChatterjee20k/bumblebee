@@ -198,6 +198,38 @@ test("unfinished files are not offered to a namesake before the computer says wh
   await expect(phone.page).not.toHaveTitle("offered");
 });
 
+test("a device that comes back while the computer is away can be chosen by hand", async ({
+  phone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  const maria = await newDevice("phone", "Maria");
+  await maria.pair(server.address, PIN);
+  const film = await makeFile(scratch, FILM, SIZE);
+  await sendPart(phone, maria, film);
+  await phone.page.reload();
+  const sent = phone.transfer(FILM);
+  await expect(sent.getByRole("button", { name: "Choose the same files" })).toBeVisible();
+  await maria.leave();
+  await expect(sent).toContainText("open bumblebee on Maria too");
+  await phone.page.route("**/api/state", (route) => route.abort());
+  await expect(phone.page.getByText(/Can’t reach/)).toBeVisible();
+  await maria.page.goBack();
+  await maria.isReady();
+  await expect(sent).toContainText(
+    "To continue, choose Maria and “Directly” under “Send to”, then choose the same files again.",
+  );
+  await phone.sendTo("Maria", "Directly");
+  await phone.chooseFiles(film);
+  await maria.accept(FILM);
+  await expect(sent).toHaveCount(1);
+  await expect(sent).toContainText("Maria has it");
+  await phone.page.unroute("**/api/state");
+  await expect(phone.page.getByText(/Can’t reach/)).toHaveCount(0);
+  await expect(sent).toHaveCount(1);
+});
+
 test("without a computer that knows the devices, the person says who goes on receiving", async ({
   start,
   newDevice,

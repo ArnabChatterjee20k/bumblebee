@@ -128,6 +128,7 @@ export function Home(props: {
           direct={direct}
           directSends={directSends}
           targets={targets}
+          shownTargets={listTargets(session?.state ?? null, peers.shown)}
           section={incoming.below}
           saveDir={settings?.saveDir ?? null}
           waiting={waiting}
@@ -200,6 +201,7 @@ function Transfers(props: {
   direct: Direct;
   directSends: ReturnType<typeof useDirectSends>;
   targets: Target[];
+  shownTargets: Target[];
   section: Ref<HTMLElement>;
   saveDir: string | null;
   /** Shown at the top of the page, and not here again. */
@@ -261,6 +263,7 @@ function Transfers(props: {
           key={unfinished.id}
           unfinished={unfinished}
           targets={props.targets}
+          shownTargets={props.shownTargets}
           inServerMode={state !== null}
           onSend={directSends.send}
           onForget={() => directSends.forget(unfinished.id)}
