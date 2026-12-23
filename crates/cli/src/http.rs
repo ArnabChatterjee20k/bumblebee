@@ -266,10 +266,10 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
     let introduce = async move |ConnectInfo(from): ConnectInfo<SocketAddr>,
                                 headers: HeaderMap,
                                 upgrade: WebSocketUpgrade| {
-        let address = trust_proxy
-            .then(|| forwarded_for(&headers))
-            .flatten()
-            .unwrap_or(from.ip());
+        let address = match trust_proxy {
+            true => forwarded_for(&headers),
+            false => Some(from.ip()),
+        };
         introductions.connect(upgrade, address, None)
     };
     let info = async || Json(info("introducer", "bumblebee", false));
@@ -283,7 +283,11 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
 /// The last address in the list is the one our own proxy added; visitors can make up the rest.
 fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     let list = headers.get_all("x-forwarded-for").iter().next_back()?;
-    list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+    let address = list.to_str().ok()?.rsplit(',').next()?.trim();
+    // Some proxies add the port.
+    let with_port = || Some(address.parse::<SocketAddr>().ok()?.ip());
+    let bare = address.trim_start_matches('[').trim_end_matches(']');
+    bare.parse().ok().or_else(with_port)
 }
 
 fn with_web_app(api: Router) -> Router {
@@ -720,7 +724,7 @@ async fn introduce_paired(
     server
         .introductions
         .clone()
-        .connect(upgrade, from.ip(), Some(me.id))
+        .connect(upgrade, Some(from.ip()), Some(me.id))
 }
 
 #[cfg(test)]

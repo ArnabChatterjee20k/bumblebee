@@ -4,7 +4,7 @@
 //! learns of a room they are not in.
 
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -52,7 +52,8 @@ struct State {
 struct Peer {
     name: String,
     groups: Vec<Group>,
-    address: IpAddr,
+    /// `None` when a proxy did not say.
+    address: Option<IpAddr>,
     /// The paired device behind it, on a home server.
     device: Option<String>,
     outbox: mpsc::UnboundedSender<Waiting>,
@@ -117,18 +118,19 @@ impl Introductions {
     pub fn connect(
         self: Arc<Self>,
         upgrade: WebSocketUpgrade,
-        address: IpAddr,
+        address: Option<IpAddr>,
         device: Option<String>,
     ) -> Result<Response, ApiError> {
-        let address = address.to_canonical();
+        let address = address.map(|address| address.to_canonical());
         let id = secret::id();
         let (outbox, messages) = mpsc::unbounded_channel();
         let (others_changed, changes) = watch::channel(());
         {
             let mut state = self.state();
-            let same = |peer: &&Peer| network_of(peer.address) == network_of(address);
+            let network = address.map(network_of);
+            let same = |peer: &&Peer| peer.address.map(network_of) == network;
             if state.peers.len() >= MAX_PEERS
-                || state.peers.values().filter(same).count() >= MAX_PER_ADDRESS
+                || network.is_some() && state.peers.values().filter(same).count() >= MAX_PER_ADDRESS
             {
                 return Err(ApiError::TooManyAttempts { retry_after: 60 });
             }
@@ -172,6 +174,8 @@ impl Introductions {
         let Some(address) = state.peers.get(id).map(|peer| peer.address) else {
             return;
         };
+        // Tries from unknown addresses are counted together.
+        let address = address.unwrap_or(Ipv6Addr::UNSPECIFIED.into());
         let problem =
             |code: &str, message: &str| json!({"type": "error", "code": code, "message": message});
         let too_many = || {
@@ -231,13 +235,17 @@ impl State {
             return true;
         };
         peer.name = clean_device_name(name);
-        let near = Group::Near((!home).then(|| network_of(peer.address)));
+        let near = match (home, peer.address) {
+            (true, _) => Some(Group::Near(None)),
+            (false, Some(address)) => Some(Group::Near(Some(network_of(address)))),
+            (false, None) => None,
+        };
         let old = std::mem::take(&mut peer.groups);
         for group in &old {
             self.leave(group, id);
         }
         let mut wanted: Vec<Group> = rooms.into_iter().map(Group::Room).collect();
-        wanted.push(near);
+        wanted.extend(near);
         let mut fits = true;
         let mut joined = Vec::new();
         for group in wanted {
@@ -325,7 +333,7 @@ impl State {
             name: &peer.name,
             rooms: Vec::new(),
             nearby: false,
-            address: Some(peer.address).filter(|address| home && is_private(*address)),
+            address: peer.address.filter(|address| home && is_private(*address)),
         };
         for group in &peer.groups {
             if !self.groups.get(group).is_some_and(|m| m.contains(viewer)) {

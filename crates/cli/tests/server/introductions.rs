@@ -169,6 +169,41 @@ async fn devices_behind_the_same_public_address_are_nearby() {
 }
 
 #[tokio::test]
+async fn a_port_after_the_forwarded_address_is_ignored() {
+    let server = introducer();
+    let mut a = visitor(&server, "203.0.113.7:5123", "a", &[]).await;
+    let _b = visitor(&server, "203.0.113.7", "b", &[]).await;
+    assert_eq!(a.peers(&["b"]).await[0]["nearby"], true);
+    let mut c = visitor(&server, "[2001:db8::1]:443", "c", &[]).await;
+    let _d = visitor(&server, "[2001:db8::2]", "d", &[]).await;
+    assert_eq!(c.peers(&["d"]).await[0]["nearby"], true);
+}
+
+#[tokio::test]
+async fn devices_with_an_unknown_address_are_nearby_to_nobody() {
+    let server = introducer();
+    let mut a = visitor(&server, "unknown", "a", &[ROOM]).await;
+    let mut b = open(&server, &[]).await.unwrap();
+    b.hello("b", &[OTHER_ROOM]).await;
+    b.peers(&[]).await;
+    let mut same_as_proxy = visitor(&server, "127.0.0.1", "c", &[]).await;
+    same_as_proxy.peers(&[]).await;
+
+    a.say(json!({"type": "createCode"})).await;
+    let made = a.expect("code").await;
+    b.say(json!({"type": "useCode", "code": made["code"]}))
+        .await;
+    b.expect("codeAccepted").await;
+    b.hello("b", &[ROOM]).await;
+    assert_eq!(a.peers(&["b"]).await[0]["nearby"], false);
+
+    let mut more = Vec::new();
+    for _ in 0..70 {
+        more.push(open(&server, &[]).await.expect("too many for one address"));
+    }
+}
+
+#[tokio::test]
 async fn a_device_that_does_not_read_gets_only_the_latest_list() {
     let server = introducer();
     let rooms: Vec<String> = (0..32).map(|i| format!("{i:0>128}")).collect();
