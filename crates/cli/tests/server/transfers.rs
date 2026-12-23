@@ -23,9 +23,15 @@ async fn a_folder_sent_to_the_computer_lands_in_the_save_folder() {
     assert_eq!(begun["transfer"]["recipient"], computer());
     phone.upload(&begun, &files).await;
 
-    let transfer = &phone.state().await["transfers"][0];
+    let state = phone.state().await;
+    let transfer = &state["transfers"][0];
     assert_eq!(transfer["complete"], true);
     assert_eq!(transfer["received"], transfer["size"]);
+    // A phone learns the names to look for, but not where the folder is.
+    assert_eq!(transfer["savedAs"], "trip");
+    let name = dir.path().file_name().unwrap().to_str().unwrap();
+    assert_eq!(state["saveFolder"], name);
+    assert!(!state.to_string().contains(dir.path().to_str().unwrap()));
     for (path, content) in files {
         assert_eq!(fs::read(dir.path().join(path)).unwrap(), content);
     }

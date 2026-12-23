@@ -290,3 +290,32 @@ fn a_saved_file_is_read_back_from_the_name_it_was_given() {
     let files = store.downloads(&transfer.id, None).unwrap();
     assert_eq!(fs::read(&files[0].location).unwrap(), b"sent");
 }
+
+#[test]
+fn says_under_which_name_files_were_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let save = |recipient: &Recipient, paths: &[&str]| {
+        let files: Vec<_> = paths.iter().map(|path| meta(path, b"")).collect();
+        let transfer = store.begin("phone", recipient, &files).unwrap();
+        let files = store.files(&transfer.id).unwrap();
+        let names: Vec<_> = files.into_iter().map(|file| file.saved_as).collect();
+        (transfer.saved_as, names)
+    };
+    let to = Recipient::Computer;
+    let name = |name: &str| Some(name.to_string());
+    assert_eq!(save(&to, &["a.txt"]), (name("a.txt"), vec![None]));
+    let second = name("a (1).txt");
+    assert_eq!(save(&to, &["a.txt"]), (second.clone(), vec![second]));
+    let trip = ["trip/day/x", "trip/y"];
+    assert_eq!(save(&to, &trip), (name("trip"), vec![None, None]));
+    let moved = vec![name("trip (1)/day/x"), name("trip (1)/y")];
+    assert_eq!(save(&to, &trip), (name("trip (1)"), moved));
+    let several = (None, vec![None, name("a (2).txt")]);
+    assert_eq!(save(&to, &["b.txt", "a.txt"]), several);
+    assert_eq!(save(&to, &["b.txt", "trip/y"]).0, None);
+    assert_eq!(save(&Recipient::Everyone, &["a.txt"]), (None, vec![None]));
+
+    let unfinished = store.begin("phone", &to, &[meta("c", b"1")]).unwrap();
+    assert_eq!(unfinished.saved_as, None);
+}

@@ -537,6 +537,7 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
             Ok(Json(json!({
                 "me": s.describe(me),
                 "computer": s.options.name,
+                "saveFolder": s.store.save_folder_name(),
                 "devices": devices,
                 "transfers": transfers,
                 "nearby": nearby.unwrap_or_default(),
