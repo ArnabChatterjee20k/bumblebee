@@ -75,6 +75,14 @@ test("the page open on the computer is part of the computer", () => {
   expect(summary(listTargets(state(browser), open))).toEqual([["laptop", true, "p1"]]);
 });
 
+test("a device that just opened its page is there before the computer lists it", () => {
+  const tabs = [peer("p2", "Tablet", "d1"), peer("p1", "Tablet", "d1")];
+  expect(summary(listTargets(state(), tabs))).toEqual([
+    ["laptop", true, null],
+    ["Tablet", false, "p2"],
+  ]);
+});
+
 test("another tab of this device is not a choice", () => {
   const tab = [peer("p1", "My phone", "me")];
   expect(summary(listTargets(state(), tab))).toEqual([["laptop", true, null]]);
