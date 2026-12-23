@@ -32,8 +32,9 @@ pieces themselves. A file gets its final name only when it is complete.
 
 **Written down first, then done.** The name a file will get is in the records before the file takes it. So a crash at any
 moment leaves something the next start can finish, and one function finishes files in every case: when they arrive, when a
-sender comes back, and at the start. A folder is made when the first file in it is saved, so a cancelled transfer leaves
-none behind.
+sender comes back, and at the start. A file that can't be saved, say because another file has the name of its folder, is
+marked with the reason and the rest goes on. A folder is made when the first file in it is saved, so a cancelled transfer
+leaves none behind.
 
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
 chosen over the newer private file system because it works on plain http, which is what a phone uses to open

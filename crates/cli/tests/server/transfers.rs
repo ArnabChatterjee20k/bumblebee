@@ -222,3 +222,22 @@ async fn trouble_with_the_disk_is_not_called_not_found() {
         assert_eq!(error(answer).await, refused(404, "not_found"));
     }
 }
+
+#[tokio::test]
+async fn a_file_that_cannot_be_saved_is_reported_and_the_rest_arrives() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let files: [(&str, &[u8]); 3] = [("d/x", b"1"), ("d/x/y", b"2"), ("d/z", b"3")];
+    let id = phone.send(computer(), &files).await;
+    let transfer = &phone.state().await["transfers"][0];
+    assert_eq!(
+        (&transfer["complete"], &transfer["problems"]),
+        (&json!(true), &json!(1))
+    );
+    let listed = body(phone.get(&format!("/api/transfers/{id}/files")).await).await;
+    assert_eq!(listed[1]["complete"], false);
+    assert!(listed[1]["problem"].as_str().is_some_and(|p| !p.is_empty()));
+    assert_eq!(listed[2]["problem"], Value::Null);
+    assert_eq!(fs::read(dir.path().join("d/z")).unwrap(), b"3");
+}

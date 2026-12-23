@@ -99,7 +99,8 @@ impl Store {
         Ok(())
     }
 
-    /// Finishes every file of a transfer that has all its data.
+    /// Finishes every file of a transfer that has all its data. A file that cannot be saved is
+    /// marked with the reason and does not hold up the others.
     pub(super) fn save_waiting(&self, transfer: &str) -> Result<()> {
         let for_computer: Option<bool> = self
             .db()
@@ -154,12 +155,17 @@ impl Store {
         self.choose_names(&mut db, transfer, &mut files, &folders)?;
 
         let mut saved: Vec<(u32, PathBuf)> = Vec::new();
+        let mut problems: Vec<(u32, String)> = Vec::new();
         let mut stopped = None;
         for file in &files {
             let (folder, name) = self.wanted(&folders, &file.path);
             let interrupted = interrupted.contains(&file.index);
             match self.save_file(&db, transfer, file, &folder, name, interrupted) {
                 Ok(location) => saved.push((file.index, location)),
+                Err(Error::Io(error)) if self.is_reachable() => {
+                    self.remove_empty_folders(&folder);
+                    problems.push((file.index, problem(&error)));
+                }
                 Err(error) => {
                     stopped = Some(error);
                     break;
@@ -172,6 +178,10 @@ impl Store {
                 "UPDATE files SET complete = 1, location = ?3 WHERE transfer = ?1 AND idx = ?2",
             )?
             .execute(params![transfer, index, path_text(location)?])?;
+        }
+        for (index, problem) in &problems {
+            tx.prepare_cached("UPDATE files SET problem = ?3 WHERE transfer = ?1 AND idx = ?2")?
+                .execute(params![transfer, index, problem])?;
         }
         if saved.len() < files.len() {
             // The others choose a name again next time.
@@ -331,6 +341,17 @@ impl Store {
         Ok(target)
     }
 
+    /// Removes a folder made for a file that then could not be saved, and those around it, as far
+    /// as they are empty. The one at the top stays until the transfer is removed.
+    fn remove_empty_folders(&self, folder: &Path) {
+        for folder in folder.ancestors() {
+            let in_top = folder.parent().is_some_and(|p| p != self.save_dir);
+            if !in_top || !folder.starts_with(&self.save_dir) || fs::remove_dir(folder).is_err() {
+                return;
+            }
+        }
+    }
+
     /// Picks up what the last run left: data of transfers that are gone or done, and files that
     /// were being saved.
     pub(super) fn clean_up(&self) -> Result<()> {
@@ -430,6 +451,22 @@ fn has_content(path: &Path) -> bool {
 
 fn is_empty_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
+/// Why a file could not be saved, for the person who sent it.
+fn problem(error: &io::Error) -> String {
+    match error.kind() {
+        ErrorKind::AlreadyExists | ErrorKind::NotADirectory => {
+            "Another file has the name of its folder.".into()
+        }
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            "The computer does not allow saving it there.".into()
+        }
+        ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
+            "The computer’s disk does not allow this name.".into()
+        }
+        _ => format!("The computer could not save it: {error}."),
+    }
 }
 
 fn write_part(path: &Path, frames: &[&Frame<'_>]) -> io::Result<()> {

@@ -98,6 +98,33 @@ fn being_killed_while_saving_leaves_no_empty_or_second_file() {
 }
 
 #[test]
+fn a_file_that_cannot_be_saved_does_not_block_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let files = [
+        meta("d/x", 1),
+        meta("d/x/y", 1),
+        meta("d/z", 1),
+        meta("d/empty", 0),
+    ];
+    let id = begin(&store, &files).id;
+    for file in 0..3 {
+        send(&store, &id, &[(file, b"a")]).unwrap();
+    }
+    let transfer = store.transfer(&id).unwrap();
+    assert!(transfer.complete);
+    assert_eq!(transfer.problems, 1);
+    assert!(store.missing(&id).unwrap().is_empty());
+    let problems: Vec<_> = store.files(&id).unwrap();
+    assert!(problems.iter().all(|f| f.complete == f.problem.is_none()));
+    assert!(problems[1].problem.as_ref().unwrap().contains("folder"));
+    assert_eq!(names(&dir.path().join("d")), ["empty", "x", "z"]);
+
+    // Sending again goes on with the same transfer.
+    assert_eq!(begin(&store, &files).id, id);
+}
+
+#[test]
 fn a_list_may_not_claim_more_than_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -332,6 +359,18 @@ fn goes_on_with_a_transfer_of_the_first_version() {
     assert_eq!(names(dir.path()), ["trip (1)"]);
     assert_eq!(names(&trip), ["deep", "named", "none", "saved"]);
     assert_eq!(fs::read(trip.join("deep/half")).unwrap().len(), 8388609);
+}
+
+#[cfg(unix)]
+#[test]
+fn names_a_disk_does_not_allow_are_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    // Makes the store's try fail, as on a drive that was made for Windows.
+    fs::create_dir_all(dir.path().join(".bumblebee/any: name?")).unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let id = begin(&store, &[meta("12:30/why?.txt", 1)]).id;
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    assert!(dir.path().join("12_30/why_.txt").exists());
 }
 
 #[test]

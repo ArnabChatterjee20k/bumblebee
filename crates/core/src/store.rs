@@ -26,6 +26,8 @@ pub struct Store {
     /// Shared by those who write parts of files, exclusive for whoever moves or deletes them.
     /// Always taken before `db`.
     parts: RwLock<()>,
+    /// The disk, or the system, refuses names that Windows does.
+    windows_names: bool,
     _lock: File,
 }
 
@@ -87,7 +89,10 @@ pub struct Transfer {
     pub files: u64,
     pub size: u64,
     pub received: u64,
+    /// Nothing more to send: every file was saved, or could not be.
     pub complete: bool,
+    /// How many files could not be saved. `FileEntry::problem` says why.
+    pub problems: u64,
     pub created: i64,
 }
 
@@ -97,6 +102,9 @@ pub struct FileEntry {
     pub path: String,
     pub size: u64,
     pub complete: bool,
+    /// Why it could not be saved under its name. Sending the same files again tries again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// A finished file that can be read from `location`.
@@ -157,6 +165,7 @@ impl Store {
         let store = Self {
             db: Mutex::new(db),
             parts: RwLock::new(()),
+            windows_names: cfg!(windows) || !allows_any_name(&state_dir),
             save_dir,
             state_dir,
             _lock: lock,
@@ -286,7 +295,7 @@ impl Store {
     pub fn files(&self, transfer: &str) -> Result<Vec<FileEntry>> {
         let db = self.db();
         let mut query = db.prepare_cached(
-            "SELECT idx, path, size, complete FROM files WHERE transfer = ?1 ORDER BY idx",
+            "SELECT idx, path, size, complete, problem FROM files WHERE transfer = ?1 ORDER BY idx",
         )?;
         let files = query
             .query_map([transfer], |r| {
@@ -295,6 +304,7 @@ impl Store {
                     path: r.get(1)?,
                     size: r.get(2)?,
                     complete: r.get(3)?,
+                    problem: r.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -356,7 +366,7 @@ impl Store {
         }
         let cleaned = files
             .iter()
-            .map(|f| paths::clean(&f.path, cfg!(windows)))
+            .map(|f| paths::clean(&f.path, self.windows_names))
             .collect::<Result<Vec<_>>>()?;
         let fingerprint = fingerprint(sender, recipient, files);
         let id = self
@@ -385,6 +395,10 @@ impl Store {
             )
             .optional()?;
         if let Some(id) = unfinished {
+            db.execute(
+                "UPDATE files SET problem = NULL WHERE transfer = ?1 AND problem IS NOT NULL",
+                [&id],
+            )?;
             return Ok(id);
         }
         if let Some(id) = self.finished_unaware(&db, fingerprint)? {
@@ -531,7 +545,7 @@ impl Store {
         .execute([transfer])?;
         let mut query = db.prepare_cached(
             "SELECT idx, size, received FROM files
-             WHERE transfer = ?1 AND NOT complete ORDER BY idx",
+             WHERE transfer = ?1 AND NOT complete AND problem IS NULL ORDER BY idx",
         )?;
         let files = query
             .query_map([transfer], |r| {
@@ -662,8 +676,16 @@ fn update_tables(db: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// Drives made for Windows refuse some names on every system.
+fn allows_any_name(folder: &Path) -> bool {
+    let path = folder.join("any: name?");
+    let allowed = File::create(&path).is_ok();
+    let _ = fs::remove_file(path);
+    allowed
+}
+
 const SELECT_TRANSFER: &str = "SELECT t.id, t.sender, t.recipient, t.label, t.created,
-    COUNT(*), SUM(f.size), SUM(f.received_bytes), MIN(f.complete)
+    COUNT(*), SUM(f.size), SUM(f.received_bytes), MIN(f.complete OR f.problem IS NOT NULL), COUNT(f.problem)
     FROM transfers t JOIN files f ON f.transfer = t.id";
 
 fn read_transfer(r: &Row<'_>) -> rusqlite::Result<Transfer> {
@@ -677,6 +699,7 @@ fn read_transfer(r: &Row<'_>) -> rusqlite::Result<Transfer> {
         size: r.get(6)?,
         received: r.get(7)?,
         complete: r.get(8)?,
+        problems: r.get(9)?,
     })
 }
 
