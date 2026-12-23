@@ -5,6 +5,8 @@ export interface Info {
   name: string;
   version: string;
   pinRequired: boolean;
+  /** The name of this device, when it connected without a PIN before and now has to enter it. */
+  knownAs: string | null;
 }
 
 export interface Device {

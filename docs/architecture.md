@@ -62,7 +62,8 @@ network, so there are none, and no outside company learns that you are sending s
 can't reach each other, as in guest Wi-Fi that separates its users, direct mode doesn't work.
 
 **A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
-happen to be there, and tries are limited. Direct mode is always encrypted by the browser. Both people can compare a
+happen to be there, and tries are limited. A device that connected while there was no PIN is out as soon
+as there is one, until it has entered it, so that one evening without a PIN among strangers doesn't leave the door open. Direct mode is always encrypted by the browser. Both people can compare a
 six-digit number to be sure nobody sits in between, not even the server that introduced them.
 
 ## Where things are

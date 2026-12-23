@@ -56,7 +56,7 @@ function useAddressLink(open: (link: AddressLink) => void): void {
 function ServerApp({ info }: { info: Info }) {
   const [session] = useState(() => new Session());
   const direct = useDirect(info.name);
-  const [pinRequired, setPinRequired] = useState(info.pinRequired);
+  const [{ pinRequired, knownAs }, setLatest] = useState(info);
   // What to pair with once the server says it does not know us.
   const [credentials, setCredentials] = useState<Credentials | null>(info.pinRequired ? null : {});
   const [room, setRoom] = useState<string | null>(null);
@@ -80,7 +80,7 @@ function ServerApp({ info }: { info: Info }) {
     if (ready && !hasLink) return;
     // Also when already connected: the owner link upgrades this device, and the computer may have
     // forgotten it without this page knowing yet.
-    session.pair(state?.me.name ?? loadName(), credentials).then(
+    session.pair(state?.me.name ?? knownAs ?? loadName(), credentials).then(
       () => setProblem(null),
       (error) => {
         const isRefused = error instanceof ApiError && error.status === 403;
@@ -93,10 +93,7 @@ function ServerApp({ info }: { info: Info }) {
   useEffect(() => {
     if (signedOut) {
       direct.stop();
-      getInfo().then(
-        (latest) => setPinRequired(latest.pinRequired),
-        () => {},
-      );
+      getInfo().then(setLatest, () => {});
     }
     if (ready) direct.start();
   }, [ready, signedOut]);
@@ -114,11 +111,12 @@ function ServerApp({ info }: { info: Info }) {
   if (signedOut && !credentials) {
     return (
       <Pairing
-        key={problem}
+        key={`${knownAs} ${problem}`}
         computer={info.name}
         pinRequired={pinRequired}
-        name={loadName()}
+        name={knownAs ?? loadName()}
         problem={problem}
+        notice={knownAs && `${info.name} asks for a PIN now. Enter it once to go on as before.`}
         onPair={(name, typed) => session.pair(name, typed)}
       />
     );

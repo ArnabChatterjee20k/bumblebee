@@ -2,9 +2,9 @@
 
 use std::fs;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::support::{Server, body, error, everyone, folder, only, refused};
+use crate::support::{Device, Server, body, error, everyone, folder, only, refused};
 
 #[tokio::test]
 async fn another_save_folder_keeps_the_pin_and_the_connected_devices() {
@@ -58,6 +58,72 @@ async fn two_servers_side_by_side_agree_on_the_pin_and_the_devices() {
     let left = tablet.state().await["transfers"].clone();
     assert_eq!(left.as_array().unwrap().len(), 1);
     assert_eq!(left[0]["label"], "c");
+}
+
+#[tokio::test]
+async fn a_device_let_in_without_a_pin_enters_it_once_when_there_is_one() {
+    let (config, dir, other_dir) = (folder(), folder(), folder());
+    let pinless = Server::start_on(config.path(), dir.path(), &["--no-pin"]);
+    let nothing = |name: &str| json!({"name": name});
+    let phone = pinless.stranger();
+    let answer = body(phone.post("/api/pair", nothing("Anna's phone")).await).await;
+    let id = answer["device"]["id"].as_str().unwrap().to_string();
+    let link = pinless.device("came by link").await;
+    let owner = pinless.owner().await;
+    let files: &[(&str, &[u8])] = &[("a", b"a")];
+    let begun = phone.begin(json!({"kind": "computer"}), files).await;
+    let info = async |device: &Device| body(device.get("/api/info").await).await["knownAs"].clone();
+    assert_eq!(info(&phone).await, Value::Null, "it is connected");
+
+    // Side by side, it only counts where no PIN is asked for.
+    let strict = Server::start_on(config.path(), other_dir.path(), &[]);
+    let (phone, link) = (phone.moved_to(&strict), link.moved_to(&strict));
+    for device in [&phone, &link] {
+        let answer = device.get("/api/state").await;
+        assert_eq!(error(answer).await, refused(401, "unauthorized"));
+    }
+    owner.moved_to(&strict).state().await;
+    let phone = phone.moved_to(&pinless);
+    assert_eq!(phone.state().await["me"]["id"], id.as_str());
+
+    drop((pinless, strict));
+    let strict = Server::start_on(config.path(), dir.path(), &[]);
+    let phone = phone.moved_to(&strict);
+    assert_eq!(info(&phone).await, "Anna's phone");
+    assert_eq!(info(&strict.stranger()).await, Value::Null);
+    let answer = phone.post("/api/pair", nothing("Anna's phone")).await;
+    assert_eq!(error(answer).await, refused(403, "wrong_pin"));
+    let pin = json!({"name": "Anna's phone", "pin": strict.pin});
+    let answer = body(phone.post("/api/pair", pin).await).await;
+    assert_eq!(answer["device"]["id"], id.as_str());
+    assert_eq!(answer["device"]["name"], "Anna's phone");
+    let again = phone.begin(json!({"kind": "computer"}), files).await;
+    assert_eq!(again["transfer"]["id"], begun["transfer"]["id"]);
+
+    // Once is enough.
+    drop(strict);
+    let strict = Server::start_on(config.path(), dir.path(), &[]);
+    phone.moved_to(&strict).state().await;
+}
+
+#[tokio::test]
+async fn turning_the_pin_on_disconnects_who_came_without_one() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let (owner, known) = (server.owner().await, server.device("known").await);
+    let set = async |pin: Value| {
+        body(owner.put("/api/settings", json!({"pin": pin})).await).await;
+    };
+    set(Value::Null).await;
+    let phone = server.stranger();
+    body(phone.post("/api/pair", json!({"name": "phone"})).await).await;
+    phone.state().await;
+    set("honey".into()).await;
+    let answer = phone.get("/api/state").await;
+    assert_eq!(error(answer).await, refused(401, "unauthorized"));
+    known.state().await;
+    set(Value::Null).await;
+    phone.state().await;
 }
 
 /// A service may only be allowed to write to its save folder.

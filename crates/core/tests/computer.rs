@@ -29,7 +29,7 @@ fn a_removed_device_is_out_and_can_be_told_from_an_unknown_one() {
     let dir = tempfile::tempdir().unwrap();
     // Two programs on one computer.
     let (one, other) = (open(dir.path()), open(dir.path()));
-    let (device, session) = one.add_device("  Pixel\n ", false).unwrap();
+    let (device, session) = one.add_device("  Pixel\n ", false, false).unwrap();
     assert_eq!(
         other.device_by_session(&session).unwrap().unwrap().name,
         "Pixel"
@@ -48,7 +48,7 @@ fn a_removed_device_is_out_and_can_be_told_from_an_unknown_one() {
 fn renames_a_device() {
     let dir = tempfile::tempdir().unwrap();
     let computer = open(dir.path());
-    let (device, _) = computer.add_device("phone", false).unwrap();
+    let (device, _) = computer.add_device("phone", false, false).unwrap();
     let rename = |name| computer.rename_device(&device.id, name).unwrap();
     assert_eq!(rename(" my\n phone "), "my phone");
     assert_eq!(computer.devices().unwrap()[0].name, "my phone");
@@ -107,4 +107,24 @@ fn only_its_user_can_read_it() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn devices_from_before_count_as_having_entered_the_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("computer.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE devices (
+             id TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL,
+             session TEXT NOT NULL UNIQUE);
+         CREATE TABLE removed (id TEXT PRIMARY KEY);
+         INSERT INTO devices VALUES ('1', 'phone', 0, '{}');
+         PRAGMA user_version = 1;",
+        secret::hash("session")
+    ))
+    .unwrap();
+    drop(db);
+    let device = open(dir.path()).device_by_session("session").unwrap();
+    assert!(!device.unwrap().without_pin);
 }

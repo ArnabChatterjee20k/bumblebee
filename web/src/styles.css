@@ -890,6 +890,15 @@ code {
   font-weight: 800;
 }
 
+.notice {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 2px solid var(--honey);
+  border-radius: 10px;
+  background: var(--surface);
+  font-weight: 500;
+}
+
 .pairing form {
   display: grid;
   gap: 6px;

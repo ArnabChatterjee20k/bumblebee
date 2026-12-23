@@ -137,6 +137,37 @@ test("without a PIN, a forgotten phone asks before it connects again", async ({
   await phone.isReady();
 });
 
+test("who connected without a PIN enters it once when there is one", async ({
+  start,
+  saveDir,
+  scratch,
+  newDevice,
+}) => {
+  const args = ["--dir", saveDir, "--port", "0", "--no-qr", "--no-discovery"];
+  const open = await start("serve", ...args, "--no-pin");
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(open.address);
+  await phone.isReady();
+  const name = await phone.page.locator(".own-name strong").textContent();
+  await phone.chooseFiles(await makeFile(scratch, "note.txt", 12));
+  await expect(phone.transfer("note.txt")).toContainText("Saved on");
+  await phone.leave();
+  await open.kill();
+
+  // Another port, where the browser itself remembers nothing but the session.
+  const strict = await start("serve", ...args, "--pin", PIN);
+  await phone.page.goto(strict.address);
+  await expect(phone.page.getByText("asks for a PIN now")).toBeVisible();
+  await expect(phone.page.getByLabel("This device’s name")).toHaveValue(name ?? "");
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await phone.isReady();
+  await expect(phone.page.locator(".own-name strong")).toHaveText(name ?? "");
+  await expect(phone.transfer("note.txt")).toBeVisible();
+  await phone.page.reload();
+  await phone.isReady();
+});
+
 test("a damaged link asks for the PIN", async ({ server, newDevice }) => {
   const phone = await newDevice("phone", "Anna’s phone");
   await phone.page.goto(`${server.address}/#join=%`);
