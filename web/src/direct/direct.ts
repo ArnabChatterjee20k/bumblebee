@@ -38,7 +38,7 @@ interface Known {
 const VANISHING =
   "Several offers disappeared before you could answer. The connection may be bad, or someone may be trying to get between your devices. Compare the check number before you accept.";
 const TOO_MANY =
-  "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don't expect. Sending through a computer still works.";
+  "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don’t expect. Sending through a computer still works.";
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 /** Time for a device to say that it knows a key. */
