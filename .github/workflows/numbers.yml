@@ -1,0 +1,58 @@
+name: Numbers
+on:
+  push:
+    branches: [try-235-numbers]
+permissions:
+  contents: read
+jobs:
+  numbers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm ci && npm run build
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: |
+          mkdir bins
+          git worktree add -q ../before origin/main && cp -r web/dist ../before/web/dist
+          (cd ../before && CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target-before cargo build --release --locked -p bumblebee-share --target "$TARGET")
+          cp "target-before/$TARGET/release/bumblebee" bins/musl
+          rm -rf target-before
+          cargo build --release --locked -p bumblebee-share --target "$TARGET"
+          cp "target/$TARGET/release/bumblebee" bins/mimalloc
+          cargo test --release --locked -p bumblebee-share --test throughput --no-run
+          cp target/release/bumblebee bins/glibc
+          ls -l bins; file bins/*
+      - name: Measure
+        run: |
+          test=$(ls -t target/release/deps/throughput-* | grep -v '\.d$' | head -1)
+          run() { cp "bins/$2" target/release/bumblebee; echo "@ $1"; (cd crates/cli && shift 2 && env "$@" "../../$test" --ignored --nocapture | grep MB/s); }
+          for i in 1 2 3 4; do
+            run glibc glibc A=1; run musl musl A=1; run mimalloc mimalloc A=1
+            run purge100 mimalloc MIMALLOC_PURGE_DELAY=100; run purge10 mimalloc MIMALLOC_PURGE_DELAY=10
+            run purge0 mimalloc MIMALLOC_PURGE_DELAY=0; run thp0 mimalloc MIMALLOC_ALLOW_THP=0
+            run thp0purge100 mimalloc MIMALLOC_ALLOW_THP=0 MIMALLOC_PURGE_DELAY=100
+          done > out.txt
+          python3 - <<'P'
+          import re, statistics as s, collections as c
+          d=c.defaultdict(lambda: c.defaultdict(list)); v=None
+          for l in open('out.txt'):
+              if l[0]=='@': v=l[2:].strip(); continue
+              m=re.match(r'(.*?)\s+(\d+) MB/s',l)
+              if m: d[m[1]][v].append(int(m[2]))
+          for w,x in d.items():
+              print('ROW',w); [print('   ',f'{k:14}',round(s.median(y)),sorted(y)) for k,y in x.items()]
+          P

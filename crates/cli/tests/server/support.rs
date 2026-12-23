@@ -106,6 +106,13 @@ impl Server {
         peak.parse::<u64>().unwrap() * 1024
     }
 
+    pub fn idle_memory(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        let peak = status.lines().find_map(|l| l.strip_prefix("VmRSS:"));
+        let peak = peak.unwrap().trim().trim_end_matches(" kB");
+        peak.parse::<u64>().unwrap() * 1024
+    }
+
     pub fn stranger(&self) -> Device {
         Device {
             http: reqwest::Client::builder()

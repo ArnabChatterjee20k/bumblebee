@@ -111,4 +111,13 @@ async fn throughput() {
             report(&format!("{what}, {time} download as zip"), total, started);
         }
     }
+    println!(
+        "peak memory {:>7.0} MB/s",
+        server.peak_memory() as f64 / 1e6
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    println!(
+        "idle memory {:>7.0} MB/s",
+        server.idle_memory() as f64 / 1e6
+    );
 }
