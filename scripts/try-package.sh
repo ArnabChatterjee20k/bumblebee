@@ -11,7 +11,10 @@ port=7979
 folder=$(mktemp -d)
 server=
 stop() {
-  if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
+  if [ -n "$server" ]; then
+    kill "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+  fi
   cd / && rm -rf "$folder" || true
 }
 trap stop EXIT

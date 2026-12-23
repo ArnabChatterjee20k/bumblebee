@@ -45,8 +45,8 @@ In PowerShell:
 
 ```powershell
 curl.exe -fLO https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-windows-x86_64.zip
-Expand-Archive bumblebee-windows-x86_64.zip .
-Move-Item bumblebee\bumblebee.exe $env:LOCALAPPDATA\Microsoft\WindowsApps
+Expand-Archive -Force bumblebee-windows-x86_64.zip .
+Move-Item -Force bumblebee\bumblebee.exe $env:LOCALAPPDATA\Microsoft\WindowsApps
 bumblebee serve
 ```
 
@@ -61,7 +61,7 @@ think your Wi-Fi is a public network: change that in the settings of the Wi-Fi.
 ### By hand, or from source
 
 All files are on the [releases page](https://github.com/ArnabChatterjee20k/bumblebee/releases), with their checksums in `SHA256SUMS`. To
-update, install again the same way. [CHANGELOG.md](CHANGELOG.md) says what is new.
+update, stop bumblebee and install it again the same way. [CHANGELOG.md](CHANGELOG.md) says what is new.
 
 From source, with Rust 1.89+, a C compiler and Node 22+:
 
