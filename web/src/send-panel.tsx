@@ -9,8 +9,8 @@ import {
   type Choice,
   COMPUTER,
   choose,
+  currentChoice,
   defaultTarget,
-  follow,
   listTargets,
   rememberChoice,
   rememberedChoice,
@@ -26,18 +26,14 @@ const about = (target: Target, inServerMode: boolean): string => {
 };
 
 /** Why nothing can be sent right now, and what to do. */
-function awayText({ target, direct }: Choice, isListed: boolean): string {
-  if (!isListed || !direct || !target.recipient) {
+function awayText({ target }: Choice, removed: boolean): string {
+  if (removed) return `${target.name} was removed from the list. Choose who to send to.`;
+  if (!target.recipient) {
     return `${target.name} is not here right now. Wait until it’s back, or choose another device.`;
   }
   const otherWay = target.key === COMPUTER ? "Save it there" : "Through a computer";
   return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
-
-const defaultChoice = (targets: Target[]): Choice | null => {
-  const target = defaultTarget(targets);
-  return target ? choose(target) : null;
-};
 
 export function SendPanel({ session, direct }: { session: Session | null; direct: Direct }) {
   const [chosen, setChosen] = useState<Choice | null>(null);
@@ -51,14 +47,20 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
   const present = listTargets(state, direct.state.peers).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
-  const current = chosen ?? rememberedChoice(present) ?? defaultChoice(present);
-  const { choice, targets, ready } = current
-    ? follow(current, present)
-    : { choice: null, targets: present, ready: false };
-  const target = choice?.target;
+  const current = currentChoice(
+    chosen ?? rememberedChoice(present) ?? null,
+    present,
+    defaultTarget(present),
+    session !== null,
+  );
+  const { choice = null, targets = present, ready = false, removed = false } = current ?? {};
+  const target = removed ? undefined : choice?.target;
   // Keep the default too, so that it does not move when someone else arrives, and keep the newest
   // name and id, to find the same device again when it comes back.
-  useEffect(() => setChosen(choice), [target?.key, target?.name, target?.peerId, choice?.position]);
+  useEffect(() => {
+    // Not when something was tapped since this was drawn.
+    setChosen((now) => (now === chosen ? choice : now));
+  }, [target?.key, target?.name, target?.peerId, choice?.position]);
 
   // Once used, the choice of way stays on the screen, also when only one is possible right now.
   const showsWays =
@@ -70,6 +72,11 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
     setProblem(null);
   };
 
+  /** Whoever taps "Choose files" means the device on the screen, also if it was only the default. */
+  const keepChoice = () => {
+    if (choice) pick({ ...choice, isDefault: false });
+  };
+
   const pickWay = (option: Choice) => {
     pick(option);
     setWaysUsedFor(option.target.key);
@@ -77,6 +84,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
 
   const send = async (files: OutgoingFile[]) => {
     setProblem(null);
+    if (removed) return setProblem("Nothing was sent. Choose who to send to first.");
     if (!choice || !target) return;
     // The device may have left while the files were being chosen.
     if (!ready) {
@@ -102,6 +110,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       if (!event.dataTransfer || !hasFiles(event)) return;
       event.preventDefault();
       setDragging(false);
+      if (removed) return send([]);
       if (!target) {
         return setProblem(
           targets.length === 0
@@ -177,7 +186,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
                 : `${state?.computer} passes it on, now or later. You can close this page once it’s sent.`
             }
             checked={!choice.direct}
-            onChoose={() => pickWay({ ...choice, direct: false })}
+            onChoose={() => pickWay({ ...choice, isDefault: false, direct: false })}
           />
           <Route
             id={`${id}-directly`}
@@ -188,7 +197,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
                 : "Straight to the other device. Keep this page open on both."
             }
             checked={choice.direct}
-            onChoose={() => pickWay({ ...choice, direct: true })}
+            onChoose={() => pickWay({ ...choice, isDefault: false, direct: true })}
           />
         </fieldset>
       )}
@@ -216,9 +225,9 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
         />
       )}
       <p class="away" aria-live="polite">
-        {choice && !ready && awayText(choice, present.includes(choice.target))}
+        {choice && !ready && awayText(choice, removed)}
       </p>
-      {targets.length > 0 && (
+      {targets.length > 0 && !removed && (
         <p class="recipient" id={`${id}-recipient`}>
           {target ? (
             <>
@@ -236,6 +245,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
           class="button ink"
           disabled={!ready}
           describedBy={`${id}-recipient`}
+          onOpen={keepChoice}
           onChoose={send}
           onProblem={setProblem}
         />
@@ -245,6 +255,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
           class="button ink"
           disabled={!ready}
           describedBy={`${id}-recipient`}
+          onOpen={keepChoice}
           onChoose={send}
           onProblem={setProblem}
         />

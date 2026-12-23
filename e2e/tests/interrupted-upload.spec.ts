@@ -1,0 +1,266 @@
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Device } from "../support/device";
+import {
+  CHUNK,
+  contentsOf,
+  hashFile,
+  inFolder,
+  makeFile,
+  makeFiles,
+  unzip,
+} from "../support/files";
+import { COMPUTER, expect, PIN, serveArgs, test } from "../support/test";
+
+test.use({ connectionLossExpected: true });
+
+const PIECES = 10;
+const SLOW = 12_000_000;
+
+/** Counts the pieces the computer has confirmed. */
+function countStored(device: Device): () => number {
+  let stored = 0;
+  device.page.on("response", (response) => {
+    if (response.url().endsWith("/chunks") && response.status() === 204) stored++;
+  });
+  return () => stored;
+}
+
+/** Waits until the computer has some pieces while others are still on their way. */
+async function isHalfWay(stored: () => number): Promise<number> {
+  await expect.poll(stored, { intervals: [20] }).toBeGreaterThanOrEqual(3);
+  expect(stored()).toBeLessThan(PIECES - 1);
+  return stored();
+}
+
+test("pause stops sending and resume goes on", async ({ phone, saveDir, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  const card = phone.transfer("film.mp4");
+  await card.getByRole("button", { name: "Pause" }).click();
+  await expect(card).toContainText("Paused");
+  const before = stored();
+  await phone.goOnline();
+  // Time in which the rest would have arrived: two polls of the page.
+  await phone.page.waitForResponse(/\/api\/state$/);
+  await phone.page.waitForResponse(/\/api\/state$/);
+  expect(stored()).toBe(before);
+  expect(await contentsOf(saveDir)).toEqual({});
+
+  await card.getByRole("button", { name: "Resume" }).click();
+  await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  expect(stored()).toBe(PIECES);
+  expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+});
+
+test("after a reload, choosing the same files sends only the rest", async ({
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const wrong = await makeFile(scratch, "other.mp4", 1000);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const before = await isHalfWay(stored);
+  await phone.page.reload();
+  await phone.goOnline();
+
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText("Not finished. Choose the same files again to continue.");
+  await phone.chooseFiles(wrong, "Choose the same files");
+  await expect(card).toContainText("Those are different files.");
+  const atReload = stored();
+  await phone.chooseFiles(film, "Choose the same files");
+  // For a moment there are two entries (#42).
+  await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
+  await expect(card).toHaveCount(1);
+  expect(stored() - atReload).toBeLessThanOrEqual(PIECES - before);
+  expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+});
+
+test("after a reload, choosing the same folder sends only the rest", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const trip = join(scratch, "Goa trip");
+  const sizes = Array.from({ length: PIECES }, (_, i) => [`day ${i}/boat.mp4`, CHUNK]);
+  await makeFiles(trip, Object.fromEntries(sizes));
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFolder(trip);
+  const before = await isHalfWay(stored);
+  await phone.page.reload();
+  await phone.goOnline();
+
+  const card = phone.transfer("Goa trip");
+  await expect(card).toContainText("Not finished. Choose the same folder again to continue.");
+  const atReload = stored();
+  await phone.chooseFolder(trip, "Choose the same folder");
+  await expect(card.filter({ hasText: "Sent." })).toBeVisible();
+  await expect(card).toHaveCount(1);
+  expect(stored() - atReload).toBeLessThanOrEqual(PIECES - before);
+  const zip = await otherPhone.download(
+    otherPhone.transfer("Goa trip").getByRole("link", { name: "Download all (.zip)" }),
+  );
+  expect(await unzip(zip.path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
+});
+
+test("sending goes on by itself when the phone is back on the network", async ({
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const before = await isHalfWay(stored);
+  await phone.goOffline();
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText("Sending goes on by itself.");
+  await expect(phone.page.getByText(`Can’t reach ${COMPUTER}. Trying again…`)).toBeVisible();
+
+  await phone.goOnline();
+  await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  await expect(phone.page.getByText("Can’t reach")).toHaveCount(0);
+  expect(stored() - before).toBeLessThanOrEqual(PIECES - before);
+  expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+});
+
+test("sending goes on by itself after the computer lost power", async ({
+  server,
+  start,
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const before = await isHalfWay(stored);
+  const { port } = server;
+  await server.kill();
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText("Sending goes on by itself.");
+  // Nothing half-finished looks like the real file.
+  expect(await contentsOf(saveDir)).toEqual({});
+
+  await phone.goOnline();
+  const atRestart = stored();
+  await start("serve", ...serveArgs(saveDir, port));
+  await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  expect(stored() - atRestart).toBeLessThanOrEqual(PIECES - before);
+  expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+});
+
+test("a folder that could not be saved is saved once that is possible", async ({
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  const folder = join(scratch, "docs");
+  await makeFiles(folder, { "a.txt": 5 });
+  let asked = 0;
+  phone.page.on("request", (request) => {
+    if (/\/api\/transfers(\/[^/]+)?$/.test(request.url())) asked++;
+  });
+  const obstacle = join(saveDir, "docs");
+  await phone.page.route("**/chunks", async (route) => {
+    await rm(obstacle, { recursive: true, force: true });
+    await writeFile(obstacle, "in the way");
+    await route.continue();
+  });
+  await phone.chooseFolder(folder);
+  const card = phone.transfer("docs");
+  await expect(card).toContainText("Sending goes on by itself");
+  for (let i = 0; i < 2; i++) await phone.page.waitForResponse(/\/api\/state$/);
+  expect(asked).toBeLessThan(15);
+
+  await rm(obstacle);
+  await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  expect(await contentsOf(saveDir)).toEqual(inFolder("docs", await contentsOf(folder)));
+});
+
+test("a paused upload can be resumed after the phone was forgotten and connected again", async ({
+  pc,
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  const card = phone.transfer("film.mp4");
+  await card.getByRole("button", { name: "Pause" }).click();
+  await phone.goOnline();
+  await pc.forgetOther();
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await expect(card).toContainText("Paused");
+  await card.getByRole("button", { name: "Resume" }).click();
+  await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+});
+
+test("cancelling while the transfer begins leaves nothing behind", async ({ phone, scratch }) => {
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await phone.page.route("**/api/transfers", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await phone.chooseFiles(await makeFile(scratch, "a.txt", 5));
+  const card = phone.transfer("a.txt");
+  // The computer already lists it, but it is still one transfer.
+  for (let i = 0; i < 2; i++) await phone.page.waitForResponse(/\/api\/state$/);
+  await expect(card).toHaveCount(1, { timeout: 1000 });
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await card.getByRole("button", { name: "Stop sending?" }).click();
+  const deleted = phone.page.waitForResponse((r) => r.request().method() === "DELETE");
+  answer();
+  await deleted;
+  await expect(phone.transfer("a.txt")).toHaveCount(0);
+});
+
+test("two folders dropped together continue when they are dropped again", async ({
+  server,
+  newDevice,
+  saveDir,
+  scratch,
+}) => {
+  const laptop = await newDevice("computer", "Ravi’s laptop");
+  await laptop.pair(server.address, PIN);
+  const folders = ["one", "two"].map((name) => join(scratch, name));
+  const [one, two] = folders as [string, string];
+  await makeFiles(one, { "a.bin": (PIECES / 2) * CHUNK });
+  await makeFiles(two, { "b.bin": (PIECES / 2) * CHUNK });
+  const stored = countStored(laptop);
+  await laptop.slowDown(SLOW);
+  await laptop.drop(folders);
+  await isHalfWay(stored);
+  await laptop.page.reload();
+  await laptop.goOnline();
+  const card = laptop.transfer("one and 1 more");
+  await expect(card).toContainText("drop the same files and folders on this page again");
+  await expect(card.getByRole("button", { name: /Choose the same/ })).toHaveCount(0);
+  await laptop.drop(folders);
+  await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  expect(stored()).toBeLessThanOrEqual(PIECES);
+  expect(await contentsOf(saveDir)).toEqual({
+    ...inFolder("one", await contentsOf(one)),
+    ...inFolder("two", await contentsOf(two)),
+  });
+});

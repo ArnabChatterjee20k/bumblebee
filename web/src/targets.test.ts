@@ -3,6 +3,7 @@ import type { ServerState } from "./api";
 import type { Peer } from "./direct";
 import {
   choose,
+  currentChoice,
   defaultTarget,
   follow,
   listTargets,
@@ -131,9 +132,30 @@ test("a device never turns into the computer or everyone with its name", () => {
   }
 });
 
-test("a device that was forgotten is not here, even through the computer", () => {
+test("a chosen device that was forgotten is removed, and nobody takes its place", () => {
   const chosen = pick(listTargets(state(device("d1", "Ravi")), []), "Ravi");
-  expect(follow(chosen, listTargets(state(), []))).toMatchObject({ ready: false });
+  for (const others of [state(), state(device("d2", "Ravi"))]) {
+    const now = listTargets(others, []);
+    const current = currentChoice(chosen, now, now[0]);
+    expect(current).toMatchObject({ removed: true, ready: false });
+    expect(current?.targets).toEqual(now);
+  }
+});
+
+test("a device that left before the computer listed it is removed until it is listed", () => {
+  const early = pick(listTargets(state(), [peer("p1", "Ravi")]), "Ravi");
+  expect(follow(early, listTargets(state(), []), true).removed).toBe(true);
+  const listed = follow(early, listTargets(state(device("d1", "Ravi", false)), []), true);
+  expect(listed).toMatchObject({ removed: false, ready: false, choice: { direct: true } });
+});
+
+test("a default that was forgotten makes room for the next default", () => {
+  const before = listTargets(state(device("d1", "Ravi")), []);
+  const first = currentChoice(null, before, before[1]);
+  expect(first?.choice.target.name).toBe("Ravi");
+  const now = listTargets(state(device("d2", "Anna")), []);
+  const next = currentChoice(first?.choice ?? null, now, now[1]);
+  expect(next).toMatchObject({ removed: false, ready: true, choice: { target: { name: "Anna" } } });
 });
 
 test("nobody but the computer is ever chosen without asking", () => {

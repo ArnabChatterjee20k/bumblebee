@@ -42,6 +42,8 @@ export function ChooseButton(props: {
   disabled?: boolean;
   /** The id of the text that says who gets the files. */
   describedBy?: string;
+  /** Before the browser's own window opens. */
+  onOpen?: () => void;
   onChoose: (files: OutgoingFile[]) => void;
   onProblem: (message: string) => void;
 }) {
@@ -67,7 +69,10 @@ export function ChooseButton(props: {
         class={props.class ?? "button"}
         disabled={props.disabled}
         aria-describedby={props.describedBy}
-        onClick={() => input.current?.click()}
+        onClick={() => {
+          props.onOpen?.();
+          input.current?.click();
+        }}
       >
         <Icon name={props.folder ? "folder" : "file"} />
         {props.label}
@@ -161,6 +166,7 @@ export function FieldForm(props: {
           maxLength={props.maxLength}
           autocomplete="off"
           autocapitalize={props.exact ? "off" : undefined}
+          autocorrect={props.exact ? "off" : undefined}
           spellcheck={props.exact ? false : undefined}
           inputMode={props.numeric ? "numeric" : undefined}
           aria-describedby={props.hint && `${id}-hint`}

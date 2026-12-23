@@ -896,7 +896,7 @@ code {
     background: color-mix(in srgb, var(--text) 8%, transparent);
   }
 
-  .target:hover {
+  .target:hover:not(:has(:checked)) {
     background: #ffe394;
   }
 

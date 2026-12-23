@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
-import { getSettings, type ServerState, type Settings } from "./api";
+import { getSettings, type ServerState, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus } from "./direct-transfers";
 import { type Handled, useHandled } from "./handled";
@@ -193,7 +193,16 @@ function Transfers(props: {
   const uploads = session?.uploads ?? [];
   const uploading = new Set(uploads.map((upload) => upload.transfer?.id));
   const atTop = new Set(waiting.map(({ key }) => key));
-  const others = (state?.transfers ?? []).filter(({ id }) => !uploading.has(id) && !atTop.has(id));
+  // The computer may list a transfer before its answer tells this page the id.
+  const isBeginning = ({ sender, complete, files, size }: Transfer) =>
+    sender === state?.me.id &&
+    !complete &&
+    uploads.some((upload) => {
+      return !upload.transfer && upload.files.length === files && upload.size === size;
+    });
+  const others = (state?.transfers ?? []).filter(
+    (transfer) => !uploading.has(transfer.id) && !atTop.has(transfer.id) && !isBeginning(transfer),
+  );
   const directTransfers = direct.state.transfers.filter(({ id }) => !atTop.has(id));
 
   const spoken = new Map(waiting.map(({ key, text }) => [key, text]));
