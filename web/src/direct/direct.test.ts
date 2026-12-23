@@ -294,6 +294,22 @@ test.each([1, 2, 3])("the offer still arrives when %i signals get lost", async (
   phone.is("waiting");
 });
 
+test.each([
+  ["comes back under a new id", 1, "waiting"],
+  ["is not mixed up with another of its name", 2, "failed"],
+])("a device that reconnects while it is sent to %s", async (_, sameName, status) => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const old = tabletId();
+  [...server.sockets].find(({ id }) => id === old)?.close();
+  await phone.device.send(old, [file("a", 5)]);
+  if (sameName > 1) start("Tablet");
+  for (let i = 0; i < 24; i++) await vi.advanceTimersByTimeAsync(1000);
+  expect(tabletId()).not.toBe(old);
+  phone.is(status);
+  expect(tablet.device.state.transfers).toHaveLength(status === "waiting" ? 1 : 0);
+});
+
 test("a browser that cannot start a connection gets another chance, then plain words", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   FakePeerConnection.startsToFail = 2;

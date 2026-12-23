@@ -204,7 +204,6 @@ export class DirectMode extends Observable implements Direct {
   private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
     try {
       const connection = await this.reach(sending, peer);
-      sending.peer = { id: peer.id, name: peer.name };
       await sending.attach(new ControlStream(connection));
     } catch (error) {
       // While reconnecting there will be another try.
@@ -217,16 +216,33 @@ export class DirectMode extends Observable implements Direct {
   /** A lost signal or a hiccup of the browser stops a connection from forming. So this tries again. */
   private async reach(sending: Sending, peer: IntroducedPeer): Promise<Connection> {
     for (let tries = 1; ; tries++) {
+      const { id, name, address } = this.current(peer);
       try {
-        const connection = this.openConnection(randomId(), peer);
+        const connection = this.openConnection(randomId(), { ...peer, id, address });
         await connection.offer();
         await connection.opened;
+        sending.peer = { id, name };
         return connection;
       } catch (error) {
         await pause(RETRY_AFTER);
         if (tries === CONNECT_TRIES || sending.ended) throw error;
       }
     }
+  }
+
+  /**
+   * A device gets a new id when its page connects again. It is the same one when nobody else has
+   * its name, and when it knows a secret room as before, if it did.
+   */
+  private current(peer: IntroducedPeer): IntroducedPeer {
+    const known = this.peer(peer.id);
+    if (known) return known;
+    const [found, second] = this.introducer.peers.filter(
+      ({ name, nearby, rooms }) =>
+        name === peer.name &&
+        (peer.rooms.length > 0 ? rooms.some((room) => peer.rooms.includes(room)) : nearby),
+    );
+    return found && !second ? found : peer;
   }
 
   /** The same files to the same device continue, so an earlier row would be a second copy. */
