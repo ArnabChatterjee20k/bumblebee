@@ -21,11 +21,12 @@ sudo install bumblebee/bumblebee /usr/local/bin/
 bumblebee serve
 ```
 
-It runs on any Linux with an x86-64 or 64-bit ARM processor, such as a Raspberry Pi with a 64-bit system.
+It needs nothing else and runs on any Linux, old or new, with an x86-64 or 64-bit ARM processor, such as a Raspberry Pi with a
+64-bit system.
 
 ### macOS
 
-In the Terminal app:
+macOS 11 or newer, with an Apple or Intel processor. In the Terminal app:
 
 ```bash
 curl -fL https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-macos-$(uname -m).tar.gz | tar -xz
@@ -41,11 +42,11 @@ If macOS asks whether bumblebee may accept incoming connections, allow it. Other
 
 ### Windows
 
-In PowerShell:
+Windows 10 or 11. In PowerShell:
 
 ```powershell
 curl.exe -fLO https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-windows-x86_64.zip
-Expand-Archive -Force bumblebee-windows-x86_64.zip .
+tar -xf bumblebee-windows-x86_64.zip
 Move-Item -Force bumblebee\bumblebee.exe $env:LOCALAPPDATA\Microsoft\WindowsApps
 bumblebee serve
 ```
@@ -186,7 +187,9 @@ When the server was stopped, start it again with the same folder. Waiting device
   download from the computer goes on without the page.
 - For direct transfers, both pages have to stay open. They are slower than a fast network: for big files, send through the computer.
 - Both devices need to be on the same network and able to reach each other.
-- Tested with Chrome and Firefox on computers, and with Chrome on an emulated Android phone. iPhones and Safari have not been tested.
+- If a download from the computer stops because the Wi-Fi was gone, open the browser's list of downloads and tap Resume.
+- The page was tested in Chromium and Firefox on Linux, and in Chrome on an emulated Android phone. On Windows and macOS only the program
+  was tested, not the page in a browser. iPhones and Safari have not been tested.
 
 ## Development
 
