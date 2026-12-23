@@ -155,7 +155,9 @@ test("a reload while saving into a folder leaves no empty file there", async ({
 
   await pc.page.reload();
   await accept.click();
-  await expect(phone.transfer("film.mp4")).toContainText(`${COMPUTER} has it`);
+  await expect(phone.transfer("film.mp4")).toContainText(
+    `Everything arrived at Browser on ${COMPUTER}`,
+  );
   expect(await inChosenFolder(pc)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
