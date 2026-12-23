@@ -19,7 +19,7 @@ export interface Offer {
   files: FileMeta[];
   /** Only in the first offer. An earlier version of the page doesn't send it. */
   reconnect?: ReconnectKey;
-  /** In later ones: shows that the sender knows the reconnect secret. */
+  /** Shows that the sender knows the secret of an earlier try. */
   proof?: string;
 }
 
@@ -33,6 +33,8 @@ export interface Accept {
 export type Control =
   | Offer
   | Accept
+  /** First on a connection that came back, from both sides, before anything about the files. */
+  | { type: "known"; proof: string }
   | { type: "pinNeeded"; wrong: boolean }
   | { type: "pin"; pin: string }
   | { type: "stored"; bytes: number }
@@ -127,6 +129,9 @@ function check(message: Fields): Control {
       insist(Array.isArray(missing) && (proof === undefined || isHex(proof, 64)));
       return { type, missing: missing as Missing, reconnect: checkKey(reconnect), proof };
     }
+    case "known":
+      insist(isHex(message.proof, 64));
+      return { type, proof: message.proof };
     case "pinNeeded":
       return { type, wrong: message.wrong === true };
     case "pin":
