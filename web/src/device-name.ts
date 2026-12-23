@@ -34,6 +34,25 @@ function kindOfDevice(userAgent: string): string {
   return "Device";
 }
 
+/** What people call this device, as in "this phone". */
+function commonName(userAgent: string): string {
+  const kind = kindOfDevice(userAgent);
+  if (kind.endsWith("phone")) return "phone";
+  if (kind.endsWith("tablet")) return "tablet";
+  return kind === "Device" ? "device" : "computer";
+}
+
+/** Where people find what the browser downloaded. */
+export function downloadsPlace(
+  userAgent = navigator.userAgent,
+  touchPoints = navigator.maxTouchPoints,
+): string {
+  // An iPad says that it is a Mac, but no Mac has a touch screen.
+  const isIpad = /iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
+  if (isIpad || /iPhone/.test(userAgent)) return "Downloads in the Files app";
+  return `this ${commonName(userAgent)}’s Downloads`;
+}
+
 export function guessName(userAgent = navigator.userAgent, random = Math.random()): string {
   return `${kindOfDevice(userAgent)} (${FLOWERS[Math.floor(random * FLOWERS.length)]})`;
 }
