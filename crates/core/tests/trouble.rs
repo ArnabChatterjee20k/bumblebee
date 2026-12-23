@@ -2,8 +2,9 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use bumblebee_core::{Error, FileMeta, Recipient, Store, Transfer};
+use bumblebee_core::{Error, FileMeta, Recipient, Store, Transfer, chunk};
 
 fn meta(path: impl Into<String>, size: u64) -> FileMeta {
     FileMeta {
@@ -11,6 +12,16 @@ fn meta(path: impl Into<String>, size: u64) -> FileMeta {
         size,
         modified: 1_700_000_000_000,
     }
+}
+
+/// Sends the first chunk of each file in one request.
+#[cfg_attr(windows, allow(dead_code))]
+fn send(store: &Store, id: &str, files: &[(u32, &[u8])]) -> Result<(), Error> {
+    let mut body = Vec::new();
+    for (file, data) in files {
+        chunk::encode(*file, 0, data, &mut body);
+    }
+    store.receive(id, &chunk::decode(&body)?)
 }
 
 fn begin(store: &Store, files: &[FileMeta]) -> Transfer {
@@ -47,6 +58,30 @@ fn a_list_may_not_claim_more_than_the_limit() {
     begin(&store, &[meta("a", largest)]);
 }
 
+// Windows does not let a folder that is in use be moved.
+#[cfg(unix)]
+#[test]
+fn a_save_folder_that_went_away_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let drive = dir.path().join("My drive");
+    let store = Store::open(&drive).unwrap();
+    let id = begin(&store, &[meta("a", 1)]).id;
+    fs::rename(&drive, dir.path().join("elsewhere")).unwrap();
+    for error in [
+        send(&store, &id, &[(0, b"a")]).unwrap_err(),
+        store
+            .begin("phone", &Recipient::Computer, &[meta("b", 1)])
+            .unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("My drive"), "{error:?}");
+    }
+    assert!(!drive.exists(), "it must not be made again on another disk");
+
+    fs::rename(dir.path().join("elsewhere"), &drive).unwrap();
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    assert_eq!(fs::read(drive.join("a")).unwrap(), b"a");
+}
+
 #[test]
 fn beginning_twice_at_once_gives_one_transfer() {
     let files: Vec<_> = (0..500).map(|i| meta(format!("trip/{i}"), 5)).collect();
@@ -61,4 +96,23 @@ fn beginning_twice_at_once_gives_one_transfer() {
         assert_eq!(store.transfers().unwrap().len(), 1);
         assert!(names(dir.path()).len() <= 1);
     }
+}
+
+#[test]
+fn many_files_with_one_name_are_saved_quickly() {
+    let time = |name: fn(u32) -> String| {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let files: Vec<_> = (0..10_000).map(|i| meta(name(i), 0)).collect();
+        let started = Instant::now();
+        begin(&store, &files);
+        assert_eq!(names(dir.path()).len(), files.len());
+        started.elapsed()
+    };
+    let different = time(|i| format!("{i}.txt"));
+    let same = time(|_| "a.txt".into());
+    assert!(
+        same < different * 4 + Duration::from_secs(1),
+        "same name: {same:?}, different names: {different:?}"
+    );
 }

@@ -148,6 +148,8 @@ export class FakeServer {
   readonly sockets = new Set<FakeSocket>();
   /** How many of the next signals never arrive. */
   signalsToLose = 0;
+  /** True: pages look like those of the version before, which did not confirm data. */
+  earlierVersion = false;
   private count = 0;
 
   /** Give this to `vi.stubGlobal("WebSocket", …)`. */
@@ -222,7 +224,9 @@ class FakeSocket implements Listener {
         return;
       }
       const to = [...this.server.sockets].find(({ id }) => id === message.to);
-      to?.deliver({ type: "signal", from: this.id, data: message.data });
+      const data = { ...message.data };
+      if (this.server.earlierVersion) delete data.confirms;
+      to?.deliver({ type: "signal", from: this.id, data });
     }
   }
 
@@ -288,7 +292,7 @@ export class FakePeerConnection {
   }
 }
 
-class FakeChannel {
+export class FakeChannel {
   readyState = "connecting";
   bufferedAmount = 0;
   bufferedAmountLowThreshold = 0;
@@ -296,6 +300,10 @@ class FakeChannel {
   onclose: () => void = () => {};
   onmessage: (event: { data: unknown }) => void = () => {};
   onbufferedamountlow: () => void = () => {};
+  /** The most bytes that were on their way at once, as far as the sender can know. */
+  static mostUnconfirmed = 0;
+  private sent = 0;
+  private confirmed = 0;
   private other: FakeChannel | undefined;
 
   connect(other: FakeChannel | undefined): void {
@@ -312,9 +320,19 @@ class FakeChannel {
     const size = data.length;
     const copy = typeof data === "string" ? data : data.slice().buffer;
     this.bufferedAmount += size;
+    if (typeof data !== "string") {
+      this.sent += size;
+      FakeChannel.mostUnconfirmed = Math.max(
+        FakeChannel.mostUnconfirmed,
+        this.sent - this.confirmed,
+      );
+    }
     setImmediate(() => {
       this.bufferedAmount -= size;
-      if (this.other?.readyState === "open") this.other.onmessage({ data: copy });
+      if (this.other?.readyState === "open") {
+        if (typeof copy === "string") this.other.confirmed = Number(copy);
+        this.other.onmessage({ data: copy });
+      }
       if (this.bufferedAmount <= this.bufferedAmountLowThreshold) this.onbufferedamountlow();
     });
   }

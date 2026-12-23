@@ -18,9 +18,16 @@ One binary, one web app:
 - JSON fields are camelCase. Times are milliseconds since 1970.
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
-  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500.
+  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `save_folder_missing` 503,
+  `too_slow` 503, `internal` 500. `not_found` only means that the transfer, file or device does not exist.
+  `save_folder_missing` passes when its drive is connected again, so a sender keeps trying. After any 5xx other than 507,
+  trying again can help.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
-  browsers share cookies between ports, and one computer can run several servers.
+  browsers share cookies between ports, and one computer can run several servers. With `--tls` it is
+  `bumblebee_secure_session_<id>` and `Secure`; browsers don't let a page on http replace such a cookie.
+- A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
+  requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
+  whole upload or download takes does not matter, and a download may pause.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -110,7 +117,13 @@ copy of it with the peer's `address`, when given.
 
 One ordered, reliable data channel `control` (JSON text) and one `data` (binary). The sending device makes the offer. No STUN or TURN: files never leave the local network.
 
-`data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver.
+A link is two WebRTC connections, lane 0 and lane 1. Each has its own `data` channel; `control` is on lane 0. All channels are negotiated: on lane 0 `control` is id 0 and `data` is id 1, on lane 1 `data` is id 0.
+
+Signals for it are `{"connection": "<random id>", "lane": 0|1, "confirms": true, "description"|"candidate"}`.
+
+`data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver. Every message starts with its place in the stream (u32, little-endian), counted over both lanes.
+
+The receiver answers on the same `data` channel with text: the number of bytes of all messages that arrived on it, after every 128 KiB. The sender keeps at most 512 KiB per lane unconfirmed, because browsers drop their own packets when given more. Both do so only when the other side's signals say `confirms`; pages of an earlier version don't, and work without it.
 
 `control` messages:
 

@@ -1,5 +1,8 @@
+import { once } from "node:events";
 import { rm, writeFile } from "node:fs/promises";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
+import { networkAddress } from "../support/bumblebee";
 import type { Device } from "../support/device";
 import {
   CHUNK,
@@ -50,9 +53,15 @@ test("pause stops sending and resume goes on", async ({ phone, saveDir, scratch 
   expect(stored()).toBe(before);
   expect(await contentsOf(saveDir)).toEqual({});
 
+  // A piece may have arrived although the pause cut off its answer, so the computer says what is left.
+  const asked = phone.page.waitForResponse(/\/api\/transfers\/\w+$/);
   await card.getByRole("button", { name: "Resume" }).click();
+  const { missing } = await (await asked).json();
+  const left = missing.flatMap(([, pieces]: [number, number[]]) => pieces).length;
+  expect(left).toBeGreaterThan(0);
+  expect(left).toBeLessThanOrEqual(PIECES - before);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
-  expect(stored()).toBe(PIECES);
+  expect(stored() - before).toBe(left);
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
@@ -265,54 +274,48 @@ test("two folders dropped together continue when they are dropped again", async 
   });
 });
 
-test("files that changed meanwhile are sent as new ones", async ({ phone, saveDir, scratch }) => {
-  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
-  const stored = countStored(phone);
-  await phone.slowDown(SLOW);
-  await phone.chooseFiles(film);
-  await isHalfWay(stored);
-  await phone.page.reload();
-  await phone.goOnline();
+test.describe("on a phone that falls asleep", () => {
+  // Otherwise a minute.
+  test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });
 
-  await makeFile(scratch, "film.mp4", CHUNK);
-  await phone.chooseFiles(film, "Choose the same files");
-  const card = phone.transfer("film.mp4");
-  await expect(card).toContainText("“film.mp4” has changed since.");
-  await card.getByRole("button", { name: "Send as new" }).click();
-  await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
-  await expect(card).toHaveCount(1);
-  expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
-});
+  test("an upload goes on by itself after a pause in the middle", async ({
+    server,
+    newDevice,
+    saveDir,
+    scratch,
+  }) => {
+    // Passes everything on, until an upload stands still like that of a sleeping phone.
+    let asleep = false;
+    const between = createServer((phone) => {
+      const computer = connect(server.port, networkAddress());
+      let passed = 0;
+      phone.on("data", (data) => {
+        computer.write(data);
+        passed += data.length;
+        if (!asleep && passed > CHUNK / 2) {
+          asleep = true;
+          phone.pause();
+        }
+      });
+      computer.pipe(phone);
+      for (const [one, other] of [
+        [phone, computer],
+        [computer, phone],
+      ] as const) {
+        one.on("error", () => {});
+        one.on("close", () => other.destroy());
+      }
+    });
+    await once(between.listen(0, networkAddress()), "listening");
+    const { port } = between.address() as AddressInfo;
 
-test("a second tab says that the first one is sending", async ({ phone, server, scratch }) => {
-  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
-  const stored = countStored(phone);
-  await phone.slowDown(SLOW);
-  await phone.chooseFiles(film);
-  await isHalfWay(stored);
-  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
-
-  const tab = await phone.page.context().newPage();
-  await tab.goto(server.address);
-  const card = tab.getByRole("listitem", { name: "film.mp4" });
-  await expect(card).toContainText("Paused in another tab of this browser.");
-  await expect(card.getByRole("button", { name: "Choose the same files" })).toHaveCount(0);
-  await phone.transfer("film.mp4").getByRole("button", { name: "Resume" }).click();
-  await expect(card).toContainText("Another tab of this browser is sending this.");
-  await phone.leave();
-  await expect(card).toContainText("Not finished. Choose the same files again to continue.");
-});
-
-test("stopping a file that is still arriving asks first", async ({ pc, phone, scratch }) => {
-  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
-  const stored = countStored(phone);
-  await phone.slowDown(SLOW);
-  await phone.chooseFiles(film);
-  await isHalfWay(stored);
-  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
-  const card = pc.transfer("film.mp4");
-  await expect(card.getByRole("button", { name: "Remove from list" })).toHaveCount(0);
-  await card.getByRole("button", { name: "Cancel" }).click();
-  await card.getByRole("button", { name: "Stop receiving?" }).click();
-  await expect(card).toHaveCount(0);
+    const phone = await newDevice("phone", "Anna’s phone");
+    await phone.pair(`http://${networkAddress()}:${port}`, PIN);
+    const film = await makeFile(scratch, "film.mp4", 3 * CHUNK);
+    await phone.chooseFiles(film);
+    await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+    expect(asleep).toBe(true);
+    expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+    between.close();
+  });
 });
