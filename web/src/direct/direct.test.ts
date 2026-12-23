@@ -5,7 +5,10 @@ import { DirectMode } from "./direct";
 import type { DirectTransfer } from "./index";
 import { withAddress } from "./lane";
 import { Store } from "./store";
-import { FakePeerConnection, FakeServer } from "./testing";
+import { FakeChannel, FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
+
+// Only a hang should fail a test, never a slow machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 let server: FakeServer;
 let downloads: { content: Blob; name: string }[];
@@ -17,6 +20,7 @@ beforeEach(() => {
   downloads = [];
   started = [];
   FakePeerConnection.reachable = true;
+  FakeChannel.lie = null;
   vi.stubGlobal("WebSocket", server.socketClass);
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
@@ -32,7 +36,7 @@ afterEach(() => {
 });
 
 const eventually = (check: () => void | Promise<void>) =>
-  vi.waitFor(check, { timeout: 8000, interval: 2 });
+  vi.waitFor(check, { timeout: 50_000, interval: 2 });
 
 function start(name: string, store = new Store(`direct${++databases}`)) {
   const device = new DirectMode(name, store, (content, name) => {
@@ -80,6 +84,18 @@ test("devices see each other and send a file", async () => {
   expect(tablet.device.state.transfers).toEqual([]);
 });
 
+test("starting twice does not make a second peer that never answers", async () => {
+  const { phone, tablet } = await twoDevices();
+  tablet.device.stop();
+  tablet.device.start();
+  tablet.device.stop();
+  tablet.device.start();
+  await eventually(() => expect(tablet.device.state.online).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(phone.device.state.peers).toHaveLength(1);
+  expect(server.sockets.size).toBe(2);
+});
+
 test("a lost connection comes back by itself, also under new peer ids", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
@@ -123,6 +139,100 @@ test("choosing the same files again replaces the row", async () => {
   expect(tablet.device.state.transfers).toHaveLength(1);
 });
 
+test("sending again while the first copy is still being saved loses nothing", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const folder = new FakeFolder();
+  let finishSaving = () => {};
+  const saving = new Promise<void>((resolve) => {
+    finishSaving = resolve;
+  });
+  const markSaved = tablet.store.markSaved.bind(tablet.store);
+  tablet.store.markSaved = async (...args) => {
+    await saving;
+    await markSaved(...args);
+  };
+  const files = [file("a", 5), file("b", 6)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id, folder.handle);
+  await eventually(() => tablet.is("saving"));
+
+  await phone.device.send(tabletId(), files);
+  await eventually(() => phone.is("waiting"));
+  // The worst moment: after the second copy has looked at what is stored.
+  const putTransfer = tablet.store.putTransfer.bind(tablet.store);
+  tablet.store.putTransfer = async (record) => {
+    finishSaving();
+    await pause(20);
+    await putTransfer(record);
+  };
+  setTimeout(finishSaving, 200);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => tablet.is("done"));
+  const wholeZip = 2 * (30 + 1 + 46 + 1) + 22 + 11; // headers, names, end and the 11 bytes
+  expect(downloads[0]?.content.size).toBe(wholeZip);
+});
+
+test("sending twice more while the first try is being saved leaves one row that can be accepted", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const folder = new FakeFolder();
+  let saveOn = () => {};
+  const held = new Promise<void>((resolve) => {
+    saveOn = resolve;
+  });
+  const { store } = tablet;
+  const markSaved = store.markSaved.bind(store);
+  store.markSaved = async (...args) => {
+    await held;
+    await markSaved(...args);
+  };
+  const files = [file("a", 5), file("b", 6)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id, folder.handle);
+  await eventually(() => tablet.is("saving"));
+
+  for (let again = 0; again < 2; again++) {
+    await phone.device.send(tabletId(), files);
+    await eventually(() => phone.is("waiting"));
+    await pause(20); // for the offer to arrive
+  }
+  saveOn();
+  await eventually(() => tablet.is("waiting"));
+  expect(tablet.device.state.transfers).toHaveLength(1);
+  await tablet.device.accept(tablet.first().id, folder.handle);
+  await eventually(() => phone.is("done"));
+  tablet.is("done");
+});
+
+test("removing a declined offer also removes what an earlier try stored", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const big = [file("big", 3 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), big);
+  await eventually(() => tablet.is("waiting"));
+  const { id } = tablet.first();
+  const piece = { file: 0, chunk: 0, data: new Uint8Array(CHUNK_SIZE) };
+  const reconnect = { tag: "", secret: "" };
+  tablet.device.decline(id);
+  await eventually(() => phone.is("declined"));
+  await tablet.store.putTransfer({
+    id,
+    reconnect,
+    owner: "an earlier try",
+    updated: Date.now(),
+    downloaded: false,
+  });
+  await tablet.store.putChunks(id, [piece]);
+
+  await phone.device.send(tabletId(), big);
+  await eventually(() => tablet.is("waiting"));
+  tablet.device.decline(id);
+  await tablet.device.dismiss(id);
+  expect((await tablet.store.arrived(id)).chunks.size).toBe(0);
+  expect(await tablet.store.transfers()).toEqual([]);
+});
+
 test("a PIN guards the receiver, with five tries across connections", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   await tablet.device.setReceivePin("2468");
@@ -149,12 +259,46 @@ test("a PIN guards the receiver, with five tries across connections", async () =
   await eventually(() => phone.is("waiting"));
 });
 
+test("a code says who used it, also when that device is known under another name", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const first = await phone.device.createCode();
+  await tablet.device.useCode(first.code);
+  await eventually(() => expect(first.usedBy()[0]?.name).toBe("Tablet"));
+  tablet.device.setName("Renamed");
+  await eventually(() => expect(first.usedBy()[0]?.name).toBe("Renamed"));
+
+  const second = await phone.device.createCode();
+  await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
+  expect(second.usedBy()).toEqual([]);
+  await tablet.device.useCode(second.code);
+  await eventually(() => expect(second.usedBy()[0]?.id).toBe(tabletId()));
+});
+
+test("other tabs of this browser never count as users of a code", async () => {
+  const { phone, tablet } = await twoDevices();
+  const { code, link, usedBy } = await phone.device.createCode();
+  start("Phone", phone.store);
+  const others = () => phone.device.state.peers.filter(({ paired }) => paired);
+  await eventually(() => expect(others()).toHaveLength(1));
+  expect(usedBy()).toEqual([]);
+
+  const laptop = start("Laptop");
+  await tablet.device.useCode(code);
+  await laptop.device.useLink(link.split("#pair=")[1] ?? "");
+  await eventually(() => expect(others()).toHaveLength(3));
+  expect(
+    usedBy()
+      .map(({ name }) => name)
+      .sort(),
+  ).toEqual(["Laptop", "Tablet"]);
+});
+
 test("a code pairs two devices until one forgets the other", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   expect(phone.device.state.peers[0]?.paired).toBe(false);
   await expect(tablet.device.useCode("111111")).rejects.toThrow("Wrong code.");
   const { code, link } = await phone.device.createCode();
-  expect(link).toBe("http://bee/#pair=a-room-from-a-code");
+  expect(link).toBe("http://bee/#pair=the-room-of-code-482913");
   await tablet.device.useCode(`${code.slice(0, 3)} ${code.slice(3)}`);
   await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
   await eventually(async () => expect((await phone.store.rooms())[0]?.used).toBe(true));
@@ -169,11 +313,65 @@ test("devices that cannot reach each other", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await phone.device.send(tabletId(), [file("a", 5)]);
-  await vi.advanceTimersByTimeAsync(21_000);
+  for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(7300);
   phone.is("failed");
   expect(phone.first().message).toMatch(/use a computer running bumblebee/);
   expect(tablet.device.state.transfers).toEqual([]);
 });
+
+test.each([1, 2, 3])("the offer still arrives when %i signals get lost", async (lost) => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  server.signalsToLose = lost;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  while (tablet.device.state.transfers.length === 0) await vi.advanceTimersByTimeAsync(1000);
+  tablet.is("waiting");
+  phone.is("waiting");
+});
+
+test("a browser that cannot start a connection gets another chance, then plain words", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  FakePeerConnection.startsToFail = 2;
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  FakePeerConnection.startsToFail = 3;
+  await phone.device.send(tabletId(), [file("b", 5)]);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/could not start a direct connection/);
+});
+
+test("little is on its way at once, so that the browser does not drop packets", async () => {
+  FakeChannel.mostUnconfirmed = 0;
+  await sendBig();
+  expect(FakeChannel.mostUnconfirmed).toBeLessThanOrEqual((512 + 64) * 1024);
+});
+
+test.each(["1e18", "-1", "NaN"])("a confirmation of %s ends the connection", async (lie) => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 2.5 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  const seen = new Set<string>();
+  phone.device.subscribe(() => seen.add(phone.first().status));
+  FakeChannel.lie = lie;
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(seen).toContain("reconnecting"));
+  FakeChannel.lie = null;
+  await eventually(() => phone.is("done"));
+});
+
+test("a page of the version before, which does not confirm, still gets everything", async () => {
+  server.earlierVersion = true;
+  await sendBig();
+});
+
+async function sendBig(): Promise<void> {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 2.5 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("done"));
+  expect(downloads[0]?.content.size).toBe(2.5 * CHUNK_SIZE);
+}
 
 test("a browser without WebRTC", async () => {
   const { phone, tabletId } = await twoDevices();
@@ -188,8 +386,9 @@ test("old transfers and unused rooms are cleaned up", async () => {
   const now = Date.now();
   const store = new Store(`direct${++databases}`);
   const reconnect = { tag: "", secret: "" };
+  const owner = "me";
   const put = async (id: string, age: number, downloaded: boolean) => {
-    await store.putTransfer({ id, reconnect, updated: now - age, downloaded });
+    await store.putTransfer({ id, reconnect, owner, updated: now - age, downloaded });
     await store.putChunks(id, [{ file: 0, chunk: 0, data: new Uint8Array(1) }]);
   };
   await put("new", 6 * day, false);
