@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
 import type { Settings } from "./api";
 import { onComputer } from "./device-name";
-import type { Direct } from "./direct";
+import type { Direct, Peer } from "./direct";
 import type { Session } from "./session";
 import { Dialog, errorText, FieldForm } from "./ui";
 
@@ -95,14 +95,48 @@ function GuestInvite({ computer }: { computer: string }) {
   );
 }
 
+/** Someone who was not connected when the code was made. */
+export function newlyPaired(before: Peer[], now: Peer[]): Peer | undefined {
+  const known = before.filter(({ paired }) => paired);
+  return now.find(
+    ({ id, name, paired }) =>
+      paired &&
+      !known.some((peer) => peer.id === id) &&
+      // Ids change with every connection, so a known device may just be back.
+      (before.some((peer) => peer.id === id) || !known.some((peer) => peer.name === name)),
+  );
+}
+
 function PairByCode({ direct }: { direct: Direct }) {
+  const peersBefore = useRef(direct.state.peers);
+  const [connected, setConnected] = useState<string | null>(null);
+  const { peers } = direct.state;
+  useEffect(() => {
+    const peer = newlyPaired(peersBefore.current, peers);
+    if (peer) setConnected(peer.name);
+  });
   const [invite, setInvite] = useState<{ code: string; link: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const create = useCallback(() => {
     setProblem(null);
+    setInvite(null);
+    setConnected(null);
+    peersBefore.current = direct.state.peers;
     direct.createCode().then(setInvite, (error) => setProblem(errorText(error)));
   }, [direct]);
   useEffect(create, [create]);
+  if (connected !== null) {
+    return (
+      <div class="invite">
+        <p class="untrusted" role="status">
+          Connected to <strong>{connected}</strong>. You can close this now.
+        </p>
+        <button type="button" class="button" onClick={create}>
+          Connect another device
+        </button>
+      </div>
+    );
+  }
   return (
     <div class="invite">
       {onComputer() ? (
