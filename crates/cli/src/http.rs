@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_stream::StreamExt;
 
-use crate::arriving::{Arriving, Running};
+use crate::arriving::{Arriving, LastPiece};
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::Download;
@@ -119,7 +119,7 @@ pub struct Server {
     owner_token: String,
     wrong_pins: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
-    arriving: Arc<Arriving>,
+    arriving: Arriving,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     introductions: Arc<Introductions>,
@@ -162,7 +162,7 @@ impl Server {
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
             last_seen: Mutex::default(),
-            arriving: Arc::default(),
+            arriving: Arriving::default(),
             zips: Mutex::default(),
             introductions: Introductions::new(true),
         });
@@ -286,7 +286,8 @@ impl Server {
     fn describe(&self, device: Device) -> DeviceInfo {
         let online = lock(&self.last_seen)
             .get(&device.id)
-            .is_some_and(|at| at.elapsed() < ONLINE);
+            .is_some_and(|at| at.elapsed() < ONLINE)
+            || self.arriving.is_sending_anything(&device.id);
         DeviceInfo { device, online }
     }
 
@@ -436,12 +437,11 @@ impl FromRequestParts<Arc<Server>> for Paired {
     }
 }
 
-/// A device that sends a part of a transfer. Counts from the start of the request, because a part
-/// can take minutes on slow Wi-Fi.
+/// A device that sends a part of a transfer. `Body` notes every piece of it, because a part can
+/// take minutes on slow Wi-Fi.
 struct SendingPart {
     me: Device,
     id: String,
-    _running: Running,
 }
 
 impl FromRequestParts<Arc<Server>> for SendingPart {
@@ -455,8 +455,8 @@ impl FromRequestParts<Arc<Server>> for SendingPart {
         let Paired(me) = paired.map_err(IntoResponse::into_response)?;
         let path = Path::<String>::from_request_parts(parts, server).await;
         let Path(id) = path.map_err(IntoResponse::into_response)?;
-        let _running = server.arriving.begin(&me.id, &id);
-        Ok(Self { me, id, _running })
+        parts.extensions.insert(server.arriving.begin(&me.id, &id));
+        Ok(Self { me, id })
     }
 }
 
@@ -486,10 +486,14 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     async fn from_request(request: Request, state: &S) -> Result<Self> {
         // On a time limit per piece, so a slow connection may take as long as it needs.
         let stopped = Arc::new(AtomicBool::new(false));
+        let last_piece = request.extensions().get::<LastPiece>().cloned();
         let request = request.map(|body| {
             let stopped = stopped.clone();
             let pieces = body.into_data_stream().timeout(*MAX_PAUSE);
             axum::body::Body::from_stream(pieces.map(move |piece| {
+                if let (Ok(_), Some(last_piece)) = (&piece, &last_piece) {
+                    last_piece.note();
+                }
                 piece.unwrap_or_else(|too_long| {
                     stopped.store(true, Ordering::Relaxed);
                     Err(axum::Error::new(too_long))
@@ -645,7 +649,7 @@ async fn begin(
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
             // The first part follows in a moment.
-            drop(s.arriving.begin(&me.id, &transfer.id));
+            s.arriving.begin(&me.id, &transfer.id);
             Ok(Json(json!({
                 "transfer": s.describe_transfer(transfer),
                 "chunkSize": CHUNK_SIZE,
@@ -677,7 +681,7 @@ async fn receive(
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
-            let SendingPart { me, id, _running } = part;
+            let SendingPart { me, id } = part;
             let transfer = s.visible(&me, &id)?;
             if transfer.sender.as_deref() != Some(&me.id) {
                 return Err(ApiError::Forbidden("Only the sender can add to this."));

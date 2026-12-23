@@ -303,16 +303,21 @@ export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean
   return names(chosen) === names(stored);
 }
 
+const isSending = ({ sending, complete }: Transfer) => !complete && sending !== false;
+
 /** What people see of a file that someone else is sending. */
 export function arrivingStatus(transfer: Transfer, state: ServerState): string {
   const sender = state.devices.find(({ id }) => id === transfer.sender);
-  // All of it is here, and the computer is putting it together.
-  if (transfer.sending || transfer.received === transfer.size) return "On its way…";
-  if (!sender) return "Stopped. The device that sent it was removed.";
-  if (!sender.online) {
-    return `${sender.name} is not here right now. It can go on where it stopped when it’s back.`;
+  // When all of it is here, the computer is putting it together.
+  if (!sender || isSending(transfer) || transfer.received === transfer.size) return "On its way…";
+  const { id, name, online } = sender;
+  if (!online)
+    return `${name} is not here right now. It can go on where it stopped when it’s back.`;
+  // Browsers only send a few parts at once, so the next transfer may wait for a long time.
+  if (state.transfers.some((other) => other.sender === id && isSending(other))) {
+    return `Waiting. ${name} is sending something else right now. If this doesn’t go on after that, continue it there.`;
   }
-  return `Paused. To go on, continue it on ${sender.name}.`;
+  return `Paused. To go on, continue it on ${name}.`;
 }
 
 /** Taps on a link must reach the browser before the link moves elsewhere on the page. */
@@ -395,7 +400,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
       progress={
         transfer.complete
           ? null
-          : { done: transfer.received, size: transfer.size, speed: 0, moving: transfer.sending }
+          : { done: transfer.received, size: transfer.size, speed: 0, moving: isSending(transfer) }
       }
     >
       {transfer.complete && <UnsavedFiles transfer={transfer} session={session} />}
