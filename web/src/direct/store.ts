@@ -24,6 +24,8 @@ export interface SendingKey extends ReconnectKey {
 export interface TransferRecord {
   id: string;
   reconnect: ReconnectKey;
+  /** From the connection on which the key was told. */
+  checkNumber?: string | null;
   updated: number;
   downloaded: boolean;
   /**
@@ -115,9 +117,13 @@ export class Store {
     return this.write(["transfers"], (store) => store("transfers").put(record));
   }
 
-  changeKey(id: string, reconnect: ReconnectKey, owner: string): Promise<void> {
+  changeKey(
+    id: string,
+    key: Pick<TransferRecord, "reconnect" | "checkNumber">,
+    owner: string,
+  ): Promise<void> {
     return this.writeAsOwner(id, owner, (store, record) =>
-      store("transfers").put({ ...record, reconnect }),
+      store("transfers").put({ ...record, ...key }),
     );
   }
 

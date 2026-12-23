@@ -8,7 +8,8 @@ import { isSameSecret } from "./secret";
  * Both devices show the same number when nobody sits in between. It is made of the keys of the
  * connection and of a random part from each side. The sender fixes its part before it sees the
  * other one, and tells it after. So someone in between can't try out parts until the numbers
- * match, and has one guess in a million.
+ * match, and has one guess in a million. On later connections both sides prove a secret that was told
+ * on this one, so the number still holds and nobody gets another guess.
  */
 export class CheckNumber {
   private readonly own = randomId();

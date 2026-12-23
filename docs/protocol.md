@@ -149,7 +149,7 @@ Both sides of a transfer know a key, `{"tag", "secret"}`, each part 32 random he
 
 - The sender makes a new key for every try and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`. Both sides remember it: the sender until everything has arrived, at most 7 days.
 - After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it. Anyone can say that, so both prove it first, see below. Before a new try, the sender asks the chosen device in the same way about the keys of earlier tries.
-- On a connection that came back both sides first send `{"type": "known", "proof"}`, the sender before the receiver. The proof is blake3 hex of `secret:sender:<both DTLS fingerprints>`, or with `receiver` in place of `sender`, so it is of no use on another connection. Only then comes the offer. A device without the right proof, or that says nothing for 10 seconds, is told nothing about the files, nothing it says counts, and the search goes on.
+- On a connection that came back both sides first send `{"type": "known", "proof"}`, the sender before the receiver. The proof is blake3 hex of `secret:sender:<both DTLS fingerprints>`, or with `receiver` in place of `sender`, so it is of no use on another connection. Only then comes the offer. A device without the right proof, or that says nothing for 10 seconds, is told nothing about the files, nothing it says counts, and the search goes on. For a minute, others that answer go before it.
 - The first offer of a new try has the sender's `"proof"` too, when the chosen device knows a key from an earlier try.
 - When nobody answers within 20 seconds and the sender never heard an `accept`, it gives up.
 
@@ -176,7 +176,8 @@ Both sides show the same 6-digit check number, so people can see that nobody sit
 
 Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, there is no number.
 
-- Hanging up and trying again must not give more guesses. The receiver counts offers that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns, after 20 it answers new offers with `cancel` and `"reason": "tries"`. The sender ends an offer that had 5 numbers without an answer.
+- Hanging up and trying again must not give more guesses. An offer has one number: on a connection that came back both sides prove the secret that was told on the first one, so that number still holds. There the offer has no `commitment`, and both pages keep showing the first number.
+- For new offers the receiver counts those that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns. After 20, with those that are waiting, it answers new offers with `cancel` and `"reason": "tries"`, and its page says so.
 - Both pages show the number while the receiver is asked, before anything is sent, and say when to compare it. It protects only people who do, and in time. The sender is not asked: a device in between that accepts at once gets the files.
 - Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 

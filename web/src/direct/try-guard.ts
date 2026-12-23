@@ -1,6 +1,6 @@
 const WARN_AFTER = 5;
-const REFUSE_AFTER = 20;
-const FORGET_AFTER = 10 * 60 * 1000;
+export const REFUSE_AFTER = 20;
+export const FORGET_AFTER = 10 * 60 * 1000;
 
 /**
  * Someone in between needs many offers until the check number is the same on both devices. So this
@@ -24,11 +24,7 @@ export class TryGuard {
     return this.recent >= WARN_AFTER;
   }
 
-  get isFull(): boolean {
-    return this.recent >= REFUSE_AFTER;
-  }
-
-  private get recent(): number {
+  get recent(): number {
     this.tries = this.tries.filter(({ at }) => Date.now() - at < FORGET_AFTER);
     return this.tries.length;
   }

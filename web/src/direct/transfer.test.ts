@@ -318,11 +318,11 @@ test.each<[Control]>([
   await reaches(receiving, "done");
 });
 
-test("a receiver gets only a few numbers out of one offer", async () => {
+test.each([false, true])("one offer gives one number, accepted: %s", async (accepted) => {
   const sending = await makeSending([file("a", "hello")]);
   let key: ReconnectKey | undefined;
-  let numbers = 0;
-  while (numbers < 20) {
+  const numbers = new Set<string | null>();
+  const connectAgain = async () => {
     const [link, other] = FakeLink.pair();
     const control = new ControlStream(other);
     sending.attach(new ControlStream(link));
@@ -330,18 +330,27 @@ test("a receiver gets only a few numbers out of one offer", async () => {
       await control.next();
       control.send({ type: "known", proof: await prove(key.secret, "receiver", control) });
     }
-    const offer = await control.next();
-    if (offer?.type !== "offer") break;
+    const offer = (await control.next()) as Offer;
     key ??= offer.reconnect;
-    control.send({ type: "random", part: "1".repeat(32) });
-    expect((await control.next())?.type).toBe("random");
-    numbers++;
+    if (offer.commitment) control.send({ type: "random", part: "1".repeat(32) });
+    if (offer.commitment) expect((await control.next())?.type).toBe("random");
+    await until(() => sending.snapshot.checkNumber !== null);
+    numbers.add(sending.snapshot.checkNumber);
+    return { control, other };
+  };
+  for (let i = 0; i < 8; i++) {
+    const { control, other } = await connectAgain();
+    if (accepted && key) control.send({ type: "accept", missing: [[0, [0]]], reconnect: key });
+    if (accepted) await reaches(sending, "active");
     other.cut();
     await reaches(sending, "reconnecting");
   }
-  expect(numbers).toBe(5);
-  expect(sending.status).toBe("failed");
-  expect(sending.snapshot.message).toMatch(/keeps breaking off/);
+  const { control } = await connectAgain();
+  control.send({ type: "random", part: "2".repeat(32) });
+  await reaches(sending, "failed");
+  numbers.add(sending.snapshot.checkNumber);
+  expect(numbers.size).toBe(1);
+  expect(sending.snapshot.numberMissing).toBe(false);
 });
 
 test("both sides say when there is no check number", async () => {

@@ -25,7 +25,6 @@ const TELL_FOR = 60 * 60 * 1000;
 const PROOF_TIMEOUT = 10_000;
 /** Time for the other page to tell its part of the check number. */
 const NUMBER_TIME = 3000;
-const MAX_NUMBERS = 5;
 
 export class Sending extends Session {
   readonly direction = "send";
@@ -35,9 +34,8 @@ export class Sending extends Session {
   /** From an earlier try. It proves that this is the same device. */
   private earlierKey: ReconnectKey | null = null;
   private accepted = false;
+  /** One for all connections, or someone in between could go on until it suits. */
   private number: CheckNumber | null = null;
-  /** How many numbers this offer has had. */
-  private numbers = 0;
   /** Ended on this side. The connection may have been lost by then, without anyone knowing yet. */
   private untold = false;
   private endedAt = 0;
@@ -70,45 +68,42 @@ export class Sending extends Session {
     this.earlierKey = key;
   }
 
-  async attach(control: ControlStream, peer = this.peer): Promise<void> {
+  /** False when the device could not prove that it is the receiver. Otherwise ends with the talk. */
+  async attach(control: ControlStream, peer = this.peer): Promise<boolean> {
     this.first ??= control;
-    if (control !== this.first && !(await this.isReceiver(control).catch(() => false))) {
+    const isFirst = control === this.first;
+    if (!isFirst && !(await this.isReceiver(control).catch(() => false))) {
       control.close();
       if (this.stage === "reconnecting") this.setStage("reconnecting", notKnown(this.peer.name));
-      return;
+      return false;
     }
     clearTimeout(this.givingUp);
     this.peer = peer;
     const { device, transfer, label, files } = this;
-    const known = control === this.first ? this.earlierKey : null;
+    const known = isFirst ? this.earlierKey : null;
     const proof = known ? await prove(known.secret, "sender", control) : undefined;
-    const reconnect = control === this.first ? this.reconnectKey : undefined;
+    const reconnect = isFirst ? this.reconnectKey : undefined;
     // Kept before it is told, so the other device never knows a key that is lost here.
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
     if (this.ended && !this.untold) {
       control.close();
-      return;
+      return true;
     }
-    this.number = new CheckNumber(control);
-    const commitment = await this.number.commitment;
+    if (isFirst) this.number = new CheckNumber(control);
+    const commitment = isFirst ? await this.number?.commitment : undefined;
     const offer = { type: "offer", device, transfer, label, files, reconnect, proof } as const;
     if (this.ended) {
       control.send(offer);
       control.send({ type: "cancel" });
       control.close();
       this.untold = false;
-      return;
-    }
-    // Or someone in between could go on until the number is the same on both devices.
-    if (!this.accepted && ++this.numbers > MAX_NUMBERS) {
-      control.close();
-      this.end("failed", keepsBreaking(this.peer.name));
-      return;
+      return true;
     }
     control.send({ ...offer, commitment });
     this.setStage("waiting");
     const late = setTimeout(() => this.missNumber(control), NUMBER_TIME);
     await this.converse(control).finally(() => clearTimeout(late));
+    return true;
   }
 
   submitPin(pin: string): void {
@@ -136,7 +131,7 @@ export class Sending extends Session {
   protected handle(message: Control): void {
     switch (message.type) {
       case "random":
-        if (!this.number) break;
+        if (!this.number || this.control !== this.first) throw new ProtocolError();
         this.numberMissing = false;
         this.background(this.showNumber(this.number.finish(message.part)));
         break;
@@ -205,7 +200,7 @@ export class Sending extends Session {
 
   /** The other page answers without the person, so by now it should have told its part. */
   private missNumber(control: ControlStream): void {
-    if (this.control !== control || this.accepted || this.number?.isTold) return;
+    if (this.control !== control || this.number?.isTold) return;
     this.numberMissing = true;
     this.changed();
   }
@@ -257,11 +252,8 @@ const explain: Record<Reason, (name: string) => string> = {
   full: (name) =>
     `${name} is out of space. Free some up there and send the same files again: what has arrived is kept.`,
   tries: (name) =>
-    `${name} takes no new files for a few minutes, because too many offers disappeared unanswered. The page there says more.`,
+    `${name} takes no new files right now, because too many offers are waiting there or disappeared unanswered. The page there says more.`,
 };
-
-const keepsBreaking = (name: string) =>
-  `The connection to ${name} keeps breaking off. Send again when it is steady.`;
 
 const notKnown = (name: string) =>
   `Still looking for ${name}. If it doesn't come back, reload the page there.`;

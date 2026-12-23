@@ -5,6 +5,7 @@ import { CheckNumber } from "./check-number";
 import { DirectMode } from "./direct";
 import type { DirectTransfer } from "./index";
 import { withAddress } from "./lane";
+import { randomId } from "./random";
 import { Store } from "./store";
 import { FakeChannel, FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
 
@@ -61,6 +62,14 @@ async function twoDevices() {
   await eventually(() => expect(phone.device.state.peers[0]?.name).toBe("Tablet"));
   const tabletId = () => phone.device.state.peers[0]?.id ?? "";
   return { phone, tablet, tabletId };
+}
+
+/** With one more that was there before. */
+async function threeDevices() {
+  const phone = start("Phone");
+  const tablet = start("Tablet");
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(2));
+  return { phone, tablet };
 }
 
 const file = (path: string, size: number) => ({
@@ -309,6 +318,8 @@ test("after the receiver reloads its page, the sender finds it and it asks again
   const { phone, tablet, tabletId } = await twoDevices();
   await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
   await eventually(() => tablet.is("waiting"));
+  const number = phone.first().checkNumber;
+  expect(number).toMatch(/^\d{6}$/);
   await tablet.device.accept(tablet.first().id);
   await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
   tablet.device.stop();
@@ -316,9 +327,47 @@ test("after the receiver reloads its page, the sender finds it and it asks again
   const reloaded = start("Tablet", tablet.store);
   await eventually(() => reloaded.is("waiting"));
   await eventually(() => expect(reloaded.first().transferred).toBeGreaterThan(0));
+  // The proof of the secret also proves that the first number still holds.
+  expect(phone.first().checkNumber).toBe(number);
+  expect(reloaded.first()).toMatchObject({ checkNumber: number, numberMissing: false });
   await reloaded.device.accept(reloaded.first().id);
   await eventually(() => phone.is("done"));
   await eventually(() => reloaded.is("done"));
+});
+
+test("a device that says it was the receiver and then stays silent lets the real one in", async () => {
+  const silent = start("Silent");
+  await eventually(() => expect(silent.device.state.online).toBe(true));
+  const { phone, tablet } = await threeDevices();
+  let tag = "";
+  const keep = phone.store.keepSendingKey.bind(phone.store);
+  phone.store.keepSendingKey = (transfer, key) => {
+    tag = key.tag;
+    return keep(transfer, key);
+  };
+  silent.store.transfers = async () => {
+    const secret = "0".repeat(32);
+    return [{ id: "", reconnect: { tag, secret }, owner: "", updated: 0, downloaded: false }];
+  };
+  Object.assign(silent.device, { provenTransfer: () => new Promise(() => {}) });
+
+  const id = phone.device.state.peers.find(({ name }) => name === "Tablet")?.id ?? "";
+  await phone.device.send(id, [file("big", 4 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  phone.device.stop();
+  phone.device.start();
+  let waited = 0;
+  while (phone.first().status !== "done" && waited < 120_000) {
+    await vi.advanceTimersByTimeAsync(100);
+    for (let i = 0; i < 20; i++) await pause(0);
+    waited += 100;
+  }
+  phone.is("done");
+  expect(waited).toBeGreaterThan(10_000); // the silent one had its turn
+  expect(waited).toBeLessThan(20_000);
 });
 
 test("the sender hears a no from a receiver that reloaded its page", async () => {
@@ -550,7 +599,7 @@ test("offers that vanish unanswered are noticed, and soon no more are taken", as
   });
   const vanish = async (count: number) => {
     for (let i = 0; i < count; i++) {
-      await phone.device.send(tabletId(), [file("a", 5)]);
+      await phone.device.send(tabletId(), [file(randomId(), 5)]); // known files take a second
       await eventually(() => phone.is("failed"));
     }
   };
@@ -559,6 +608,7 @@ test("offers that vanish unanswered are noticed, and soon no more are taken", as
   await vanish(1);
   await eventually(() => expect(tablet.device.state.warning).toMatch(/get between your devices/));
   await vanish(15);
+  expect(tablet.device.state.warning).toMatch(/takes no new files directly/);
   finish.mockRestore();
   const other = start("Laptop");
   await eventually(() => expect(other.device.state.peers).toHaveLength(2));
@@ -567,6 +617,28 @@ test("offers that vanish unanswered are noticed, and soon no more are taken", as
   await eventually(() => other.is("failed"));
   expect(other.first().message).toMatch(/Tablet takes no new files/);
   expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test("offers that wait for an answer count for the limit, but are no reason to warn", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const laptop = start("Laptop");
+  await eventually(() => expect(laptop.device.state.peers).toHaveLength(2));
+  const waiting = (count: number) =>
+    eventually(() => expect(tablet.device.state.transfers).toHaveLength(count));
+  for (let i = 0; i < 19; i++) await phone.device.send(tabletId(), [file(`a${i}`, 5)]);
+  await waiting(19);
+  expect(tablet.device.state.warning).toBe(null);
+  await laptop.device.send(tabletId(), [file("b", 5)]);
+  await waiting(20);
+  expect(tablet.device.state.warning).toMatch(/takes no new files directly/);
+  await laptop.device.send(tabletId(), [file("c", 5)]);
+  await eventually(() => laptop.is("failed"));
+  expect(laptop.first().message).toMatch(/Tablet takes no new files/);
+
+  tablet.device.decline(tablet.first().id);
+  expect(tablet.device.state.warning).toBe(null);
+  await laptop.device.send(tabletId(), [file("c", 5)]);
+  await eventually(() => expect(tablet.first()).toMatchObject({ label: "c", status: "waiting" }));
 });
 
 test("offers with a number that are taken back count too, answered ones do not", async () => {

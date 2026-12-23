@@ -19,7 +19,7 @@ export abstract class Session {
   protected reason: "full" | undefined;
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
-  protected checkNumber: string | null = null;
+  checkNumber: string | null = null;
   protected numberMissing = false;
   private readonly speed = new SpeedMeter();
 
@@ -126,7 +126,6 @@ export abstract class Session {
   protected async converse(control: ControlStream): Promise<void> {
     this.hangUp();
     this.control = control;
-    this.checkNumber = control.checkNumber;
     try {
       while (true) {
         const message = await control.next();
