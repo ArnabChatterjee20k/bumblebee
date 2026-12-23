@@ -4,7 +4,14 @@ name: Android
 on:
   pull_request:
     paths:
-      ["web/**", "crates/**", "e2e/**", "Cargo.*", "package*.json", ".github/workflows/android.yml"]
+      - web/**
+      - crates/**
+      - e2e/android*
+      - e2e/android/**
+      - e2e/support/**
+      - Cargo.*
+      - package-lock.json
+      - .github/workflows/android.yml
   workflow_dispatch:
 
 permissions:

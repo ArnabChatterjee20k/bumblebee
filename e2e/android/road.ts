@@ -22,21 +22,6 @@ export class Road {
   ) {
     server.on("connection", (phone) => {
       const computer = connect(this.port, networkAddress());
-      let got = 0;
-      const id = this.sockets.size;
-      phone.on("data", (d) => {
-        for (const line of d
-          .toString("latin1")
-          .match(/^(GET \S*files\S*|range: .*|if-range.*)/gim) ?? [])
-          console.log(`road ${id} ${Math.round(performance.now())} ${line} down ${this.down}`);
-      });
-      computer.on("data", (d) => {
-        got += d.length;
-      });
-      phone.on("close", () => {
-        if (got > 500_000)
-          console.log(`road ${id} ${Math.round(performance.now())} closed after ${got}`);
-      });
       this.pass(phone, computer, (bytes) => {
         this.up += bytes;
       });

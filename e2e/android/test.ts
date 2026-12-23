@@ -40,6 +40,8 @@ export const test = base.extend<Fixtures>({
       const folder = info.outputPath();
       await mkdir(folder, { recursive: true });
       await phone.screenshot(folder, "phone");
+      const page = await phone.pageText().catch((error) => String(error));
+      console.log(`--- The page\n${page}`);
       const text = await phone.readScreen().catch((error) => String(error));
       console.log(`--- On the phone's screen\n${text}`);
       await writeFile(join(folder, "logcat.txt"), await phone.adb("logcat", "-d"));

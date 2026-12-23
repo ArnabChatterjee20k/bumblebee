@@ -85,7 +85,7 @@ test("a file and a folder from the computer end up in Downloads", async ({
   await pc.chooseFolder(trip);
   const all = device.transfer("Goa trip").getByRole("link", { name: "Download all (.zip)" });
   await all.click();
-  await android.tap("Keep");
+  await android.tap("Keep"); // see #150
   const zip = await android.pullDownload("Goa trip.zip", scratch);
   expect(await unzip(zip, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
 });

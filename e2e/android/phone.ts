@@ -16,8 +16,6 @@ export const wait = (ms: number) => new Promise<void>((done) => setTimeout(done,
 interface Item {
   text: string;
   about: string;
-  id: string;
-  app: string;
   x: number;
   y: number;
 }
@@ -104,12 +102,14 @@ export class AndroidPhone {
       return {
         text: value("text"),
         about: value("content-desc"),
-        id: value("resource-id"),
-        app: value("package"),
         x: Math.round((left + right) / 2),
         y: Math.round((top + bottom) / 2),
       };
     });
+  }
+
+  pageText(): Promise<string> {
+    return this.device.page.locator("body").innerText({ timeout: 5000 });
   }
 
   /** What can be read on the screen, line by line. */
@@ -144,7 +144,7 @@ export class AndroidPhone {
   /** Taps “Choose files” and picks these from the phone's Downloads. */
   async chooseFiles(names: string[]): Promise<void> {
     await this.device.page.getByRole("button", { name: "Choose files", exact: true }).click();
-    // Chrome asks for the camera first, because one could also take a photo now.
+    // Chrome asks for the camera first, because one could also take a photo now (#152).
     await this.tap("Don’t allow");
     const [first = "", ...others] = names;
     // The list of places slides in, and a tap can come too early.

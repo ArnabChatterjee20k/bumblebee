@@ -27,7 +27,7 @@ test("a file and a folder sent directly from a computer's browser end up in Down
   await laptop.chooseFolder(trip);
   const folder = bare.device.transfer("Goa trip");
   await folder.getByRole("button", { name: "Accept", exact: true }).click();
-  await bare.tap("Keep");
+  await bare.tap("Keep"); // see #150
   const zip = await bare.pullDownload("Goa trip.zip", scratch);
   expect(await unzip(zip, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
 });

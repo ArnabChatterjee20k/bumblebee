@@ -10,6 +10,8 @@ const AWAY = 20_000;
 /** For everything that isn't the film: polls, the page, headers. */
 const EXTRA = MIB;
 
+// Android cuts Chrome's network soon after the page is out of sight. Only Chrome's own downloads go on
+// then; everything else has to continue when the person is back (#151).
 for (const how of ["screen off", "another app"] as const) {
   test(`an upload goes on after 20 seconds with ${how}`, async ({
     android,
@@ -68,7 +70,8 @@ for (const how of ["screen off", "another app"] as const) {
     road.bytesPerSecond = Number.POSITIVE_INFINITY;
 
     expect(await android.hashDownload("film.mp4", 90_000)).toBe(await hashFile(film));
-    expect(road.down - before).toBeLessThan(FILM + EXTRA);
+    // Chrome fetches three parts side by side and gets a little of the next one with each.
+    expect(road.down - before).toBeLessThan(FILM + 2 * CHUNK);
   });
 
   test(`a direct transfer goes on after 20 seconds with ${how}`, async ({
@@ -86,10 +89,10 @@ for (const how of ["screen off", "another app"] as const) {
     await laptop.chooseFiles(film);
     const card = bare.device.transfer("film.mp4");
     await card.getByRole("button", { name: "Accept", exact: true }).click();
-    await expect.poll(() => bare.device.progress("film.mp4")).toBe(30);
+    // It can stand still at the start for a while (#131).
+    await expect.poll(() => bare.device.progress("film.mp4"), { timeout: 60_000 }).toBe(30);
     await bare.away(how, () => wait(AWAY));
     const before = await laptop.sentDirectly();
-    console.log(`${how}: ${await laptop.transfer("film.mp4").innerText()}`);
     await laptop.letDirectGoOn();
 
     expect(await bare.hashDownload("film.mp4", 90_000)).toBe(await hashFile(film));
