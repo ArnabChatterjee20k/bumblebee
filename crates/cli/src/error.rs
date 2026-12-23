@@ -1,5 +1,3 @@
-use std::io;
-
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -59,12 +57,12 @@ impl IntoResponse for ApiError {
             ApiError::Store(error) => {
                 let (status, code) = match error {
                     Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
-                    Error::Io(e) if e.kind() == io::ErrorKind::NotFound => {
-                        (StatusCode::NOT_FOUND, "not_found")
-                    }
                     Error::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid"),
                     Error::ChecksumMismatch => {
                         (StatusCode::UNPROCESSABLE_ENTITY, "checksum_mismatch")
+                    }
+                    Error::SaveFolderMissing(_) => {
+                        (StatusCode::SERVICE_UNAVAILABLE, "save_folder_missing")
                     }
                     Error::DiskFull => (StatusCode::INSUFFICIENT_STORAGE, "disk_full"),
                     _ => {
