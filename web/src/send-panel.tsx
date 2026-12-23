@@ -13,6 +13,7 @@ import {
   defaultTarget,
   earlierChoice,
   findEarlier,
+  foldAway,
   goesDirectly,
   listTargets,
   rememberChoice,
@@ -48,6 +49,8 @@ export function SendPanel(props: {
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [showsAway, setShowsAway] = useState(false);
+  const [pickedInFold, setPickedInFold] = useState<string | null>(null);
   const [choosingComputer, setChoosingComputer] = useState(false);
   const id = useId();
 
@@ -159,6 +162,36 @@ export function SendPanel(props: {
     };
   });
 
+  // One that was picked in the open fold keeps its place there until the fold is closed.
+  const folded = foldAway(targets, target?.key === pickedInFold ? undefined : target?.key);
+  const row = (option: Target) => (
+    <label class="target" key={option.key}>
+      <input
+        type="radio"
+        name={`${id}-target`}
+        checked={option.key === target?.key}
+        aria-labelledby={`${id}-${option.key}`}
+        aria-describedby={`${id}-${option.key}-about`}
+        onChange={() => {
+          setPickedInFold(folded.includes(option) ? option.key : null);
+          const position = targets.indexOf(option);
+          pick({ ...choose(option, isOnlyDirect(option)), position });
+        }}
+      />
+      <span class={option.online ? "cell" : "cell offline"}>
+        <Icon name={option.kind} />
+      </span>
+      <span class="target-text">
+        <span class="target-name" id={`${id}-${option.key}`}>
+          {option.name}
+        </span>
+        <span class="target-about" id={`${id}-${option.key}-about`}>
+          {about(option, session !== null)}
+        </span>
+      </span>
+    </label>
+  );
+
   return (
     <section class="send-panel" aria-labelledby={`${id}-title`}>
       <h1 id={`${id}-title`}>Send to</h1>
@@ -170,29 +203,22 @@ export function SendPanel(props: {
         </p>
       ) : (
         <div class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
-          {targets.map((option, position) => (
-            <label class="target" key={option.key}>
-              <input
-                type="radio"
-                name={`${id}-target`}
-                checked={option.key === target?.key}
-                aria-labelledby={`${id}-${option.key}`}
-                aria-describedby={`${id}-${option.key}-about`}
-                onChange={() => pick({ ...choose(option, isOnlyDirect(option)), position })}
-              />
-              <span class={option.online ? "cell" : "cell offline"}>
-                <Icon name={option.kind} />
-              </span>
-              <span class="target-text">
-                <span class="target-name" id={`${id}-${option.key}`}>
-                  {option.name}
-                </span>
-                <span class="target-about" id={`${id}-${option.key}-about`}>
-                  {about(option, session !== null)}
-                </span>
-              </span>
-            </label>
-          ))}
+          {targets.filter((option) => !folded.includes(option)).map(row)}
+          {folded.length > 0 && (
+            <button
+              type="button"
+              class="fold"
+              aria-expanded={showsAway}
+              onClick={() => {
+                setShowsAway(!showsAway);
+                setPickedInFold(null);
+              }}
+            >
+              Not here right now ({folded.length})
+              <Icon name="more" />
+            </button>
+          )}
+          {showsAway && folded.map(row)}
         </div>
       )}
       {choice && target && showsWays && (
