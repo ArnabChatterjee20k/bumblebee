@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { zip } from "./zip";
+import { endRecords, zip } from "./zip";
 
 const modified = new Date(2024, 4, 6, 7, 8, 10).getTime();
 
@@ -39,8 +39,15 @@ test("Python reads the zip", async () => {
   ]);
 });
 
-test("more files than a plain zip can count", async () => {
-  const content = new Blob([]);
-  const entries = Array.from({ length: 65_536 }, (_, i) => ({ path: `${i}`, modified, content }));
-  expect(await readBack(await zip(entries))).toHaveLength(65_536);
+test("the end records grow only when a plain zip cannot count that far", () => {
+  const plain = endRecords(65_534, 100, 200);
+  expect(plain).toHaveLength(22);
+  const manyFiles = new DataView(endRecords(65_535, 100, 200).buffer);
+  expect(manyFiles.byteLength).toBe(56 + 20 + 22);
+  expect(manyFiles.getBigUint64(32, true)).toBe(65_535n);
+  expect(manyFiles.getUint16(76 + 10, true)).toBe(0xffff);
+  const bigFiles = new DataView(endRecords(1, 100, 5 * 2 ** 32 + 7).buffer);
+  expect(bigFiles.getBigUint64(48, true)).toBe(5n * 2n ** 32n + 7n); // where the directory is
+  expect(bigFiles.getBigUint64(56 + 8, true)).toBe(5n * 2n ** 32n + 107n); // where this record is
+  expect(bigFiles.getUint32(76 + 16, true)).toBe(0xffffffff);
 });

@@ -10,10 +10,16 @@ export class FakeLink implements Link {
   /** Every control message sent, for looking at afterwards. */
   readonly controlSent: string[] = [];
   dataSent = 0;
+  /** Data beyond this many bytes never arrives, so a test can cut a transfer that is not over. */
+  stopAfter = Number.POSITIVE_INFINITY;
+  /** Milliseconds the next message takes. */
+  delay: () => number = () => 0;
   /** Changes data on its way. */
   tamper: (bytes: Uint8Array) => void = () => {};
   private other!: FakeLink;
   private open = true;
+  /** When the last message of each channel arrives. The control channel is -1. */
+  private readonly last = new Map<number, Promise<void>>();
 
   private constructor(readonly binding: string) {}
 
@@ -26,7 +32,7 @@ export class FakeLink implements Link {
 
   sendControl(text: string): void {
     this.controlSent.push(text);
-    setImmediate(() => {
+    this.arrive(-1).then(() => {
       if (this.open && this.other.open) this.other.onControl(text);
     });
   }
@@ -34,15 +40,23 @@ export class FakeLink implements Link {
   async sendData(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
     const copy = bytes.slice();
     this.tamper(copy);
-    await new Promise(setImmediate);
-    if (!this.open || !this.other.open) return;
+    if (this.dataSent + copy.length > this.stopAfter) await new Promise(() => {});
     this.dataSent += copy.length;
-    this.other.onData(copy);
+    await this.arrive(0);
+    if (this.open && this.other.open) this.other.onData(copy);
+  }
+
+  /** Control and data keep their own order, and overtake each other. */
+  private arrive(channel: number): Promise<void> {
+    const milliseconds = this.delay();
+    const arrived = (this.last.get(channel) ?? Promise.resolve()).then(() => pause(milliseconds));
+    this.last.set(channel, arrived);
+    return arrived;
   }
 
   close(): void {
-    // Later than what was sent just before.
-    setImmediate(() => setImmediate(() => this.cut()));
+    // What was sent before still arrives.
+    Promise.all(this.last.values()).then(() => setImmediate(() => this.cut()));
   }
 
   cut(): void {
@@ -54,8 +68,17 @@ export class FakeLink implements Link {
   }
 }
 
+export function pause(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (milliseconds > 0) setTimeout(resolve, milliseconds);
+    else setImmediate(resolve);
+  });
+}
+
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
+  /** Every change has its own time, as on a disk. */
+  private static changes = 0;
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
@@ -83,19 +106,24 @@ export class FakeFolder {
     if (this.folders.has(name)) throw new DOMException("", "TypeMismatchError");
     if (!this.files.has(name)) {
       if (!create) throw new DOMException("", "NotFoundError");
-      this.files.set(name, new Blob([]));
+      this.write(name, new Blob([]));
     }
     return {
       name,
+      getFile: async () => this.files.get(name),
       createWritable: async () => ({
         write: async (content: Blob) => {
           const error = this.writeError ?? this.top?.writeError;
           if (error) throw error;
-          this.files.set(name, content);
+          this.write(name, content);
         },
         close: async () => {},
       }),
     };
+  }
+
+  private write(name: string, content: Blob): void {
+    this.files.set(name, new File([content], name, { lastModified: ++FakeFolder.changes }));
   }
 
   async removeEntry(name: string): Promise<void> {
@@ -118,6 +146,8 @@ type Listener = { onmessage?: (event: { data: string }) => void; onclose?: () =>
 /** Stands in for the server: one room called nearby, codes, and signals. */
 export class FakeServer {
   readonly sockets = new Set<FakeSocket>();
+  /** How many of the next signals never arrive. */
+  signalsToLose = 0;
   private count = 0;
 
   /** Give this to `vi.stubGlobal("WebSocket", …)`. */
@@ -161,7 +191,8 @@ class FakeSocket implements Listener {
     readonly id: string,
   ) {
     setImmediate(() => {
-      this.readyState = 1;
+      if (this.readyState === FakeSocket.CLOSED) return;
+      this.readyState = FakeSocket.OPEN;
       server.sockets.add(this);
       this.onopen?.();
     });
@@ -186,13 +217,17 @@ class FakeSocket implements Listener {
       if (right) this.deliver({ type: "codeAccepted", room: "a-room-from-a-code" });
       else this.deliver({ type: "error", code: "wrong_code", message: "Wrong code." });
     } else if (message.type === "signal") {
+      if (this.server.signalsToLose > 0) {
+        this.server.signalsToLose--;
+        return;
+      }
       const to = [...this.server.sockets].find(({ id }) => id === message.to);
       to?.deliver({ type: "signal", from: this.id, data: message.data });
     }
   }
 
   close(): void {
-    this.readyState = 3;
+    this.readyState = FakeSocket.CLOSED;
     this.server.sockets.delete(this);
     this.server.publishPeers();
     setImmediate(() => this.onclose?.());
@@ -204,6 +239,8 @@ export class FakePeerConnection {
   static readonly all: FakePeerConnection[] = [];
   /** False: like a network that keeps devices apart. */
   static reachable = true;
+  /** How many of the next connections the browser refuses to start. */
+  static startsToFail = 0;
   connectionState = "new";
   localDescription: (RTCSessionDescriptionInit & { toJSON(): RTCSessionDescriptionInit }) | null =
     null;
@@ -221,6 +258,10 @@ export class FakePeerConnection {
   }
 
   async setLocalDescription(): Promise<void> {
+    if (FakePeerConnection.startsToFail > 0) {
+      FakePeerConnection.startsToFail--;
+      throw new Error("Failed to execute 'setLocalDescription'");
+    }
     const type = this.remoteDescription ? "answer" : "offer";
     const sdp = `v=0\r\na=fingerprint:sha-256 AB:${this.number}\r\n`;
     this.localDescription = { type, sdp, toJSON: () => ({ type, sdp }) };
