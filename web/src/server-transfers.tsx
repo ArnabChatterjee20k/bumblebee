@@ -9,10 +9,13 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
+import { afterDownload, keepHint, mayAskToKeep } from "./device-name";
 import type { OutgoingFile } from "./direct";
+import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { stayHint } from "./standstill";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
 import type { Upload } from "./upload";
@@ -23,7 +26,7 @@ function recipientName(recipient: Recipient, state: ServerState): string {
   return state.devices.find(({ id }) => id === recipient.id)?.name ?? "a removed device";
 }
 
-const senderName = ({ sender }: Transfer, state: ServerState) =>
+export const senderName = ({ sender }: Transfer, state: ServerState) =>
   sender === null
     ? state.computer
     : (state.devices.find(({ id }) => id === sender)?.name ?? "a removed device");
@@ -42,7 +45,7 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
     case "preparing":
       return "Getting ready…";
     case "sending":
-      return "Sending. Keep this page open.";
+      return `Sending. ${stayHint()}`;
     case "waiting":
       return `${upload.message} Sending goes on by itself.`;
     case "paused":
@@ -75,7 +78,7 @@ export function UploadCard(props: {
   const files = upload.files;
   return (
     <TransferCard
-      label={transfer?.label ?? files[0]?.path.split("/")[0] ?? ""}
+      label={upload.label}
       who={`To ${recipientName(upload.recipient, state)}`}
       files={files.length}
       size={upload.size}
@@ -128,6 +131,9 @@ interface CardProps {
   session: Session;
   state: ServerState;
   saveDir: string | null;
+  /** The person already downloaded these files with this browser. */
+  downloaded: boolean;
+  onDownload: () => void;
 }
 
 /** A transfer this page is not sending itself. */
@@ -271,12 +277,6 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
   );
 }
 
-/** The buttons give files or one folder. Anything else was dropped on the page. */
-export function howChosen(files: { path: string }[]): "files" | "folder" | "mixed" {
-  if (!files.some(({ path }) => path.includes("/"))) return "files";
-  return new Set(files.map(({ path }) => path.split("/")[0])).size === 1 ? "folder" : "mixed";
-}
-
 /** The computer may have replaced characters it can’t use in names, so sizes decide. */
 export function sameFiles(chosen: OutgoingFile[], stored: StoredFile[]): boolean {
   return (
@@ -299,7 +299,54 @@ export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean
   return names(chosen) === names(stored);
 }
 
-function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
+/** Taps on a link must reach the browser before the link moves elsewhere on the page. */
+const afterTap = (act: () => void) => () => void setTimeout(act);
+
+function DownloadLink(props: { transfer: Transfer; again?: boolean; onDownload: () => void }) {
+  const { id, files } = props.transfer;
+  const label = files === 1 ? "Download" : "Download all (.zip)";
+  return (
+    <a
+      class={props.again ? "button" : "button primary"}
+      href={files === 1 ? fileUrl(id, 0) : zipUrl(id)}
+      download
+      onClick={afterTap(props.onDownload)}
+    >
+      <Icon name="down" />
+      {props.again ? "Download again" : label}
+    </a>
+  );
+}
+
+/** Files from someone else, ready for this device. */
+export function ReadyCard(props: {
+  transfer: Transfer;
+  state: ServerState;
+  onDownload: () => void;
+  onLater: () => void;
+}) {
+  const { transfer } = props;
+  return (
+    <TransferCard
+      intro={`${senderName(transfer, props.state)} sent you`}
+      label={transfer.label}
+      files={transfer.files}
+      size={transfer.size}
+      status={keepHint(transfer)}
+      progress={null}
+    >
+      <div class="actions">
+        <DownloadLink transfer={transfer} onDownload={props.onDownload} />
+        <button type="button" class="button" onClick={props.onLater}>
+          Not now
+        </button>
+      </div>
+      {transfer.files > 1 && <FileList transfer={transfer} />}
+    </TransferCard>
+  );
+}
+
+function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownload }: CardProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const { me } = state;
   const forComputer = transfer.recipient.kind === "computer";
@@ -312,7 +359,8 @@ function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
   const status = () => {
     if (!transfer.complete) return "On its way…";
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
-    return "Ready to download";
+    if (!downloaded) return "Ready to download";
+    return afterDownload(transfer);
   };
   return (
     <TransferCard
@@ -330,14 +378,7 @@ function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
     >
       <div class="actions">
         {transfer.complete && !forComputer && (
-          <a
-            class="button primary"
-            href={transfer.files === 1 ? fileUrl(transfer.id, 0) : zipUrl(transfer.id)}
-            download
-          >
-            <Icon name="down" />
-            {transfer.files === 1 ? "Download" : "Download all (.zip)"}
-          </a>
+          <DownloadLink transfer={transfer} again={downloaded} onDownload={onDownload} />
         )}
         {mayRemove && !transfer.complete && (
           <ConfirmButton label="Cancel" question="Stop receiving?" onConfirm={remove} />
@@ -393,6 +434,9 @@ function FileList({ transfer }: { transfer: Transfer }) {
     <details class="files" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show {formatFiles(transfer.files)}</summary>
       {problem && <p class="error">{problem}</p>}
+      {files?.some(({ path }) => mayAskToKeep(path)) && (
+        <p>If the browser asks about one of these files, choose “Keep”.</p>
+      )}
       <ul>
         {files?.slice(0, shown).map(({ index, path, size, complete }) => (
           <li key={index}>

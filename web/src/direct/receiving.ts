@@ -31,6 +31,8 @@ export class Receiving extends Session {
   private finishing: Promise<void> | null = null;
   private storedNow = 0;
   private releaseDownload = () => {};
+  /** What went to the browser's downloads. */
+  private arrived: { content: Blob; name: string } | null = null;
 
   constructor(
     id: string,
@@ -96,6 +98,17 @@ export class Receiving extends Session {
     if (this.stage !== "waiting") return;
     this.control?.send({ type: "decline" });
     this.end("declined");
+  }
+
+  /** The person may have missed or refused the browser's question about the first time. */
+  downloadAgain(): void {
+    if (!this.arrived) return;
+    const releaseEarlier = this.releaseDownload;
+    const release = this.download(this.arrived.content, this.arrived.name);
+    this.releaseDownload = () => {
+      releaseEarlier();
+      release();
+    };
   }
 
   /** After this, nothing here touches the stored chunks any more. */
@@ -241,6 +254,7 @@ export class Receiving extends Session {
     } else {
       const { content, name } = await this.collect();
       if (this.ended) return;
+      this.arrived = { content, name };
       this.releaseDownload = this.download(content, name);
       await this.store.markDownloaded(this.id, this.owner);
     }

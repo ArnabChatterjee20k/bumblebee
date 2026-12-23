@@ -1,17 +1,25 @@
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, Ref } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
-import { getSettings, type Recipient, type Settings, type Transfer } from "./api";
+import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
-import { DirectCard, directActive, directStatus } from "./direct-transfers";
+import { DirectCard, directActive, directStatus, UnfinishedSendCard } from "./direct-transfers";
+import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
+import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
+import { useKnownDevices } from "./known-devices";
+import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
+import { useScreenOn } from "./screen-on";
 import { SendPanel } from "./send-panel";
-import { ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
+import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
-import { ownName } from "./targets";
+import { useSettledPeers } from "./settled-peers";
+import { useStandstill } from "./standstill";
+import { listTargets, ownName, type Target } from "./targets";
 import { errorText } from "./ui";
+import { useDirectSends } from "./unfinished-sends";
 
 export function Home(props: {
   /** null when the server only introduces devices to each other. */
@@ -25,6 +33,7 @@ export function Home(props: {
   const { session, direct, name } = props;
   useChanges(session);
   useChanges(direct);
+  useKnownDevices(direct.state.peers);
   const [open, setOpen] = useState<"add" | "settings" | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsProblem, setSettingsProblem] = useState<string | null>(null);
@@ -47,9 +56,44 @@ export function Home(props: {
     return () => removeEventListener("beforeunload", warn);
   }, [isSending]);
 
+  const isRunning =
+    session?.uploads.some((upload) => upload.active) ||
+    direct.state.transfers.some(
+      (transfer) =>
+        directActive(transfer) && !["waiting", "pinNeeded", "paused"].includes(transfer.status),
+    );
+  useScreenOn(isRunning ?? false);
+  useStandstill(
+    isRunning ?? false,
+    () =>
+      sum(session?.uploads.map((upload) => upload.transferred) ?? []) +
+      sum(direct.state.transfers.map((transfer) => transfer.transferred)),
+  );
+
+  const { handled, handle } = useHandled(session?.state?.transfers ?? []);
+  const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
+  const asking = waiting.filter(({ asks }) => asks);
+  const incoming = useIncoming(waiting);
+  const peers = useSettledPeers(session, direct.state.peers);
+  const targets = listTargets(session?.state ?? null, peers.known);
+  const directSends = useDirectSends(direct, targets);
+  const title = asking[0] ? `(${asking.length}) ${asking[0].text}` : "bumblebee";
+  useEffect(() => {
+    document.title = title;
+    return () => {
+      document.title = "bumblebee";
+    };
+  }, [title]);
+
   const close = () => setOpen(null);
   return (
     <>
+      {incoming.bar && asking[0] && (
+        <button type="button" class="waiting-bar" onClick={incoming.bar}>
+          <span class="untrusted">{asking[0].text}</span>
+          <strong>Show</strong>
+        </button>
+      )}
       <header class="top">
         <p class="brand">
           <img src="/icon.svg" alt="" />
@@ -75,16 +119,38 @@ export function Home(props: {
           Can’t reach {session.state?.computer}. Trying again…
         </p>
       )}
-      <main class="home">
-        <div>
-          <SendPanel session={session} direct={direct} />
+      <main class={incoming.settling ? "home settling" : "home"}>
+        {incoming.shown.length > 0 && (
+          <section ref={incoming.section} class="incoming" aria-label="For you" tabIndex={-1}>
+            <h2>For you</h2>
+            <Incoming
+              waiting={incoming.shown}
+              direct={direct}
+              state={session?.state ?? null}
+              onHandled={handle}
+            />
+          </section>
+        )}
+        <div class="sending">
+          <SendPanel session={session} peers={peers.shown} onSendDirectly={directSends.send} />
           <p class="own-name">
             Others see this device as{" "}
             <strong>{session?.state ? ownName(session.state) : name}</strong>
           </p>
           {props.nameNote}
         </div>
-        <Transfers session={session} direct={direct} saveDir={settings?.saveDir ?? null} />
+        <Transfers
+          session={session}
+          direct={direct}
+          directSends={directSends}
+          targets={targets}
+          shownTargets={listTargets(session?.state ?? null, peers.shown)}
+          section={incoming.below}
+          saveDir={settings?.saveDir ?? null}
+          waiting={waiting}
+          handled={handled}
+          onHandled={handle}
+        />
       </main>
       {open === "add" && (
         <AddDevice
@@ -102,14 +168,72 @@ export function Home(props: {
   );
 }
 
+const sum = (numbers: number[]) => numbers.reduce((total, number) => total + number, 0);
+
+/** More accepted files than these would push everything else off the screen. */
+const ACCEPTED_SHOWN = 3;
+
+function Incoming(props: {
+  waiting: Waiting[];
+  direct: Direct;
+  state: ServerState | null;
+  onHandled: (id: string, how: Handled[string]) => void;
+}) {
+  const { waiting, direct, state, onHandled } = props;
+  const [all, setAll] = useState(false);
+  // What waits for an answer is never hidden.
+  const extra = all ? [] : waiting.filter(({ asks }) => !asks).slice(ACCEPTED_SHOWN);
+  return (
+    <>
+      <ul class="cards">
+        {waiting
+          .filter((item) => !extra.includes(item))
+          .map((item) =>
+            "direct" in item ? (
+              <DirectCard key={item.key} transfer={item.direct} direct={direct} />
+            ) : (
+              state && (
+                <ReadyCard
+                  key={item.key}
+                  transfer={item.ready}
+                  state={state}
+                  onDownload={() => onHandled(item.key, "downloaded")}
+                  onLater={() => onHandled(item.key, "later")}
+                />
+              )
+            ),
+          )}
+      </ul>
+      {extra.length > 0 && (
+        <button type="button" class="button quiet" onClick={() => setAll(true)}>
+          Show {extra.length} more
+        </button>
+      )}
+    </>
+  );
+}
+
 const sameRecipient = (a: Recipient, b: Recipient) =>
   a.kind === b.kind && (a.kind !== "device" || b.kind !== "device" || a.id === b.id);
 
-function Transfers(props: { session: Session | null; direct: Direct; saveDir: string | null }) {
-  const { session, direct, saveDir } = props;
+function Transfers(props: {
+  session: Session | null;
+  direct: Direct;
+  directSends: ReturnType<typeof useDirectSends>;
+  targets: Target[];
+  shownTargets: Target[];
+  section: Ref<HTMLElement>;
+  saveDir: string | null;
+  /** Shown at the top of the page, and not here again. */
+  waiting: Waiting[];
+  handled: Handled;
+  onHandled: (id: string, how: Handled[string]) => void;
+}) {
+  const { session, direct, directSends, saveDir, waiting, handled, onHandled } = props;
   const state = session?.state ?? null;
   const uploads = session?.uploads ?? [];
   const uploading = new Set(uploads.map((upload) => upload.transfer?.id));
+  const atTop = new Set(waiting.map(({ key }) => key));
   // The computer may list a transfer before its answer tells this page the id.
   const isBeginning = ({ sender, complete, recipient, files, size }: Transfer) =>
     sender === state?.me.id &&
@@ -122,12 +246,12 @@ function Transfers(props: { session: Session | null; direct: Direct; saveDir: st
         upload.files.length === files &&
         upload.size === size,
     );
-  const others = (state?.transfers ?? [])
-    .filter((transfer) => !uploading.has(transfer.id) && !isBeginning(transfer))
-    .sort((a, b) => b.created - a.created);
-  const directTransfers = direct.state.transfers;
+  const others = (state?.transfers ?? []).filter(
+    (transfer) => !uploading.has(transfer.id) && !atTop.has(transfer.id) && !isBeginning(transfer),
+  );
+  const directTransfers = direct.state.transfers.filter(({ id }) => !atTop.has(id));
 
-  const spoken = new Map<string, string>();
+  const spoken = new Map(waiting.map(({ key, text }) => [key, text]));
   for (const transfer of directTransfers) {
     spoken.set(transfer.id, `${transfer.label}: ${directStatus(transfer)}`);
   }
@@ -136,51 +260,83 @@ function Transfers(props: { session: Session | null; direct: Direct; saveDir: st
       const label = upload.transfer?.label ?? "";
       spoken.set(upload.key, `${label}: ${uploadStatus(upload, state, saveDir)}`);
     }
-    for (const { id, sender, label, complete } of others) {
-      if (sender !== state.me.id) {
-        spoken.set(id, `${label}: ${complete ? "ready" : "on its way"}`);
-      }
+    for (const transfer of others) {
+      const { id, label, complete } = transfer;
+      if (transfer.sender === state.me.id) continue;
+      // As it was at the top of the page, so that moving it is no news.
+      const arrived = handled[id] ? sentYou(transfer, state) : `${label}: ready`;
+      spoken.set(id, complete ? arrived : `${label}: on its way`);
     }
   }
 
-  const isEmpty = directTransfers.length + uploads.length + others.length === 0;
+  const cards = [
+    ...directTransfers.map((transfer) => ({
+      key: transfer.id,
+      created: Number.MAX_VALUE,
+      card: <DirectCard key={transfer.id} transfer={transfer} direct={direct} />,
+    })),
+    ...directSends.unfinished.map((unfinished) => ({
+      key: unfinished.id,
+      created: Number.MAX_VALUE,
+      card: (
+        <UnfinishedSendCard
+          key={unfinished.id}
+          unfinished={unfinished}
+          targets={props.targets}
+          shownTargets={props.shownTargets}
+          inServerMode={state !== null}
+          onSend={directSends.send}
+          onForget={() => directSends.forget(unfinished.id)}
+        />
+      ),
+    })),
+    ...(session && state
+      ? [
+          ...uploads.map((upload) => ({
+            key: upload.key,
+            created: Number.MAX_VALUE,
+            card: (
+              <UploadCard
+                key={upload.key}
+                upload={upload}
+                session={session}
+                state={state}
+                saveDir={saveDir}
+              />
+            ),
+          })),
+          ...others.map((transfer) => ({
+            key: transfer.id,
+            created: transfer.created,
+            card: (
+              <ServerTransferCard
+                key={transfer.id}
+                transfer={transfer}
+                session={session}
+                state={state}
+                saveDir={saveDir}
+                downloaded={handled[transfer.id] === "downloaded"}
+                onDownload={() => onHandled(transfer.id, "downloaded")}
+              />
+            ),
+          })),
+        ]
+      : []),
+  ];
+  const order = useRef<string[]>([]);
+  order.current = newestFirst(order.current, cards);
+  const byKey = new Map(cards.map(({ key, card }) => [key, card]));
   return (
-    <section class="transfers" aria-label="Transfers">
+    <section ref={props.section} class="transfers" aria-label="Transfers" tabIndex={-1}>
       <h2>Transfers</h2>
       <Announcer spoken={spoken} />
-      {isEmpty && (
+      {cards.length === 0 && (
         <div class="empty">
           <p class="empty-title">Nothing here yet.</p>
           <p>Files you send, and files others send you, show up here.</p>
         </div>
       )}
-      <ul class="cards">
-        {directTransfers.map((transfer) => (
-          <DirectCard key={transfer.id} transfer={transfer} direct={direct} />
-        ))}
-        {session &&
-          state &&
-          uploads.map((upload) => (
-            <UploadCard
-              key={upload.key}
-              upload={upload}
-              session={session}
-              state={state}
-              saveDir={saveDir}
-            />
-          ))}
-        {session &&
-          state &&
-          others.map((transfer) => (
-            <ServerTransferCard
-              key={transfer.id}
-              transfer={transfer}
-              session={session}
-              state={state}
-              saveDir={saveDir}
-            />
-          ))}
-      </ul>
+      <ul class="cards">{order.current.map((key) => byKey.get(key))}</ul>
     </section>
   );
 }

@@ -1,11 +1,10 @@
 import { useEffect, useId, useState } from "preact/hooks";
 import { ChooseComputer } from "./choose-computer";
 import { onComputer } from "./device-name";
-import type { Direct, OutgoingFile } from "./direct";
+import type { OutgoingFile, Peer } from "./direct";
 import { filesFromDrop } from "./files";
 import { Icon } from "./icons";
 import type { Session } from "./session";
-import { useSettledPeers } from "./settled-peers";
 import {
   type Choice,
   COMPUTER,
@@ -38,8 +37,12 @@ function awayText({ target }: Choice, removed: boolean): string {
   return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
 
-export function SendPanel(props: { session: Session | null; direct: Direct }) {
-  const { session, direct } = props;
+export function SendPanel(props: {
+  session: Session | null;
+  peers: Peer[];
+  onSendDirectly: (peerId: string, files: OutgoingFile[]) => Promise<void>;
+}) {
+  const { session, peers, onSendDirectly } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
   const [earlier] = useState(earlierChoice);
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
@@ -49,7 +52,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
   const id = useId();
 
   const state = session?.state ?? null;
-  const present = listTargets(state, useSettledPeers(session, direct.state.peers)).filter(
+  const present = listTargets(state, peers).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
   const again = chosen ?? (earlier && findEarlier(earlier, present)) ?? null;
@@ -108,7 +111,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
     if (!ready) {
       setProblem(`Nothing was sent. When ${target.name} is back, choose the files again.`);
     } else if (isDirect && target.peerId) {
-      await direct.send(target.peerId, files).catch((error) => setProblem(errorText(error)));
+      await onSendDirectly(target.peerId, files).catch((error) => setProblem(errorText(error)));
     } else if (!isDirect && target.recipient) {
       session?.send(target.recipient, files);
     }

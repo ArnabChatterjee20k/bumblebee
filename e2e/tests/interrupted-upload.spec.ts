@@ -330,6 +330,60 @@ test("stopping a file that is still arriving asks first", async ({ pc, phone, sc
   await expect(card).toHaveCount(0);
 });
 
+test("a phone that was disconnected learns that its files wait", async ({ pc, phone, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await pc.forgetOther();
+  const why = `You were disconnected from ${COMPUTER}. Connect again and “film.mp4” goes on.`;
+  await expect(phone.page.getByText(why)).toBeVisible();
+  await phone.goOnline();
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+});
+
+test("a phone is told to stay on, and that sending stood still while it was away", async ({
+  phone,
+  scratch,
+}) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText("Keep the screen on and this page in front.");
+  // It keeps the screen of an Android phone on. Over http nothing else can.
+  const plays = () =>
+    phone.page.evaluate(() => {
+      const video = document.querySelector("video");
+      return video !== null && !video.paused && video.currentTime > 0;
+    });
+  await expect.poll(plays).toBe(true);
+  await isHalfWay(stored);
+
+  const setHidden = (hidden: boolean) =>
+    phone.page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  // Android cuts the network of a page that is out of sight.
+  await setHidden(true);
+  await phone.goOffline();
+  await phone.page.waitForTimeout(8000);
+  await phone.slowDown(SLOW);
+  await setHidden(false);
+  await expect(card).toContainText(
+    "It stood still while the screen was off or another app was open. It goes on now.",
+  );
+  await phone.goOnline();
+  await expect(card).toContainText("Saved on", { timeout: 60_000 });
+  await expect(phone.page.locator("video")).toHaveCount(0);
+});
+
 test.describe("on a phone that falls asleep", () => {
   // Otherwise a minute.
   test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });
