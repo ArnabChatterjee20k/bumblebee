@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   deleteTransfer,
   fileUrl,
@@ -182,12 +182,24 @@ function SentRemoveButton(props: {
 function UnfinishedCard({ transfer, session, state }: CardProps) {
   const [stored, setStored] = useState<StoredFile[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  // After a failure it asks again with each new state from the computer.
   useEffect(() => {
-    getFiles(transfer.id)
-      .then(setStored)
-      .catch((error) => setProblem(errorText(error)));
-  }, [transfer.id]);
-  const isFolder = stored?.some(({ path }) => path.includes("/")) ?? false;
+    getFiles(transfer.id).then(
+      (files) => {
+        setStored(files);
+        setFailed(false);
+        setProblem(null);
+      },
+      (error) => {
+        setFailed(true);
+        setProblem(errorText(error));
+      },
+    );
+  }, [transfer.id, failed && state]);
+  const chosenAs = howChosen(stored ?? []);
+  const isFolder = chosenAs === "folder";
+  const recipient = recipientName(transfer.recipient, state);
 
   const continueWith = async (files: OutgoingFile[]) => {
     if (!stored || !sameFiles(files, stored)) {
@@ -207,25 +219,35 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
       size={transfer.size}
       status={
         problem ??
-        `Not finished. Choose the same ${isFolder ? "folder" : "files"} again to continue.`
+        (chosenAs === "mixed"
+          ? `Not finished. To continue, choose ${recipient} under “Send to”, then drop the same files and folders on this page again.`
+          : `Not finished. Choose the same ${chosenAs === "folder" ? "folder" : "files"} again to continue.`)
       }
       problem={problem !== null}
       progress={{ done: transfer.received, size: transfer.size, speed: 0, moving: false }}
     >
       <div class="actions">
-        <ChooseButton
-          key={isFolder ? "folder" : "files"}
-          folder={isFolder}
-          class="button primary"
-          label={isFolder ? "Choose the same folder" : "Choose the same files"}
-          disabled={!stored}
-          onChoose={continueWith}
-          onProblem={setProblem}
-        />
+        {chosenAs !== "mixed" && (
+          <ChooseButton
+            key={chosenAs}
+            folder={isFolder}
+            class="button primary"
+            label={isFolder ? "Choose the same folder" : "Choose the same files"}
+            disabled={!stored}
+            onChoose={continueWith}
+            onProblem={setProblem}
+          />
+        )}
         <ConfirmButton label="Cancel" question="Stop sending?" onConfirm={cancel} />
       </div>
     </TransferCard>
   );
+}
+
+/** The buttons give files or one folder. Anything else was dropped on the page. */
+export function howChosen(files: { path: string }[]): "files" | "folder" | "mixed" {
+  if (!files.some(({ path }) => path.includes("/"))) return "files";
+  return new Set(files.map(({ path }) => path.split("/")[0])).size === 1 ? "folder" : "mixed";
 }
 
 /** The computer may have replaced characters it can’t use in names, so sizes decide. */
@@ -297,13 +319,22 @@ function FileList({ transfer }: { transfer: Transfer }) {
   const [files, setFiles] = useState<StoredFile[] | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [problem, setProblem] = useState<string | null>(null);
+  const asked = useRef(0);
+  const answered = useRef(0);
   // Files become ready one by one while the transfer is on its way.
   useEffect(() => {
     if (!open) return;
-    getFiles(transfer.id)
-      .then(setFiles)
-      .catch((error) => setProblem(errorText(error)));
-  }, [open, transfer.id, transfer.complete]);
+    const request = ++asked.current;
+    getFiles(transfer.id).then(
+      (list) => {
+        if (request < answered.current) return;
+        answered.current = request;
+        setFiles(list);
+        setProblem(null);
+      },
+      (error) => setProblem(errorText(error)),
+    );
+  }, [open, transfer.id, transfer.received, transfer.complete]);
   return (
     <details class="files" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show {formatFiles(transfer.files)}</summary>
