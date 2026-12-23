@@ -37,9 +37,8 @@ export class Session extends Observable {
     saveName(name);
     this.signedOut = false;
     await this.refresh();
-    // Sending stopped when the session ended.
     for (const upload of this.uploads) {
-      if (upload.status === "paused" && !upload.transfer) void upload.start();
+      if (upload.waitsForSession) void upload.start();
     }
   }
 
@@ -100,6 +99,7 @@ export class Session extends Observable {
     clearTimeout(this.timer);
     this.refreshes++;
     this.signedOut = true;
+    for (const upload of this.uploads) upload.sessionEnded();
     this.changed();
   };
 

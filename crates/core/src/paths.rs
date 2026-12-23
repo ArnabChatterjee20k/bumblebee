@@ -210,8 +210,11 @@ mod tests {
         #[test]
         fn cleaned_paths_stay_inside(path in "(\\PC|[./\\\\:]){0,300}", windows: bool) {
             if let Ok(cleaned) = clean(&path, windows) {
-                let relative = Path::new(&cleaned);
-                prop_assert!(relative.components().all(|c| matches!(c, std::path::Component::Normal(_))));
+                // Windows itself reads "a:" as a drive, and there the stricter rules always apply.
+                if windows || !cfg!(windows) {
+                    let relative = Path::new(&cleaned);
+                    prop_assert!(relative.components().all(|c| matches!(c, std::path::Component::Normal(_))));
+                }
                 prop_assert!(cleaned.split('/').all(|p| p.len() <= MAX_COMPONENT + 1));
             }
         }

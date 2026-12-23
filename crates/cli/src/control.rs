@@ -1,10 +1,10 @@
 //! Lets `bumblebee send` hand its files to the server that already runs for the same folder.
 //!
 //! The server listens on a port that only this computer can reach, and writes where, together with
-//! a secret, into its private folder. Files stay offered while the connection of `send` is open,
+//! a secret, into a file only for its user. Files stay offered while the connection of `send` is open,
 //! so they also go away when `send` is killed.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -22,10 +22,15 @@ use tokio::time::timeout;
 
 use crate::event::Event;
 use crate::http::{Invitation, Offer, Server};
+use crate::save_folder;
 
-/// In the private folder of the server.
-const FILE: &str = "control";
+/// In the settings folder of the user. Has a file for each save folder with a running server. Not in
+/// the save folder itself, because others can often read that, on Windows above all.
+const FOLDER: &str = "running";
 const PATIENCE: Duration = Duration::from_secs(10);
+/// A server greets at once. Any other program that was given its old port does not.
+const GREETING: &str = "bumblebee";
+const GREETING_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_SECRET: u64 = 100;
 /// More than a command line can hold.
 const MAX_REQUEST: u64 = 16 * 1024 * 1024;
@@ -72,14 +77,17 @@ impl Drop for Control {
     }
 }
 
-/// Lets `send` find `server`. `private_dir` belongs to its save folder.
-pub async fn listen(server: Arc<Server>, private_dir: &Path) -> io::Result<Control> {
+/// Lets `send` find `server`, which saves in `save_dir`.
+pub async fn listen(server: Arc<Server>, save_dir: &Path) -> io::Result<Control> {
     let mut listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let contact = Contact {
         address: listener.local_addr()?,
         secret: secret::token(),
     };
-    let file = private_dir.join(FILE);
+    let file = contact_file(save_dir)?;
+    if let Some(folder) = file.parent() {
+        create_privately(folder)?;
+    }
     write_privately(&file, &serde_json::to_string(&contact)?)?;
     let secret: Arc<str> = contact.secret.into();
     let listening = tokio::spawn(async move {
@@ -89,6 +97,22 @@ pub async fn listen(server: Arc<Server>, private_dir: &Path) -> io::Result<Contr
         }
     });
     Ok(Control { file, listening })
+}
+
+fn contact_file(save_dir: &Path) -> io::Result<PathBuf> {
+    let settings = save_folder::settings()
+        .ok_or_else(|| io::Error::other("there is no folder for your settings"))?;
+    // The same however the folder was typed.
+    let save_dir = format!("{:?}", fs::canonicalize(save_dir)?);
+    Ok(settings.join(FOLDER).join(secret::hash(&save_dir)))
+}
+
+fn create_privately(folder: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
 }
 
 fn write_privately(file: &Path, text: &str) -> io::Result<()> {
@@ -172,6 +196,8 @@ async fn read_request(stream: &mut BufReader<TcpStream>, secret: &str) -> Option
     if !secret::matches(&given, secret) {
         return None;
     }
+    let greeting = format!("{GREETING}\n");
+    stream.write_all(greeting.as_bytes()).await.ok()?;
     serde_json::from_str(&read_line(stream, MAX_REQUEST).await?).ok()
 }
 
@@ -190,9 +216,9 @@ impl HandedOver {
     }
 }
 
-/// Asks the server that runs with `private_dir` to offer `paths`. `None` if it cannot be reached.
+/// Asks the server that saves in `save_dir` to offer `paths`. `None` if it cannot be reached.
 pub async fn hand_over(
-    private_dir: &Path,
+    save_dir: &Path,
     paths: &[PathBuf],
     tls: bool,
 ) -> anyhow::Result<Option<HandedOver>> {
@@ -202,7 +228,7 @@ pub async fn hand_over(
         tls,
     };
     let request = serde_json::to_string(&request)?;
-    let Some((answer, connection)) = ask(private_dir, &request).await else {
+    let Some((answer, connection)) = ask(save_dir, &request).await else {
         return Ok(None);
     };
     match answer {
@@ -215,16 +241,25 @@ pub async fn hand_over(
     }
 }
 
-async fn ask(private_dir: &Path, request: &str) -> Option<(Answer, BufReader<TcpStream>)> {
-    let contact = fs::read_to_string(private_dir.join(FILE)).ok()?;
+async fn ask(save_dir: &Path, request: &str) -> Option<(Answer, BufReader<TcpStream>)> {
+    let contact = fs::read_to_string(contact_file(save_dir).ok()?).ok()?;
     let contact: Contact = serde_json::from_str(&contact).ok()?;
-    let stream = TcpStream::connect(contact.address).await.ok()?;
-    let mut stream = BufReader::new(stream);
-    let message = format!("{}\n{request}\n", contact.secret);
+    let greeted = timeout(GREETING_TIMEOUT, greet(&contact)).await;
+    let mut stream = greeted.ok()??;
+    let message = format!("{request}\n");
     stream.write_all(message.as_bytes()).await.ok()?;
     // Large folders take a while to look through.
     let answer = read_line(&mut stream, u64::MAX).await?;
     Some((serde_json::from_str(&answer).ok()?, stream))
+}
+
+/// A connection to the server, or `None` if something else is there.
+async fn greet(contact: &Contact) -> Option<BufReader<TcpStream>> {
+    let mut stream = BufReader::new(TcpStream::connect(contact.address).await.ok()?);
+    let secret = format!("{}\n", contact.secret);
+    stream.write_all(secret.as_bytes()).await.ok()?;
+    let greeting = read_line(&mut stream, GREETING.len() as u64 + 1).await?;
+    (greeting == GREETING).then_some(stream)
 }
 
 async fn read_line(stream: &mut (impl AsyncBufRead + Unpin), limit: u64) -> Option<String> {

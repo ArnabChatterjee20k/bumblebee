@@ -1,0 +1,140 @@
+import { join } from "node:path";
+import { contentsOf, hashFile, inFolder, makeFile, makeFiles, unzip } from "../support/files";
+import { COMPUTER, expect, test } from "../support/test";
+
+const TRIP = {
+  "beach.jpg": 300_000,
+  "day 1/sunrise.jpg": 200_000,
+  "day 1/videos/boat.mp4": 9_000_000,
+  "day 2/sunrise.jpg": 1000,
+};
+
+test("a phone sends a file and a folder directly to another phone", async ({
+  phone,
+  otherPhone,
+  saveDir,
+  scratch,
+}) => {
+  const video = await makeFile(scratch, "video.mp4", 60_000_000);
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, TRIP);
+  await phone.sendTo(otherPhone.name, "Directly");
+
+  await phone.chooseFiles(video);
+  const question = otherPhone.transfer("video.mp4");
+  await expect(question).toContainText("Anna’s phone wants to send you this");
+  // Both people see the same number, so nobody sits in between.
+  const number = /\d{3} \d{3}/.exec(await question.innerText())?.[0] ?? "no number";
+  await expect(phone.transfer("video.mp4")).toContainText(number);
+  const download = await otherPhone.accept("video.mp4");
+  expect(download.name).toBe("video.mp4");
+  expect(await hashFile(download.path)).toBe(await hashFile(video));
+  await expect(phone.transfer("video.mp4")).toContainText("Ravi’s phone has it");
+  await expect(question).toContainText("Saved on this device");
+
+  await phone.chooseFolder(trip);
+  const zip = await otherPhone.accept("Goa trip");
+  expect(zip.name).toBe("Goa trip.zip");
+  expect(await unzip(zip.path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
+
+  // The computer only introduced them.
+  expect(await contentsOf(saveDir)).toEqual({});
+});
+
+test("the computer's page and a phone send to each other directly", async ({
+  pc,
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  const [song = "", photo = ""] = await makeFiles(join(scratch, "files"), {
+    "song.mp3": 5_000_000,
+    "photo.jpg": 3_000_000,
+  });
+  await pc.sendTo(phone.name, "Directly");
+  await pc.chooseFiles(song);
+  expect(await hashFile((await phone.accept("song.mp3")).path)).toBe(await hashFile(song));
+
+  await phone.sendTo(COMPUTER, "Directly");
+  await phone.chooseFiles(photo);
+  expect(await hashFile((await pc.accept("photo.jpg")).path)).toBe(await hashFile(photo));
+  expect(await contentsOf(saveDir)).toEqual({});
+});
+
+test("files sent directly go into a folder of choice, next to what is there", async ({
+  pc,
+  phone,
+  scratch,
+}) => {
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, TRIP);
+  // The picker belongs to the system, where tests can't tap. A folder of the browser's own stands in.
+  await pc.page.evaluate(() => {
+    Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
+  });
+  await phone.sendTo(COMPUTER, "Directly");
+  const folder = inFolder("Goa trip", await contentsOf(trip));
+
+  for (const time of ["first", "second"]) {
+    await phone.chooseFolder(trip);
+    await pc.page.getByRole("button", { name: "Accept into folder…" }).click();
+    await expect(phone.transfer("Goa trip"), `${time} time`).toContainText(`${COMPUTER} has it`);
+    await expect(pc.transfer("Goa trip")).toContainText("Saved on this device");
+    await pc.page.getByRole("button", { name: "Remove from list" }).click();
+    await phone.page.getByRole("button", { name: "Remove from list" }).click();
+  }
+  const received = await pc.page.evaluate(async () => {
+    const files: Record<string, string> = {};
+    const walk = async (folder: FileSystemDirectoryHandle, path: string) => {
+      for await (const [name, handle] of folder.entries()) {
+        if (handle.kind === "directory") {
+          await walk(handle as FileSystemDirectoryHandle, `${path}${name}/`);
+          continue;
+        }
+        const file = await (handle as FileSystemFileHandle).getFile();
+        const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+        files[path + name] = Array.from(new Uint8Array(hash), (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join("");
+      }
+    };
+    await walk(await navigator.storage.getDirectory(), "");
+    return files;
+  });
+  const again = Object.entries(folder).map(([path, hash]) => [
+    path.replace(/(\.\w+)$/, " (1)$1"),
+    hash,
+  ]);
+  expect(received).toEqual({ ...folder, ...Object.fromEntries(again) });
+});
+
+test("the other person says no", async ({ phone, otherPhone, scratch }) => {
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "video.mp4", 1_000_000));
+  const question = otherPhone.transfer("video.mp4");
+  await question.getByRole("button", { name: "Decline" }).click();
+  await expect(question).toContainText("Declined");
+  await expect(phone.transfer("video.mp4")).toContainText("Ravi’s phone said no");
+});
+
+test("a device with its own PIN asks for it", async ({ phone, otherPhone, scratch }) => {
+  const settings = await otherPhone.openSettings();
+  await settings.getByLabel("PIN to send to this device directly").fill("7351");
+  await settings.getByRole("button", { name: "Turn on" }).click();
+  await expect(settings.getByRole("button", { name: "Turn off PIN" })).toBeVisible();
+  await otherPhone.closeDialog();
+  const note = await makeFile(scratch, "note.txt", 100);
+
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(note);
+  const sent = phone.transfer("note.txt");
+  await sent.getByLabel("PIN for Ravi’s phone").fill("1111");
+  await sent.getByRole("button", { name: "Send PIN" }).click();
+  await expect(sent.getByRole("alert")).toHaveText("That PIN is not right. Try again.");
+  await expect(otherPhone.transfer("note.txt")).toHaveCount(0);
+
+  await sent.getByLabel("PIN for Ravi’s phone").fill("7351");
+  await sent.getByRole("button", { name: "Send PIN" }).click();
+  const download = await otherPhone.accept("note.txt");
+  expect(await hashFile(download.path)).toBe(await hashFile(note));
+});
