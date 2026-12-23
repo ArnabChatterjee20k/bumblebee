@@ -1,0 +1,292 @@
+import {
+  ApiError,
+  beginTransfer,
+  deleteTransfer,
+  getTransfer,
+  type Missing,
+  type Recipient,
+  sendFrames,
+  type Transfer,
+} from "./api";
+import { CHUNK_SIZE, chunkLength, encodeFrame } from "./chunk";
+import type { OutgoingFile } from "./direct";
+import { Observable } from "./observable";
+import { SpeedMeter } from "./speed";
+
+export type UploadStatus =
+  | "preparing"
+  | "sending"
+  | "waiting" // for a connection; goes on by itself
+  | "paused"
+  | "done"
+  | "cancelled"
+  | "failed";
+
+const PARALLEL_REQUESTS = 4;
+/** Keeps the headers of many tiny files well inside the server's request limit. */
+const MAX_PIECES = 256;
+const MAX_DAMAGED = 3;
+const RETRY_MS = [500, 1000, 2000, 4000];
+
+export interface Piece {
+  file: number;
+  chunk: number;
+  length: number;
+}
+
+/** Fills each request up to one chunk of data, so small files travel together. */
+export function* batches(missing: Missing, sizes: number[]): Generator<Piece[]> {
+  let batch: Piece[] = [];
+  let bytes = 0;
+  for (const [file, chunks] of missing) {
+    for (const chunk of chunks) {
+      const length = chunkLength(sizes[file] ?? 0, chunk);
+      if (batch.length > 0 && (bytes + length > CHUNK_SIZE || batch.length === MAX_PIECES)) {
+        yield batch;
+        batch = [];
+        bytes = 0;
+      }
+      batch.push({ file, chunk, length });
+      bytes += length;
+    }
+  }
+  if (batch.length > 0) yield batch;
+}
+
+const totalLength = (pieces: Piece[]) => pieces.reduce((sum, piece) => sum + piece.length, 0);
+
+class UnreadableFile extends Error {
+  constructor(path: string) {
+    super(`“${path}” was changed, moved or deleted. Choose it again to send it.`);
+  }
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
+  });
+}
+
+export const uploadCalls = { beginTransfer, getTransfer, deleteTransfer, sendFrames };
+
+/** Sends files to the server and keeps going through lost connections. */
+export class Upload extends Observable {
+  private static count = 0;
+
+  readonly key = `upload:${Upload.count++}`;
+  readonly size: number;
+  finishedAt: number | null = null;
+  status: UploadStatus = "preparing";
+  message: string | null = null;
+  transfer: Transfer | null = null;
+
+  private readonly sizes: number[];
+  private stored = 0;
+  /** Bytes on their way, per running request. */
+  private inFlight = new Map<Piece[], number>();
+  private meter = new SpeedMeter();
+  private stopper: AbortController | null = null;
+
+  constructor(
+    readonly recipient: Recipient,
+    readonly files: OutgoingFile[],
+    private readonly onSignedOut: () => void,
+    private readonly calls = uploadCalls,
+  ) {
+    super();
+    this.sizes = files.map(({ file }) => file.size);
+    this.size = this.sizes.reduce((sum, size) => sum + size, 0);
+  }
+
+  get transferred(): number {
+    let bytes = this.stored;
+    for (const sent of this.inFlight.values()) bytes += sent;
+    return bytes;
+  }
+
+  get speed(): number {
+    return this.status === "sending" ? this.meter.bytesPerSecond : 0;
+  }
+
+  get active(): boolean {
+    return this.status === "preparing" || this.status === "sending" || this.status === "waiting";
+  }
+
+  /** Starts, goes on after a pause, or tries again right now. */
+  async start(): Promise<void> {
+    if (this.status === "done" || this.status === "cancelled") return;
+    this.stop();
+    const stopper = new AbortController();
+    this.stopper = stopper;
+    const { signal } = stopper;
+    this.set("preparing");
+    let failures = 0;
+    while (!signal.aborted) {
+      const storedBefore = this.stored;
+      try {
+        const { transfer, missing } = await this.whatIsMissing(signal);
+        if (signal.aborted) return;
+        this.transfer = transfer;
+        this.stored = this.size - this.bytesIn(missing);
+        if (transfer.complete) {
+          this.finishedAt = Date.now();
+          return this.set("done");
+        }
+        this.set("sending");
+        if (missing.length === 0) await sleep(500, signal);
+        else await this.sendAll(missing, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!this.canRetry(error)) return;
+        failures = this.stored > storedBefore ? 0 : failures + 1;
+        this.set("waiting", (error as Error).message);
+        await sleep(RETRY_MS[Math.min(failures, RETRY_MS.length - 1)] ?? 0, signal);
+      }
+    }
+  }
+
+  pause(): void {
+    if (!this.active) return;
+    this.stop();
+    this.set("paused");
+  }
+
+  async cancel(): Promise<void> {
+    this.stop();
+    this.set("cancelled");
+    if (this.transfer) await this.calls.deleteTransfer(this.transfer.id);
+  }
+
+  /** Stops without telling the server, because another upload takes over the same transfer. */
+  abandon(): void {
+    this.stop();
+    this.set("cancelled");
+  }
+
+  private whatIsMissing(signal: AbortSignal) {
+    if (this.transfer) return this.calls.getTransfer(this.transfer.id, signal);
+    const files = this.files.map(({ path, file }) => ({
+      path,
+      size: file.size,
+      modified: file.lastModified,
+    }));
+    return this.calls.beginTransfer(this.recipient, files, signal);
+  }
+
+  private bytesIn(missing: Missing): number {
+    let bytes = 0;
+    for (const [file, chunks] of missing) {
+      for (const chunk of chunks) bytes += chunkLength(this.sizes[file] ?? 0, chunk);
+    }
+    return bytes;
+  }
+
+  private async sendAll(missing: Missing, signal: AbortSignal): Promise<void> {
+    const round = new AbortController();
+    const either = AbortSignal.any([signal, round.signal]);
+    const queue = batches(missing, this.sizes);
+    const work = async () => {
+      for (const batch of queue) {
+        await this.sendBatch(batch, either);
+        if (either.aborted) return;
+      }
+    };
+    const workers = Array.from({ length: PARALLEL_REQUESTS }, work);
+    try {
+      await Promise.all(workers);
+    } finally {
+      round.abort();
+      await Promise.allSettled(workers);
+    }
+  }
+
+  private async sendBatch(batch: Piece[], signal: AbortSignal): Promise<void> {
+    const length = totalLength(batch);
+    try {
+      for (let damaged = 0; ; damaged++) {
+        const body = new Blob(await Promise.all(batch.map((piece) => this.frame(piece))));
+        try {
+          await this.calls.sendFrames(
+            this.transfer?.id ?? "",
+            body,
+            (fraction) => {
+              if (signal.aborted) return;
+              this.inFlight.set(batch, fraction * length);
+              this.progressed();
+            },
+            signal,
+          );
+          break;
+        } catch (error) {
+          const retry = error instanceof ApiError && error.status === 422 && damaged < MAX_DAMAGED;
+          if (!retry) throw error;
+        }
+      }
+      // After an abort the server is asked again what it has.
+      if (!signal.aborted) this.stored += length;
+    } finally {
+      this.inFlight.delete(batch);
+    }
+    this.progressed();
+  }
+
+  private async frame({ file, chunk, length }: Piece) {
+    const source = this.files[file];
+    if (!source) throw new Error("The computer asked for a file that was not chosen.");
+    const start = chunk * CHUNK_SIZE;
+    let data: Uint8Array<ArrayBuffer>;
+    try {
+      data = new Uint8Array(await source.file.slice(start, start + length).arrayBuffer());
+    } catch {
+      throw new UnreadableFile(source.path);
+    }
+    if (data.length !== length) throw new UnreadableFile(source.path);
+    return encodeFrame(file, chunk, data);
+  }
+
+  /** Decides what an error means. Returns true when waiting and trying again can help. */
+  private canRetry(error: unknown): boolean {
+    if (!(error instanceof ApiError)) {
+      this.set("failed", (error as Error).message);
+      return false;
+    }
+    const { status, message } = error;
+    if (status === 0 || status === 429 || (status >= 500 && status !== 507)) return true;
+    if (status === 401) {
+      // Pairing again may give this device a new id, so begin anew; the server finds the rest.
+      this.transfer = null;
+      this.set("paused");
+      this.onSignedOut();
+    } else if (status === 404) {
+      this.set("cancelled", "Stopped by the other device.");
+    } else if (status === 507) {
+      this.set("failed", "The computer’s disk is full. Free some space, then try again.");
+    } else {
+      this.set("failed", message);
+    }
+    return false;
+  }
+
+  private stop(): void {
+    this.stopper?.abort();
+    this.stopper = null;
+  }
+
+  private progressed(): void {
+    this.meter.record(this.transferred);
+    this.changed();
+  }
+
+  private set(status: UploadStatus, message: string | null = null): void {
+    if (status !== this.status) this.meter.reset();
+    this.status = status;
+    this.message = message;
+    this.changed();
+  }
+}

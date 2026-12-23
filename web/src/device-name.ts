@@ -1,0 +1,50 @@
+const KEY = "bumblebee.name";
+
+// Two phones of the same kind would otherwise look the same in a list.
+const FLOWERS = [
+  "Aster",
+  "Clover",
+  "Cosmos",
+  "Crocus",
+  "Dahlia",
+  "Daisy",
+  "Heather",
+  "Iris",
+  "Lavender",
+  "Lilac",
+  "Lotus",
+  "Mallow",
+  "Marigold",
+  "Peony",
+  "Poppy",
+  "Primrose",
+  "Sage",
+  "Tulip",
+  "Violet",
+  "Zinnia",
+];
+
+function kindOfDevice(userAgent: string): string {
+  if (/Android/.test(userAgent))
+    return /Mobile/.test(userAgent) ? "Android phone" : "Android tablet";
+  if (/iPhone/.test(userAgent)) return "iPhone";
+  if (/Windows/.test(userAgent)) return "Windows PC";
+  if (/Macintosh/.test(userAgent)) return "Mac";
+  if (/Linux|CrOS/.test(userAgent)) return "Linux PC";
+  return "Device";
+}
+
+export function guessName(userAgent = navigator.userAgent, random = Math.random()): string {
+  return `${kindOfDevice(userAgent)} (${FLOWERS[Math.floor(random * FLOWERS.length)]})`;
+}
+
+/** The name chosen earlier, or a guess that is then kept. */
+export function loadName(): string {
+  const name = localStorage.getItem(KEY) ?? guessName();
+  saveName(name);
+  return name;
+}
+
+export function saveName(name: string): void {
+  localStorage.setItem(KEY, name);
+}

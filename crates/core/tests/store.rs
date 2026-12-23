@@ -265,3 +265,32 @@ proptest! {
         prop_assert!(fs::read(dir.path().join("dir/file")).unwrap() == content);
     }
 }
+
+#[test]
+fn renames_a_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (device, _) = store.add_device("phone", false).unwrap();
+    assert_eq!(
+        store.rename_device(&device.id, " my\n phone ").unwrap(),
+        "my phone"
+    );
+    assert_eq!(store.devices().unwrap()[0].name, "my phone");
+    assert_eq!(
+        store.rename_device(&device.id, " ").unwrap(),
+        "Unnamed device"
+    );
+}
+
+#[test]
+fn a_saved_file_is_read_back_from_the_name_it_was_given() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "private").unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let transfer = store
+        .begin("phone", &Recipient::Computer, &[meta("a.txt", b"sent")])
+        .unwrap();
+    send(&store, &transfer.id, 0, 0, b"sent").unwrap();
+    let files = store.downloads(&transfer.id, None).unwrap();
+    assert_eq!(fs::read(&files[0].location).unwrap(), b"sent");
+}

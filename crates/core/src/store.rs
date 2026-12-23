@@ -128,6 +128,15 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Makes a name another device gave itself short and printable.
+pub fn clean_device_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    match name.trim() {
+        "" => "Unnamed device".to_string(),
+        name => name.to_string(),
+    }
+}
+
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| Error::Invalid(format!("{} is not valid text", path.display())))
@@ -212,16 +221,9 @@ impl Store {
 
     /// Adds a device and returns it with its session secret.
     pub fn add_device(&self, name: &str, owner: bool) -> Result<(Device, String)> {
-        let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
-        let name = name.trim();
         let device = Device {
             id: secret::id(),
-            name: if name.is_empty() {
-                "Unnamed device"
-            } else {
-                name
-            }
-            .to_string(),
+            name: clean_device_name(name),
             owner,
         };
         let session = secret::token();
@@ -251,6 +253,16 @@ impl Store {
             .query_map([], read_device)?
             .collect::<Result<_, _>>()?;
         Ok(devices)
+    }
+
+    /// Returns the name as it was stored.
+    pub fn rename_device(&self, id: &str, name: &str) -> Result<String> {
+        let name = clean_device_name(name);
+        self.db().execute(
+            "UPDATE devices SET name = ?2 WHERE id = ?1",
+            [id, name.as_str()],
+        )?;
+        Ok(name)
     }
 
     pub fn make_owner(&self, id: &str) -> Result<()> {
@@ -324,7 +336,7 @@ impl Store {
     pub fn downloads(&self, transfer: &str, index: Option<u32>) -> Result<Vec<TransferFile>> {
         let db = self.db();
         let mut query = db.prepare_cached(
-            "SELECT idx, path, size, modified, destination FROM files
+            "SELECT idx, path, size, modified, COALESCE(reserved, destination) FROM files
              WHERE transfer = ?1 AND complete AND (?2 IS NULL OR idx = ?2) ORDER BY idx",
         )?;
         let files = query

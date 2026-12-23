@@ -10,4 +10,4 @@ pub mod secret;
 mod store;
 
 pub use error::{Error, Result};
-pub use store::{Device, FileEntry, FileMeta, Recipient, Store, Transfer, TransferFile};
+pub use store::{Device, FileEntry, FileMeta, Recipient, Store, Transfer, TransferFile, clean_device_name};

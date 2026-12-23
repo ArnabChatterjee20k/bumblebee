@@ -1,0 +1,11 @@
+*
+!Cargo.toml
+!Cargo.lock
+!package.json
+!package-lock.json
+!crates
+!web
+!e2e/package.json
+**/node_modules
+**/dist
+**/target

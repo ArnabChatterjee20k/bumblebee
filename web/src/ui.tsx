@@ -1,0 +1,166 @@
+/** Small pieces shared by several screens. */
+import type { ComponentChildren } from "preact";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
+import type { OutgoingFile } from "./direct";
+import { canChooseFolder, filesFromInput } from "./files";
+import { Icon } from "./icons";
+
+export const errorText = (error: unknown) =>
+  error instanceof Error ? error.message : "Something went wrong.";
+
+export function Dialog(props: {
+  title: string;
+  onClose: () => void;
+  children: ComponentChildren;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => dialog.current?.showModal(), []);
+  return (
+    <dialog ref={dialog} class="dialog" aria-labelledby={titleId} onClose={props.onClose}>
+      <header class="dialog-header">
+        <h2 id={titleId}>{props.title}</h2>
+        <button
+          type="button"
+          class="icon-button"
+          aria-label="Close"
+          onClick={() => dialog.current?.close()}
+        >
+          <Icon name="close" />
+        </button>
+      </header>
+      {props.children}
+    </dialog>
+  );
+}
+
+/** Keeps the inputs out of the way and starts the choice from a real button. */
+export function ChooseButton(props: {
+  folder?: boolean;
+  label: string;
+  class?: string;
+  disabled?: boolean;
+  onChoose: (files: OutgoingFile[]) => void;
+  onProblem: (message: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  if (props.folder && !canChooseFolder()) {
+    return <p class="note">This browser can’t send whole folders. Choose files instead.</p>;
+  }
+  const chosen = () => {
+    if (!input.current) return;
+    const files = filesFromInput(input.current);
+    // Choosing the same files again must count as a new choice.
+    input.current.value = "";
+    if (files.length === 0) return props.onProblem("There are no files in that folder.");
+    if (props.folder && !files.some(({ path }) => path.includes("/"))) {
+      return props.onProblem("This browser can’t send whole folders. Choose files instead.");
+    }
+    props.onChoose(files);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        class={props.class ?? "button"}
+        disabled={props.disabled}
+        onClick={() => input.current?.click()}
+      >
+        <Icon name={props.folder ? "folder" : "file"} />
+        {props.label}
+      </button>
+      <input
+        ref={input}
+        type="file"
+        hidden
+        multiple
+        {...(props.folder && { webkitdirectory: true })}
+        onChange={chosen}
+      />
+    </>
+  );
+}
+
+const CONFIRM_MS = 4000;
+
+/** Asks once more, in place, before something that cannot be undone. */
+export function ConfirmButton(props: { label: string; question: string; onConfirm: () => void }) {
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (!asking) return;
+    const timer = setTimeout(() => setAsking(false), CONFIRM_MS);
+    return () => clearTimeout(timer);
+  }, [asking]);
+  return (
+    <button
+      type="button"
+      class={asking ? "button danger" : "button quiet"}
+      onClick={() => {
+        setAsking(!asking);
+        if (asking) props.onConfirm();
+      }}
+    >
+      {asking ? props.question : props.label}
+    </button>
+  );
+}
+
+/** One text field with its button. Says what went wrong or that it worked. */
+export function FieldForm(props: {
+  label: string;
+  hint?: string;
+  value?: string;
+  action: string;
+  done?: string;
+  numeric?: boolean;
+  maxLength: number;
+  onSubmit: (value: string) => Promise<void> | void;
+}) {
+  const [value, setValue] = useState(props.value ?? "");
+  const [result, setResult] = useState<{ text: string; error: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const id = useId();
+  const submit = async (event: Event) => {
+    event.preventDefault();
+    setBusy(true);
+    setResult(null);
+    try {
+      await props.onSubmit(value.trim());
+      if (props.done) setResult({ text: props.done, error: false });
+    } catch (error) {
+      setResult({ text: errorText(error), error: true });
+    }
+    setBusy(false);
+  };
+  return (
+    <form class="field" onSubmit={submit}>
+      <label for={id}>{props.label}</label>
+      {props.hint && (
+        <p class="hint" id={`${id}-hint`}>
+          {props.hint}
+        </p>
+      )}
+      <div class="field-row">
+        <input
+          id={id}
+          value={value}
+          required
+          maxLength={props.maxLength}
+          autocomplete="off"
+          inputMode={props.numeric ? "numeric" : undefined}
+          aria-describedby={props.hint && `${id}-hint`}
+          onInput={(event) => {
+            setValue(event.currentTarget.value);
+            setResult(null);
+          }}
+        />
+        <button type="submit" class="button" disabled={busy || value.trim() === ""}>
+          {props.action}
+        </button>
+      </div>
+      <p class={result?.error ? "result error" : "result"} role="status">
+        {result?.text}
+      </p>
+    </form>
+  );
+}

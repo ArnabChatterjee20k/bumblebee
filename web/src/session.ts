@@ -1,0 +1,113 @@
+import {
+  ApiError,
+  type Credentials,
+  getState,
+  pair,
+  type Recipient,
+  rename,
+  type ServerState,
+} from "./api";
+import { saveName } from "./device-name";
+import type { OutgoingFile } from "./direct";
+import { Observable } from "./observable";
+import { Upload } from "./upload";
+
+const POLL_MS = 1500;
+/** Still often enough for other devices to see this one as online. */
+const HIDDEN_POLL_MS = 5000;
+
+/** This device's session with the server: what the server knows, and what we are sending. */
+export class Session extends Observable {
+  state: ServerState | null = null;
+  uploads: Upload[] = [];
+  signedOut = false;
+  reachable = true;
+
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private refreshes = 0;
+
+  start(): void {
+    document.addEventListener("visibilitychange", this.onVisible);
+    void this.refresh();
+  }
+
+  async pair(name: string, credentials: Credentials): Promise<void> {
+    await pair(name, credentials);
+    saveName(name);
+    this.signedOut = false;
+    await this.refresh();
+    // Sending stopped when the session ended.
+    for (const upload of this.uploads) {
+      if (upload.status === "paused" && !upload.transfer) void upload.start();
+    }
+  }
+
+  async rename(name: string): Promise<void> {
+    await rename(name);
+    saveName(name);
+    await this.refresh();
+  }
+
+  send(recipient: Recipient, files: OutgoingFile[]): Upload {
+    const upload = new Upload(recipient, files, this.signOut);
+    upload.subscribe(() => {
+      this.replaceOlder(upload);
+      this.changed();
+    });
+    this.uploads = [upload, ...this.uploads];
+    void upload.start();
+    this.changed();
+    return upload;
+  }
+
+  dismiss(upload: Upload): void {
+    this.uploads = this.uploads.filter((other) => other !== upload);
+    this.changed();
+  }
+
+  async refresh(): Promise<void> {
+    clearTimeout(this.timer);
+    const refresh = ++this.refreshes;
+    const askedAt = Date.now();
+    try {
+      const state = await getState();
+      if (refresh !== this.refreshes) return;
+      this.state = state;
+      this.reachable = true;
+      this.signedOut = false;
+      const known = new Set(state.transfers.map((transfer) => transfer.id));
+      this.uploads = this.uploads.filter(
+        ({ transfer, finishedAt }) =>
+          !transfer || !finishedAt || known.has(transfer.id) || finishedAt >= askedAt,
+      );
+    } catch (error) {
+      if (refresh !== this.refreshes) return;
+      if (error instanceof ApiError && error.status === 401) return this.signOut();
+      this.reachable = false;
+    }
+    this.timer = setTimeout(() => this.refresh(), document.hidden ? HIDDEN_POLL_MS : POLL_MS);
+    this.changed();
+  }
+
+  private signOut = (): void => {
+    clearTimeout(this.timer);
+    this.refreshes++;
+    this.signedOut = true;
+    this.changed();
+  };
+
+  private onVisible = (): void => {
+    if (!document.hidden && !this.signedOut) void this.refresh();
+  };
+
+  /** Choosing the same files again continues the same transfer, so one upload is enough. */
+  private replaceOlder(upload: Upload): void {
+    const id = upload.transfer?.id;
+    const index = this.uploads.indexOf(upload);
+    if (!id || index < 0) return;
+    // Newest first.
+    const older = this.uploads.slice(index + 1).filter((other) => other.transfer?.id === id);
+    this.uploads = this.uploads.filter((other) => !older.includes(other));
+    for (const other of older) other.abandon();
+  }
+}

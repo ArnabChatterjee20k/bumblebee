@@ -87,10 +87,15 @@ fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
+/// `"a.txt"` and 2 give `"a (2).txt"`.
+pub fn numbered(name: &str, number: u32) -> String {
+    let (stem, extension) = split_extension(name);
+    format!("{stem} ({number}){extension}")
+}
+
 /// `"a.txt"`, `"a (1).txt"`, `"a (2).txt"`, …
 fn candidates(name: &str) -> impl Iterator<Item = String> + '_ {
-    let (stem, extension) = split_extension(name);
-    std::iter::once(name.to_string()).chain((1..).map(move |n| format!("{stem} ({n}){extension}")))
+    std::iter::once(name.to_string()).chain((1..).map(|n| numbered(name, n)))
 }
 
 /// Creates an empty file under a name that was free, so nothing is ever overwritten.
