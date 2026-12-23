@@ -39,6 +39,11 @@ cost: for a moment, a received file needs space twice, in the browser and in the
 network, so there are none, and no outside company learns that you are sending something. The cost: if the two devices
 can't reach each other, as in guest Wi-Fi that separates its users, direct mode doesn't work.
 
+**Direct mode is slower than a fast network.** At 100 Mbit/s it uses almost all of the link, at 400 Mbit/s about a third (15 to 16
+of 48 MB/s, on GitHub's runner with 4 processors). Most of that is the browser: the same two WebRTC connections with nothing else, no
+files, hashing or storage, reached 18 to 20 MB/s there, with the processors almost fully busy. For big files on fast Wi-Fi, sending
+through a computer is the faster way, with 37 to 39 MB/s.
+
 **A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
 happen to be there, and tries are limited. Direct mode is always encrypted by the browser. Both people can compare a
 six-digit number to be sure nobody sits in between, not even the server that introduced them.

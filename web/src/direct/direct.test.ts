@@ -258,12 +258,46 @@ test("a PIN guards the receiver, with five tries across connections", async () =
   await eventually(() => phone.is("waiting"));
 });
 
+test("a code says who used it, also when that device is known under another name", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const first = await phone.device.createCode();
+  await tablet.device.useCode(first.code);
+  await eventually(() => expect(first.usedBy()[0]?.name).toBe("Tablet"));
+  tablet.device.setName("Renamed");
+  await eventually(() => expect(first.usedBy()[0]?.name).toBe("Renamed"));
+
+  const second = await phone.device.createCode();
+  await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
+  expect(second.usedBy()).toEqual([]);
+  await tablet.device.useCode(second.code);
+  await eventually(() => expect(second.usedBy()[0]?.id).toBe(tabletId()));
+});
+
+test("other tabs of this browser never count as users of a code", async () => {
+  const { phone, tablet } = await twoDevices();
+  const { code, link, usedBy } = await phone.device.createCode();
+  start("Phone", phone.store);
+  const others = () => phone.device.state.peers.filter(({ paired }) => paired);
+  await eventually(() => expect(others()).toHaveLength(1));
+  expect(usedBy()).toEqual([]);
+
+  const laptop = start("Laptop");
+  await tablet.device.useCode(code);
+  await laptop.device.useLink(link.split("#pair=")[1] ?? "");
+  await eventually(() => expect(others()).toHaveLength(3));
+  expect(
+    usedBy()
+      .map(({ name }) => name)
+      .sort(),
+  ).toEqual(["Laptop", "Tablet"]);
+});
+
 test("a code pairs two devices until one forgets the other", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   expect(phone.device.state.peers[0]?.paired).toBe(false);
   await expect(tablet.device.useCode("111111")).rejects.toThrow("Wrong code.");
   const { code, link } = await phone.device.createCode();
-  expect(link).toBe("http://bee/#pair=a-room-from-a-code");
+  expect(link).toBe("http://bee/#pair=the-room-of-code-482913");
   await tablet.device.useCode(`${code.slice(0, 3)} ${code.slice(3)}`);
   await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
   await eventually(async () => expect((await phone.store.rooms())[0]?.used).toBe(true));
@@ -278,7 +312,7 @@ test("devices that cannot reach each other", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await phone.device.send(tabletId(), [file("a", 5)]);
-  for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(7000);
+  for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(7300);
   phone.is("failed");
   expect(phone.first().message).toMatch(/use a computer running bumblebee/);
   expect(tablet.device.state.transfers).toEqual([]);
@@ -292,6 +326,17 @@ test.each([1, 2, 3])("the offer still arrives when %i signals get lost", async (
   while (tablet.device.state.transfers.length === 0) await vi.advanceTimersByTimeAsync(1000);
   tablet.is("waiting");
   phone.is("waiting");
+});
+
+test("a browser that cannot start a connection gets another chance, then plain words", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  FakePeerConnection.startsToFail = 2;
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  FakePeerConnection.startsToFail = 3;
+  await phone.device.send(tabletId(), [file("b", 5)]);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/could not start a direct connection/);
 });
 
 test("a browser without WebRTC", async () => {

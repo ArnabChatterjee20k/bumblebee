@@ -75,7 +75,8 @@ Owner only:
 - `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join token. Paired devices stay paired.
 - `DELETE /api/devices/{id}` → 204.
 
-The web app reads `#join=`, `#owner=` and `#pair=` from the address, then clears the address bar.
+The web app reads `#join=`, `#owner=`, `#pair=` and `#name=` from the address, then clears the address bar. `#name=` is what this device is called on the
+computer it came from; the page suggests that name and never takes it over by itself.
 
 ## Frame
 
@@ -110,6 +111,8 @@ Server → client:
 - `{"type": "signal", "from": peerId, "data"}`
 
 A code and the QR link `#pair=<room>` do the same: they put two devices in a room. Both remember the room, and so find each other next time.
+
+Every browser is also in a room that only its own tabs know. A peer in there is another tab of the same browser.
 
 Because Chrome hides local addresses behind `.local` names that some routers do not pass on, the receiver of an ICE candidate also adds a
 copy of it with the peer's `address`, when given.
