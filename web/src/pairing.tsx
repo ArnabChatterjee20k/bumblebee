@@ -8,6 +8,8 @@ export function Pairing(props: {
   pinRequired: boolean;
   name: string;
   problem: string | null;
+  /** Why this shows although the device was connected before. */
+  notice: string | null;
   onPair: (name: string, credentials: Credentials) => Promise<void>;
 }) {
   const [name, setName] = useState(props.name);
@@ -32,7 +34,13 @@ export function Pairing(props: {
       <h1>
         Connect to <span class="untrusted">{props.computer}</span>
       </h1>
-      <p>Send files and folders between your devices on this Wi-Fi.</p>
+      {props.notice ? (
+        <p class="untrusted notice" role="status">
+          {props.notice}
+        </p>
+      ) : (
+        <p>Send files and folders between your devices on this Wi-Fi.</p>
+      )}
       <form onSubmit={submit}>
         <label for={`${id}-name`}>This device’s name</label>
         <input

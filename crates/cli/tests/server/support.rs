@@ -25,10 +25,16 @@ pub struct Device {
 }
 
 pub fn command(arguments: &[&str]) -> Command {
+    let save_dir = arguments.iter().position(|a| *a == "--dir");
+    let config = match save_dir {
+        Some(at) => Path::new(arguments[at + 1]).join(".bumblebee/config"),
+        None => env!("CARGO_TARGET_TMPDIR").into(),
+    };
     let mut command = Command::new(env!("CARGO_BIN_EXE_bumblebee"));
     command
-        // Tests must not depend on, or change, what the person running them chose.
-        .env("BUMBLEBEE_CONFIG_DIR", env!("CARGO_TARGET_TMPDIR"))
+        // Tests must not depend on, or change, what the person running them chose. Those with
+        // different save folders do not share a PIN and devices either.
+        .env("BUMBLEBEE_CONFIG_DIR", config)
         .args(arguments)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -40,16 +46,27 @@ impl Server {
         Self::run(&["serve", "--dir", dir.to_str().unwrap()])
     }
 
+    /// One of several on the same computer, which has its own things in `config`.
+    pub fn start_on(config: &Path, dir: &Path, more: &[&str]) -> Self {
+        let arguments = [&["serve", "--dir", dir.to_str().unwrap()], more].concat();
+        Self::launch(&arguments, |command| {
+            command.env("BUMBLEBEE_CONFIG_DIR", config);
+        })
+    }
+
     /// Starts it on a free port and waits until it says it is ready.
     pub fn run(arguments: &[&str]) -> Self {
+        Self::launch(arguments, |_| {})
+    }
+
+    fn launch(arguments: &[&str], change: impl FnOnce(&mut Command)) -> Self {
         let quiet: &[&str] = match arguments[0] {
             "introduce" => &["--port", "0"],
             _ => &["--port", "0", "--no-discovery", "--no-qr"],
         };
-        let mut child = command(&[arguments, quiet].concat())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
+        let mut command = command(&[arguments, quiet].concat());
+        change(&mut command);
+        let mut child = command.stderr(Stdio::inherit()).spawn().unwrap();
         let mut output = Vec::new();
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             output.push(line.unwrap());

@@ -3,7 +3,9 @@ use std::fs;
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
 use serde_json::{Value, json};
 
-use crate::support::{Server, body, computer, data, error, everyone, folder, only, refused};
+use crate::support::{
+    Device, Server, body, computer, data, error, everyone, folder, only, refused,
+};
 
 #[tokio::test]
 async fn a_folder_sent_to_the_computer_lands_in_the_save_folder() {
@@ -23,9 +25,15 @@ async fn a_folder_sent_to_the_computer_lands_in_the_save_folder() {
     assert_eq!(begun["transfer"]["recipient"], computer());
     phone.upload(&begun, &files).await;
 
-    let transfer = &phone.state().await["transfers"][0];
+    let state = phone.state().await;
+    let transfer = &state["transfers"][0];
     assert_eq!(transfer["complete"], true);
     assert_eq!(transfer["received"], transfer["size"]);
+    // A phone learns the names to look for, but not where the folder is.
+    assert_eq!(transfer["savedAs"], "trip");
+    let name = dir.path().file_name().unwrap().to_str().unwrap();
+    assert_eq!(state["saveFolder"], name);
+    assert!(!state.to_string().contains(dir.path().to_str().unwrap()));
     for (path, content) in files {
         assert_eq!(fs::read(dir.path().join(path)).unwrap(), content);
     }
@@ -193,7 +201,9 @@ async fn a_third_device_cannot_touch_what_is_not_for_it() {
         );
     }
     assert!(dir.path().join("report.txt").exists());
-    assert_eq!(sees(sender.state().await), expect(&[]));
+    // The owner only tidied the computer's own list.
+    assert_eq!(sees(owner.state().await), expect(&[]));
+    assert_eq!(sees(sender.state().await), expect(&[&saved]));
 }
 
 // Windows does not let a folder that is in use be moved.
@@ -357,7 +367,9 @@ async fn an_upload_goes_on_after_the_drive_was_plugged_in_again() {
     let place = dir.path().join("drive");
     let drive = Drive::plug_in(place.clone());
     let save_dir = place.join("save");
-    let mut server = Server::start(&save_dir);
+    // The computer's own things are not on the drive.
+    let config = dir.path().join("config");
+    let mut server = Server::start_on(&config, &save_dir, &[]);
     let phone = server.device("phone").await;
     let files: [(&str, &[u8]); 2] = [("trip/a", b"first"), ("trip/b", b"second")];
     let begun = phone.begin(computer(), &files).await;
@@ -381,7 +393,7 @@ async fn an_upload_goes_on_after_the_drive_was_plugged_in_again() {
     }
     // It was written down on this drive, not on the one that is gone.
     server.kill();
-    let server = Server::start(&save_dir);
+    let server = Server::start_on(&config, &save_dir, &[]);
     let phone = phone.moved_to(&server);
     assert_eq!(phone.state().await["transfers"][0]["complete"], true);
 }
@@ -393,8 +405,9 @@ async fn transfers_can_be_removed_from_a_full_drive_that_was_plugged_in() {
     let dir = folder();
     let place = dir.path().join("drive");
     let drive = Drive::plug_in(place.clone());
-    let server = Server::start(&place.join("save"));
-    let phone = server.device("phone").await;
+    let config = dir.path().join("config");
+    let server = Server::start_on(&config, &place.join("save"), &[]);
+    let (phone, owner) = (server.device("phone").await, server.owner().await);
     let letter = phone.send(computer(), &[("letter", b"dear")]).await;
     let film = data(2 * CHUNK_SIZE as usize);
     let begun = phone.begin(computer(), &[("film", &film)]).await;
@@ -403,14 +416,20 @@ async fn transfers_can_be_removed_from_a_full_drive_that_was_plugged_in() {
         phone.send_chunk(unfinished, 0, 0, &film).await.status(),
         204
     );
-    for id in [unfinished, &letter] {
-        drive.fill();
-        let removed = phone.delete(&format!("/api/transfers/{id}")).await;
+    // The last two only tidy their own list, until nobody has the letter there any more. The space
+    // kept for this is used up by the first of them, and what it left is enough for the other.
+    for (device, id) in [(&phone, unfinished), (&phone, &letter), (&owner, &letter)] {
+        if device.id == phone.id {
+            drive.fill();
+        }
+        let removed = device.delete(&format!("/api/transfers/{id}")).await;
         assert_eq!(removed.status(), 204, "{}", removed.text().await.unwrap());
         let part = place.join("save/.bumblebee/incoming").join(id);
         assert!(!part.exists());
     }
-    assert_eq!(phone.state().await["transfers"], json!([]));
+    for device in [&phone, &owner] {
+        assert_eq!(device.state().await["transfers"], json!([]));
+    }
     assert_eq!(fs::read(place.join("save/letter")).unwrap(), b"dear");
 }
 
@@ -421,7 +440,8 @@ async fn the_owner_hears_that_a_drive_that_was_plugged_in_is_full() {
     let dir = folder();
     let place = dir.path().join("drive");
     let drive = Drive::plug_in(place.clone());
-    let server = Server::start(&place.join("save"));
+    let config = dir.path().join("config");
+    let server = Server::start_on(&config, &place.join("save"), &[]);
     let (phone, owner) = (server.device("phone").await, server.owner().await);
     let film = data(CHUNK_SIZE as usize);
     let begun = phone.begin(computer(), &[("film", &film)]).await;
@@ -441,4 +461,32 @@ async fn the_owner_hears_that_a_drive_that_was_plugged_in_is_full() {
     fs::remove_file(place.join("other things")).unwrap();
     assert_eq!(owner.state().await["saveProblem"], Value::Null);
     assert_eq!(phone.send_chunk(id, 0, 0, &film).await.status(), 204);
+}
+
+#[tokio::test]
+async fn removing_from_the_list_only_changes_the_list_of_that_side() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let (phone, owner) = (server.device("phone").await, server.owner().await);
+    let count = async |device: &Device| {
+        let state = device.state().await;
+        state["transfers"].as_array().unwrap().len()
+    };
+    for (first, second) in [(&phone, &owner), (&owner, &phone)] {
+        let id = phone.send(computer(), &[("note", b"hello")]).await;
+        let path = format!("/api/transfers/{id}");
+        assert_eq!(first.delete(&path).await.status(), 204);
+        assert_eq!((count(first).await, count(second).await), (0, 1));
+        let gone = first.get(&path).await;
+        assert_eq!(error(gone).await, refused(404, "not_found"));
+        assert_eq!(second.delete(&path).await.status(), 204);
+        assert_eq!(count(second).await, 0);
+    }
+    assert!(dir.path().join("note").exists());
+
+    // Before it is there, removing means stopping.
+    let begun = phone.begin(computer(), &[("late", b"hello")]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    phone.delete(&format!("/api/transfers/{id}")).await;
+    assert_eq!(count(&owner).await, 0);
 }

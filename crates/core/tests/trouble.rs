@@ -229,10 +229,9 @@ fn removing_during_an_upload_leaves_nothing() {
     let incoming = dir.path().join(".bumblebee/incoming");
     let content = vec![1; 100_000];
     for round in 0..200 {
-        let (device, _) = store.add_device("phone", false).unwrap();
         let files: Vec<_> = (0..200).map(|i| meta(format!("f{i}"), 100_000)).collect();
         let id = store
-            .begin(&device.id, &Recipient::Everyone, &files)
+            .begin("phone", &Recipient::Everyone, &files)
             .unwrap()
             .id;
         std::thread::scope(|scope| {
@@ -248,7 +247,7 @@ fn removing_during_an_upload_leaves_nothing() {
             std::thread::sleep(Duration::from_millis(5));
             match round % 2 {
                 0 => store.remove_transfer(&id).unwrap(),
-                _ => store.remove_device(&device.id).unwrap(),
+                _ => store.forget_device("phone").unwrap(),
             }
         });
         assert!(names(&incoming).is_empty(), "round {round}");
@@ -349,7 +348,6 @@ const FIRST_VERSION: &str = "
         received_bytes INTEGER NOT NULL DEFAULT 0, destination TEXT NOT NULL,
         reserved TEXT, complete INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (transfer, idx)) WITHOUT ROWID;
-    INSERT INTO settings VALUES ('pin', '123456');
     INSERT INTO transfers VALUES ('t', 'phone', '@computer', 'trip', 'f', 1),
         ('r', 'phone', '@everyone', 'b', 'g', 1);";
 
@@ -416,7 +414,6 @@ fn goes_on_with_a_transfer_of_the_first_version() {
 
     for _ in 0..2 {
         let store = open(dir.path());
-        assert_eq!(store.setting("pin").unwrap().unwrap(), "123456");
         assert_eq!(fs::read(trip.join("named")).unwrap(), b"n");
         assert_eq!(store.missing("t").unwrap(), [(2, vec![1]), (3, vec![0])]);
         let relayed = &store.downloads("r", None).unwrap()[0].location;
@@ -461,6 +458,12 @@ fn very_many_tiny_files_fit_in_one_request() {
 
 #[test]
 fn a_transfer_finished_at_the_start_is_not_sent_twice() {
+    for tidied in [false, true] {
+        finish_at_the_start(tidied);
+    }
+}
+
+fn finish_at_the_start(tidied: bool) {
     let dir = tempfile::tempdir().unwrap();
     let files = [meta("trip/a", 1)];
     // Everything arrived, and then the power went.
@@ -477,6 +480,13 @@ fn a_transfer_finished_at_the_start_is_not_sent_twice() {
 
     let store = open(dir.path());
     assert_eq!(fs::read(dir.path().join("trip/a")).unwrap(), b"a");
+    if tidied {
+        // The sender saw that it is there, so sending the same again is meant that way.
+        store.take_off_list(&id, true, false).unwrap();
+        assert_ne!(begin(&store, &files).id, id);
+        assert!(store.transfer(&id).is_ok(), "the owner still has it");
+        return;
+    }
     let again = begin(&store, &files);
     assert_eq!((&again.id, again.complete), (&id, true));
     // Now the sender knows, so one more time is meant that way.
