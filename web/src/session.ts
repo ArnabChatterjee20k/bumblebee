@@ -11,6 +11,7 @@ import {
 import { saveName } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { Observable } from "./observable";
+import { OtherTabs, type Sending } from "./other-tabs";
 import { Upload } from "./upload";
 
 const POLL_MS = 1500;
@@ -23,12 +24,21 @@ export class Session extends Observable {
   uploads: Upload[] = [];
   signedOut = false;
   reachable = true;
+  /** When the computer was asked for the state above. */
+  stateAskedAt = 0;
 
   private timer: ReturnType<typeof setTimeout> | undefined;
   private refreshes = 0;
+  private otherTabs: OtherTabs | null = null;
 
   start(): void {
     document.addEventListener("visibilitychange", this.onVisible);
+    const otherTabs = new OtherTabs(
+      () => this.ownSending(),
+      () => this.changed(),
+    );
+    this.otherTabs = otherTabs;
+    addEventListener("pagehide", () => otherTabs.leave());
     void this.refresh();
   }
 
@@ -71,14 +81,21 @@ export class Session extends Observable {
     this.changed();
   }
 
+  /** Another tab of this browser has the files of this transfer and goes on with it. */
+  otherTabSending(transfer: string): Sending | undefined {
+    return this.otherTabs?.find(transfer);
+  }
+
   async refresh(): Promise<void> {
     clearTimeout(this.timer);
+    this.otherTabs?.ask();
     const refresh = ++this.refreshes;
     const askedAt = Date.now();
     try {
       const state = await getState();
       if (refresh !== this.refreshes) return;
       this.state = state;
+      this.stateAskedAt = askedAt;
       this.reachable = true;
       this.signedOut = false;
       const known = new Set(state.transfers.map((transfer) => transfer.id));
@@ -93,6 +110,14 @@ export class Session extends Observable {
     }
     this.timer = setTimeout(() => this.refresh(), document.hidden ? HIDDEN_POLL_MS : POLL_MS);
     this.changed();
+  }
+
+  private ownSending(): Sending[] {
+    return this.uploads.flatMap(({ transfer, status }) =>
+      transfer && status !== "done" && status !== "cancelled"
+        ? [{ transfer: transfer.id, paused: status === "paused" || status === "failed" }]
+        : [],
+    );
   }
 
   private signOut = (): void => {
