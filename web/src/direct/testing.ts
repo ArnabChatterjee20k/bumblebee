@@ -239,6 +239,8 @@ export class FakePeerConnection {
   static readonly all: FakePeerConnection[] = [];
   /** False: like a network that keeps devices apart. */
   static reachable = true;
+  /** How many of the next connections the browser refuses to start. */
+  static startsToFail = 0;
   connectionState = "new";
   localDescription: (RTCSessionDescriptionInit & { toJSON(): RTCSessionDescriptionInit }) | null =
     null;
@@ -256,6 +258,10 @@ export class FakePeerConnection {
   }
 
   async setLocalDescription(): Promise<void> {
+    if (FakePeerConnection.startsToFail > 0) {
+      FakePeerConnection.startsToFail--;
+      throw new Error("Failed to execute 'setLocalDescription'");
+    }
     const type = this.remoteDescription ? "answer" : "offer";
     const sdp = `v=0\r\na=fingerprint:sha-256 AB:${this.number}\r\n`;
     this.localDescription = { type, sdp, toJSON: () => ({ type, sdp }) };
