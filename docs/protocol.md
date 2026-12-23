@@ -86,7 +86,7 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
 Owner only:
 
 - `GET /api/settings` → `{"pin": "123456"|null, "saveDir": "...", "urls": ["http://192.168.1.5:7878/#join=…"], "qr": "<svg …>"}`. `qr` is for `urls[0]`.
-- `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join token. Paired devices stay paired. The PIN is the same for all servers of the
+- `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join tokens of all servers of the computer. Paired devices stay paired. The PIN is the same for all servers of the
   computer, except one started with its own.
 - `DELETE /api/devices/{id}` → 204. Also ends its session with other servers of the computer. Its transfers there go within 10 seconds, or at their
   next start.
