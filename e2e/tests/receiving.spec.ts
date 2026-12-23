@@ -204,7 +204,7 @@ test("the first of three files stays where it was when it is accepted", async ({
   await first.getByRole("button", { name: "Accept" }).click();
   await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
   await expect(first).toContainText("c.bin");
-  await expect(first.getByText("Keep this page open")).toBeInViewport({ ratio: 1 });
+  await expect(first.getByText("Keep the screen on")).toBeInViewport({ ratio: 1 });
 });
 
 test("a finished file does not move the page under a finger when a new one arrives", async ({
