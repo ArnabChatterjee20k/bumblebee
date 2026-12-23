@@ -27,6 +27,8 @@ pub enum Event {
     Withdrawn {
         what: String,
     },
+    /// The PIN and the link.
+    InvitationChanged,
 }
 
 impl fmt::Display for Event {
@@ -53,6 +55,9 @@ impl fmt::Display for Event {
             }
             Event::Offered { what } => write!(f, "Also offering {}", tidy(what)),
             Event::Withdrawn { what } => write!(f, "No longer offering {}", tidy(what)),
+            Event::InvitationChanged => f.write_str(
+                "The PIN and the link for new devices have changed. The settings on the page show them",
+            ),
         }
     }
 }

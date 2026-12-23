@@ -3,8 +3,9 @@
 use std::fs;
 
 use reqwest::Method;
+use serde_json::json;
 
-use crate::support::{Device, Server, computer, everyone, folder, only};
+use crate::support::{Device, Server, body, computer, everyone, folder, only};
 
 async fn download(device: &Device, path: &str, range: Option<&str>) {
     let mut request = device.request(Method::GET, path);
@@ -58,6 +59,19 @@ async fn it_says_what_devices_send_and_download() {
 }
 
 #[tokio::test]
+async fn it_says_that_the_pin_changed_but_not_what_it_is() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let owner = server.owner().await;
+    assert_eq!(server.next_line(), "desk connected");
+    body(owner.put("/api/settings", json!({"pin": "honey"})).await).await;
+    assert_eq!(
+        server.next_line(),
+        "The PIN and the link for new devices have changed. The settings on the page show them"
+    );
+}
+
+#[tokio::test]
 async fn send_says_who_downloaded_the_files() {
     let (dir, source) = (folder(), folder());
     let letter = source.path().join("letter");
@@ -91,9 +105,15 @@ fn with_tls_it_says_that_the_browser_will_warn() {
     assert!(!shown.contains("will warn"), "{shown}");
 }
 
-/// Runs it in a pseudo-terminal, types `typed`, waits until it runs, and presses Ctrl-C.
+/// Runs it in a pseudo-terminal, types `typed`, calls `meanwhile` with what it shows once it runs, and
+/// presses Ctrl-C when `last` is there.
 #[cfg(target_os = "linux")]
-fn in_a_terminal(config: &std::path::Path, typed: &str) -> String {
+fn in_a_terminal(
+    config: &std::path::Path,
+    typed: &str,
+    last: &str,
+    meanwhile: impl FnOnce(&str),
+) -> String {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
 
@@ -111,6 +131,7 @@ fn in_a_terminal(config: &std::path::Path, typed: &str) -> String {
     let mut screen = child.stdout.take().unwrap();
     let mut shown = Vec::new();
     let mut byte = [0];
+    let mut meanwhile = Some(meanwhile);
     let mut stopped = false;
     while screen.read(&mut byte).unwrap() == 1 {
         shown.push(byte[0]);
@@ -118,7 +139,12 @@ fn in_a_terminal(config: &std::path::Path, typed: &str) -> String {
             continue;
         }
         let text = String::from_utf8_lossy(&shown);
-        if text.contains("Files are saved in:") {
+        if text.contains("Files are saved in:")
+            && let Some(meanwhile) = meanwhile.take()
+        {
+            meanwhile(&text);
+        }
+        if meanwhile.is_none() && text.contains(last) {
             stopped = true;
             keyboard.write_all(b"\x03").unwrap();
         }
@@ -133,20 +159,59 @@ fn in_a_terminal_serve_asks_once_where_to_save() {
     let (dir, config) = (folder(), folder());
     let chosen = dir.path().join("from phone");
     let typed = format!("{}\n", chosen.display());
-    let first = in_a_terminal(config.path(), &typed);
+    let first = in_a_terminal(config.path(), &typed, "Files are saved in:", |_| {});
     assert!(
         first.contains("Where should received files be saved?"),
         "{first}"
     );
     assert!(chosen.join(".bumblebee").is_dir());
-    let second = in_a_terminal(config.path(), "");
+    let second = in_a_terminal(config.path(), "", "Files are saved in:", |_| {});
     assert!(!second.contains("Where should"), "{second}");
     let saved = format!("saved in: {}  (change with --dir)", chosen.display());
     assert!(second.contains(&saved), "{second}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminal_shows_the_new_pin_and_code_last() {
+    let (dir, config) = (folder(), folder());
+    let folder = dir.path().to_str().unwrap();
+    fs::write(config.path().join("save-folder"), folder).unwrap();
+    let shown = in_a_terminal(config.path(), "", "PIN: honey", |start| {
+        assert!(
+            start.contains("Scan this with your phone's camera"),
+            "{start}"
+        );
+        let link = start.split_once("On this computer: ").unwrap().1;
+        let link = link.split_whitespace().next().unwrap();
+        let (url, token) = link.split_once("/#owner=").unwrap();
+        let change = async {
+            let http = reqwest::Client::builder()
+                .cookie_store(true)
+                .build()
+                .unwrap();
+            let pairing = json!({"name": "desk", "owner": token});
+            for request in [
+                http.post(format!("{url}/api/pair")).json(&pairing),
+                http.put(format!("{url}/api/settings"))
+                    .json(&json!({"pin": "honey"})),
+            ] {
+                assert!(request.send().await.unwrap().status().is_success());
+            }
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(change);
+    });
+    let (before, after) = shown.split_once("The PIN was changed").unwrap();
     assert!(
-        second.contains("Scan this with your phone's camera"),
-        "{second}"
+        before.contains("PIN: ") && !before.contains("honey"),
+        "{shown}"
     );
+    assert!(
+        after.contains("Scan this with your phone's camera"),
+        "{shown}"
+    );
+    assert!(after.contains("▀"), "{shown}");
 }
 
 #[test]

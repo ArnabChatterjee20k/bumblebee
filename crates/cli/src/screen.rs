@@ -29,6 +29,7 @@ struct Size {
 }
 
 /// What a run has to say at the start, besides how to connect.
+#[derive(Default)]
 pub struct Start {
     pub title: String,
     pub saved_in: Option<String>,
@@ -58,6 +59,16 @@ impl Screen {
             Some(size) => self.compact(size, invitation, start),
             None => self.plain(invitation, start),
         });
+    }
+
+    /// Everything that was shown before is out of date. Without a terminal, secrets stay out of it.
+    pub fn invitation_changed(&self, invitation: &Invitation) {
+        let Some(size) = self.size else {
+            return self.line(&crate::event::Event::InvitationChanged);
+        };
+        self.line(&"The PIN was changed. New devices need this now:");
+        let start = Start::default();
+        print(&self.compact(size, invitation, &start));
     }
 
     pub fn line(&self, text: &impl ToString) {
@@ -110,7 +121,10 @@ impl Screen {
                 above.push(format!("Skipped: {} more", offer.skipped.len() - MOST));
             }
         }
-        let mut below = vec![format!("On this computer: {}", invitation.owner_link)];
+        let mut below = Vec::new();
+        if !start.title.is_empty() {
+            below.push(format!("On this computer: {}", invitation.owner_link));
+        }
         if let Some(folder) = &start.saved_in {
             below.push(format!("Files are saved in: {folder}"));
         }
