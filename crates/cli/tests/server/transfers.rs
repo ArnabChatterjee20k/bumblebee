@@ -3,7 +3,9 @@ use std::fs;
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
 use serde_json::{Value, json};
 
-use crate::support::{Server, body, computer, data, error, everyone, folder, only, refused};
+use crate::support::{
+    Device, Server, body, computer, data, error, everyone, folder, only, refused,
+};
 
 #[tokio::test]
 async fn a_folder_sent_to_the_computer_lands_in_the_save_folder() {
@@ -308,4 +310,32 @@ async fn a_save_folder_that_refuses_files_is_explained_to_sender_and_owner() {
     }
     assert_eq!(fs::read(dir.path().join("trip/0")).unwrap(), b"hello");
     assert_eq!(fs::read(dir.path().join("trip (1)/1")).unwrap(), b"hello");
+}
+
+#[tokio::test]
+async fn removing_from_the_list_only_changes_the_list_of_that_side() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let (phone, owner) = (server.device("phone").await, server.owner().await);
+    let count = async |device: &Device| {
+        let state = device.state().await;
+        state["transfers"].as_array().unwrap().len()
+    };
+    for (first, second) in [(&phone, &owner), (&owner, &phone)] {
+        let id = phone.send(computer(), &[("note", b"hello")]).await;
+        let path = format!("/api/transfers/{id}");
+        assert_eq!(first.delete(&path).await.status(), 204);
+        assert_eq!((count(first).await, count(second).await), (0, 1));
+        let gone = first.get(&path).await;
+        assert_eq!(error(gone).await, refused(404, "not_found"));
+        assert_eq!(second.delete(&path).await.status(), 204);
+        assert_eq!(count(second).await, 0);
+    }
+    assert!(dir.path().join("note").exists());
+
+    // Before it is there, removing means stopping.
+    let begun = phone.begin(computer(), &[("late", b"hello")]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    phone.delete(&format!("/api/transfers/{id}")).await;
+    assert_eq!(count(&owner).await, 0);
 }

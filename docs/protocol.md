@@ -73,7 +73,8 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   Files sent to the computer can only be downloaded by an owner.
 - `GET /api/transfers/{id}/zip` → every file as one uncompressed zip, with `Content-Length`, `Range` and `ETag`.
   `invalid` while files are still arriving.
-- `DELETE /api/transfers/{id}` → 204. The sender, the one device it is for, or an owner.
+- `DELETE /api/transfers/{id}` → 204. The sender, the one device it is for, or an owner. When everything was saved on the computer, it only
+  leaves the list of the side that asked: the sender, or the owners. Otherwise it stops, and its data is deleted, for everyone.
 
 Owner only:
 
