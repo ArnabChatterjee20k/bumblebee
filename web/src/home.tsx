@@ -158,30 +158,32 @@ function Incoming(props: {
 }) {
   const { waiting, direct, state, onHandled } = props;
   const [all, setAll] = useState(false);
-  // What waits for an answer comes first, and is never hidden.
-  const limit = waiting.filter(({ asks }) => asks).length + ACCEPTED_SHOWN;
+  // What waits for an answer is never hidden.
+  const extra = all ? [] : waiting.filter(({ asks }) => !asks).slice(ACCEPTED_SHOWN);
   return (
     <>
       <ul class="cards">
-        {(all ? waiting : waiting.slice(0, limit)).map((item) =>
-          "direct" in item ? (
-            <DirectCard key={item.key} transfer={item.direct} direct={direct} />
-          ) : (
-            state && (
-              <ReadyCard
-                key={item.key}
-                transfer={item.ready}
-                state={state}
-                onDownload={() => onHandled(item.key, "downloaded")}
-                onLater={() => onHandled(item.key, "later")}
-              />
-            )
-          ),
-        )}
+        {waiting
+          .filter((item) => !extra.includes(item))
+          .map((item) =>
+            "direct" in item ? (
+              <DirectCard key={item.key} transfer={item.direct} direct={direct} />
+            ) : (
+              state && (
+                <ReadyCard
+                  key={item.key}
+                  transfer={item.ready}
+                  state={state}
+                  onDownload={() => onHandled(item.key, "downloaded")}
+                  onLater={() => onHandled(item.key, "later")}
+                />
+              )
+            ),
+          )}
       </ul>
-      {!all && waiting.length > limit && (
+      {extra.length > 0 && (
         <button type="button" class="button quiet" onClick={() => setAll(true)}>
-          Show {waiting.length - limit} more
+          Show {extra.length} more
         </button>
       )}
     </>
