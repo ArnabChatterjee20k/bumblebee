@@ -5,13 +5,18 @@ import type { Direct, OutgoingFile } from "./direct";
 import { filesFromDrop } from "./files";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { useSettledPeers } from "./settled-peers";
 import {
   type Choice,
   COMPUTER,
   choose,
   currentChoice,
   defaultTarget,
+  earlierChoice,
+  findEarlier,
+  goesDirectly,
   listTargets,
+  rememberChoice,
   type Target,
 } from "./targets";
 import { ChooseButton, errorText } from "./ui";
@@ -33,8 +38,10 @@ function awayText({ target }: Choice, removed: boolean): string {
   return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
 
-export function SendPanel({ session, direct }: { session: Session | null; direct: Direct }) {
+export function SendPanel(props: { session: Session | null; direct: Direct }) {
+  const { session, direct } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
+  const [earlier] = useState(earlierChoice);
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -42,13 +49,15 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
   const id = useId();
 
   const state = session?.state ?? null;
-  const present = listTargets(state, direct.state.peers).filter(
+  const present = listTargets(state, useSettledPeers(session, direct.state.peers)).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
+  const again = chosen ?? (earlier && findEarlier(earlier, present)) ?? null;
   const current = currentChoice(
-    chosen,
+    again,
     present,
-    defaultTarget(present, onComputer()),
+    // Files meant for someone who can't be found again must not go to the computer instead.
+    earlier ? undefined : defaultTarget(present),
     session !== null,
   );
   const { choice = null, targets = present, ready = false, removed = false } = current ?? {};
@@ -58,14 +67,26 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
   useEffect(() => {
     // Not when something was tapped since this was drawn.
     setChosen((now) => (now === chosen ? choice : now));
+    // A device chosen before the computer listed it can only be remembered from now on.
+    if (chosen && choice && !choice.isDefault && target) rememberChoice(choice);
   }, [target?.key, target?.name, target?.peerId, choice?.position]);
+
+  const isDirect = choice !== null && goesDirectly(choice);
 
   // Once used, the choice of way stays on the screen, also when only one is possible right now.
   const showsWays =
     target?.recipient && (target.peerId || choice?.direct || target.key === waysUsedFor);
 
+  /**
+   * "Online, direct" on the screen is a choice of the way too. While the computer can't be asked it
+   * only means that the device is not listed yet.
+   */
+  const isOnlyDirect = ({ recipient }: Target) =>
+    recipient === null && (session === null || session.reachable);
+
   const pick = (option: Choice) => {
     setChosen(option);
+    rememberChoice(option);
     setProblem(null);
   };
 
@@ -86,9 +107,9 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
     // The device may have left while the files were being chosen.
     if (!ready) {
       setProblem(`Nothing was sent. When ${target.name} is back, choose the files again.`);
-    } else if (choice.direct && target.peerId) {
+    } else if (isDirect && target.peerId) {
       await direct.send(target.peerId, files).catch((error) => setProblem(errorText(error)));
-    } else if (!choice.direct && target.recipient) {
+    } else if (!isDirect && target.recipient) {
       session?.send(target.recipient, files);
     }
   };
@@ -108,7 +129,13 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       event.preventDefault();
       setDragging(false);
       if (removed) return send([]);
-      if (!target) return setProblem("Connect another device first, then drop your files.");
+      if (!target) {
+        return setProblem(
+          targets.length === 0
+            ? "Connect another device first, then drop your files."
+            : "Nothing was sent. Choose who gets the files, then drop them again.",
+        );
+      }
       if (!ready) return send([]);
       try {
         const { files, emptyFolders } = await filesFromDrop(event.dataTransfer.items);
@@ -148,7 +175,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
                 checked={option.key === target?.key}
                 aria-labelledby={`${id}-${option.key}`}
                 aria-describedby={`${id}-${option.key}-about`}
-                onChange={() => pick({ ...choose(option), position })}
+                onChange={() => pick({ ...choose(option, isOnlyDirect(option)), position })}
               />
               <span class={option.online ? "cell" : "cell offline"}>
                 <Icon name={option.kind} />
@@ -176,7 +203,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
                 ? "Goes into its folder. Nobody has to accept it."
                 : `${state?.computer} passes it on, now or later. You can close this page once it’s sent.`
             }
-            checked={!choice.direct}
+            checked={!isDirect}
             onChoose={() => pickWay({ ...choice, isDefault: false, direct: false })}
           />
           <Route
@@ -187,7 +214,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
                 ? "To the page open in its browser. Someone there has to accept it."
                 : "Straight to the other device. Keep this page open on both."
             }
-            checked={choice.direct}
+            checked={isDirect}
             onChoose={() => pickWay({ ...choice, isDefault: false, direct: true })}
           />
         </fieldset>
@@ -217,11 +244,27 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       <p class="away" aria-live="polite">
         {choice && !ready && awayText(choice, removed)}
       </p>
+      {targets.length > 0 && !removed && (
+        <p class="recipient" id={`${id}-recipient`}>
+          {target ? (
+            <>
+              To <strong>{target.name}</strong>
+              {showsWays && isDirect && ", directly"}
+            </>
+          ) : (
+            <>
+              First choose who gets the files.
+              {earlier && !chosen && ` It was ${earlier.name} before.`}
+            </>
+          )}
+        </p>
+      )}
       <div class="choose">
         <ChooseButton
           label="Choose files"
           class="button ink"
           disabled={!ready}
+          describedBy={`${id}-recipient`}
           onOpen={keepChoice}
           onChoose={send}
           onProblem={setProblem}
@@ -231,6 +274,7 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
           label="Choose folder"
           class="button ink"
           disabled={!ready}
+          describedBy={`${id}-recipient`}
           onOpen={keepChoice}
           onChoose={send}
           onProblem={setProblem}
@@ -243,8 +287,10 @@ export function SendPanel({ session, direct }: { session: Session | null; direct
       {dragging && (
         <div class="drop-zone" aria-hidden="true">
           <p>
-            {removed && "Choose who to send to first"}
-            {!target && !removed && "Connect another device first"}
+            {!target &&
+              (targets.length === 0
+                ? "Connect another device first"
+                : "First choose who gets the files")}
             {target && (ready ? `Drop to send to ${target.name}` : `${target.name} is not here`)}
           </p>
         </div>
