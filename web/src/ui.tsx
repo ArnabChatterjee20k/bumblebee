@@ -40,6 +40,8 @@ export function ChooseButton(props: {
   label: string;
   class?: string;
   disabled?: boolean;
+  /** The id of the text that says who gets the files. */
+  describedBy?: string;
   /** Before the browser's own window opens. */
   onOpen?: () => void;
   onChoose: (files: OutgoingFile[]) => void;
@@ -66,6 +68,7 @@ export function ChooseButton(props: {
         type="button"
         class={props.class ?? "button"}
         disabled={props.disabled}
+        aria-describedby={props.describedBy}
         onClick={() => {
           props.onOpen?.();
           input.current?.click();
