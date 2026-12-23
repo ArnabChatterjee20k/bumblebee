@@ -138,11 +138,11 @@ Both sides of a transfer know a key, `{"tag", "secret"}`, each part 32 random he
 
 What the receiver does with an offer:
 
-| `reconnect` | `proof` | |
-| --- | --- | --- |
-| no | right | The connection is back. An accepted transfer goes on, a cancelled one is answered with `cancel` |
-| yes | right | A new try by the same device. A running transfer goes on with the new key. Otherwise the person is asked, and what has arrived counts |
-| yes | none or wrong | Could be anyone, because the device id and the list of files are no secret. It is a transfer of its own: it neither ends another nor uses what has arrived |
+| `reconnect` | `proof`       |                                                                                                                                                            |
+| ----------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| no          | right         | The connection is back. An accepted transfer goes on, a cancelled one is answered with `cancel`                                                            |
+| yes         | right         | A new try by the same device. A running transfer goes on with the new key. Otherwise the person is asked, and what has arrived counts                      |
+| yes         | none or wrong | Could be anyone, because the device id and the list of files are no secret. It is a transfer of its own: it neither ends another nor uses what has arrived |
 
 A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`.
 
