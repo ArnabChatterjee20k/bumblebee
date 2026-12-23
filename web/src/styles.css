@@ -421,11 +421,16 @@ label {
   font-weight: 400;
 }
 
+.recipient {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
 .choose {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr));
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 8px;
 }
 
 .button.ink {
