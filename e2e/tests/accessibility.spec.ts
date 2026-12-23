@@ -62,7 +62,7 @@ test("files can be sent with the keyboard alone", async ({ pc, phone, scratch })
   await page.keyboard.press("Enter");
   await (await choosing).setFiles(photo);
   await expect(pc.transfer("photo.jpg")).toContainText("Every connected device can download it");
-  await expect(phone.transfer("photo.jpg")).toContainText(`From Browser on ${COMPUTER}`);
+  await expect(phone.transfer("photo.jpg")).toContainText(`Browser on ${COMPUTER} sent you`);
 });
 
 test("everything fits with text twice as large", async ({ phone, otherPhone, scratch }) => {
