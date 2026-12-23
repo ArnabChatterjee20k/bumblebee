@@ -62,6 +62,13 @@ export function freeName(name: string, taken: string[], random = Math.random()):
   return free[Math.floor(random * free.length)] ?? name;
 }
 
+/** As many characters as the computer keeps. */
+export const MAX_NAME = 40;
+
+/** A name from a link. Whole characters, because half of one can't be sent. */
+export const cleanName = (name: string): string =>
+  [...name.replace(/\p{Cc}/gu, "").trim()].slice(0, MAX_NAME).join("");
+
 /** The page is open on the computer that runs bumblebee. */
 export const onComputer = () => /^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(location.hostname);
 

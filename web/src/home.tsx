@@ -1,4 +1,4 @@
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, Ref } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
@@ -121,6 +121,7 @@ export function Home(props: {
           session={session}
           direct={direct}
           directSends={directSends}
+          section={incoming.below}
           saveDir={settings?.saveDir ?? null}
           waiting={waiting}
           handled={handled}
@@ -189,6 +190,7 @@ function Transfers(props: {
   session: Session | null;
   direct: Direct;
   directSends: ReturnType<typeof useDirectSends>;
+  section: Ref<HTMLElement>;
   saveDir: string | null;
   /** Shown at the top of the page, and not here again. */
   waiting: Waiting[];
@@ -291,7 +293,7 @@ function Transfers(props: {
   order.current = newestFirst(order.current, cards);
   const byKey = new Map(cards.map(({ key, card }) => [key, card]));
   return (
-    <section class="transfers" aria-label="Transfers">
+    <section ref={props.section} class="transfers" aria-label="Transfers" tabIndex={-1}>
       <h2>Transfers</h2>
       <Announcer spoken={spoken} />
       {cards.length === 0 && (

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { closeOnBack } from "./back-button";
+import { closeOnBack, skipClosedWindows } from "./back-button";
 
 /** The browser's history: going back takes a moment, and then the page is told. */
 let entries: unknown[];
@@ -50,4 +50,10 @@ test("a window opened right after another one was closed stays open", async () =
   expect(second).not.toHaveBeenCalled();
   undoSecond();
   await vi.waitFor(() => expect(entries).toHaveLength(1));
+});
+
+test("the entry of a window that is closed is left again", async () => {
+  entries.push({ window: true });
+  skipClosedWindows();
+  await vi.waitFor(() => expect(entries).toEqual([null]));
 });

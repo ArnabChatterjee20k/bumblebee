@@ -58,6 +58,7 @@ export function useIncoming(waiting: Waiting[]) {
   const [inView, setInView] = useState(true);
   const [settling, setSettling] = useState(false);
   const section = useRef<HTMLElement>(null);
+  const below = useRef<HTMLElement>(null);
   const touchedAt = useRef(Number.NEGATIVE_INFINITY);
   const shown = waiting.filter(({ key }) => placed.has(key));
   const keys = waiting.map(({ key }) => key).join();
@@ -87,10 +88,15 @@ export function useIncoming(waiting: Waiting[]) {
     return () => clearTimeout(timer);
   }, [keys, shownKeys]);
 
-  const settled = useRef(shownKeys);
+  const settled = useRef(shown);
   useLayoutEffect(() => {
-    if (settled.current === shownKeys) return;
-    settled.current = shownKeys;
+    const before = settled.current;
+    settled.current = shown;
+    if (before.map(({ key }) => key).join() === shownKeys) return;
+    // The button that was used is gone, and the keyboard would start at the top again.
+    if (shown.length < before.length && document.activeElement === document.body) {
+      (section.current ?? below.current)?.focus({ preventScroll: true });
+    }
     setSettling(true);
     const timer = setTimeout(() => setSettling(false), SETTLE_MS);
     return () => clearTimeout(timer);
@@ -124,5 +130,5 @@ export function useIncoming(waiting: Waiting[]) {
       section.current?.focus({ preventScroll: true });
     });
   };
-  return { shown, section, settling, bar: needsBar ? show : null };
+  return { shown, section, below, settling, bar: needsBar ? show : null };
 }

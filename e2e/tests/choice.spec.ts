@@ -162,3 +162,35 @@ test("a device chosen before the computer listed it is still chosen after a relo
   await pc.page.reload();
   await expect(radio).toBeChecked();
 });
+
+test("after a reload a choice that can't be found again never becomes the computer", async ({
+  pc,
+  phone,
+  server,
+  newDevice,
+}) => {
+  const nobody = async (before: string) => {
+    await phone.page.reload();
+    await expect(
+      phone.page.getByText(`First choose who gets the files. It was ${before}`),
+    ).toBeVisible();
+    await expect(phone.page.getByRole("radio", { checked: true })).toHaveCount(0);
+    await expect(chooseFiles(phone)).toBeDisabled();
+  };
+  const guest = await newDevice("phone", "Guest");
+  await guest.pair(server.address, PIN);
+  await phone.sendTo("Guest");
+  const row = (await pc.openSettings()).getByRole("listitem", { name: "Guest" });
+  await row.getByRole("button", { name: "Forget" }).click();
+  await row.getByRole("button", { name: "Forget it?" }).click();
+  await expect(phone.page.getByText("Guest was removed from the list.")).toBeVisible();
+  await nobody("Guest");
+
+  // Two devices with one name: the direct entries can't be told apart after a reload.
+  for (let i = 0; i < 2; i++) await (await newDevice("phone", "Maria")).pair(server.address, PIN);
+  await phone.page.locator(".target", { hasText: "Online, direct" }).first().click();
+  await expect(chooseFiles(phone)).toBeEnabled();
+  await nobody("Maria");
+  await phone.sendTo(COMPUTER);
+  await expect(chooseFiles(phone)).toBeEnabled();
+});

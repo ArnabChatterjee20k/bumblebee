@@ -190,18 +190,25 @@ export const defaultTarget = (targets: Target[]): Target | undefined =>
 
 const CHOICE_KEY = "bumblebee.recipient";
 
-/** Keeps the choice for a reload of this tab, unless it can't be found again for certain. */
-export function rememberChoice({ target, direct }: Choice): void {
-  // Peer ids change with every connection, and a name can belong to someone else by then.
-  if (target.recipient) {
-    sessionStorage.setItem(CHOICE_KEY, JSON.stringify({ key: target.key, direct }));
-  } else {
-    sessionStorage.removeItem(CHOICE_KEY);
-  }
+/** Who was chosen in this tab before it was reloaded. */
+export interface EarlierChoice {
+  /** Missing when it can't be found again for certain. */
+  key?: string;
+  name: string;
+  direct: boolean;
 }
 
-export function rememberedChoice(targets: Target[]): Choice | undefined {
-  const { key, direct } = JSON.parse(sessionStorage.getItem(CHOICE_KEY) ?? "{}");
-  const target = targets.find((option) => option.key === key);
-  return target && choose(target, direct);
+export function rememberChoice({ target, direct }: Choice): void {
+  const { name, recipient } = target;
+  // Peer ids change with every connection, and a name can belong to someone else by then.
+  const key = recipient ? target.key : undefined;
+  sessionStorage.setItem(CHOICE_KEY, JSON.stringify({ key, name, direct } satisfies EarlierChoice));
+}
+
+export const earlierChoice = (): EarlierChoice | null =>
+  JSON.parse(sessionStorage.getItem(CHOICE_KEY) ?? "null");
+
+export function findEarlier(earlier: EarlierChoice, targets: Target[]): Choice | undefined {
+  const target = targets.find(({ key }) => key === earlier.key);
+  return target && choose(target, earlier.direct);
 }

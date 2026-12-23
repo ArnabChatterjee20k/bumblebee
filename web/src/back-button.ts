@@ -1,5 +1,13 @@
-/** Settles once the browser is back at the entry below a window that was closed another way. */
+let isWindowOpen = false;
+/** Settles once the browser has gone back an entry, after this page asked for it. */
 let returned: Promise<void> = Promise.resolve();
+
+function goBack(): void {
+  returned = new Promise((resolve) => {
+    addEventListener("popstate", () => resolve(), { once: true });
+  });
+  history.back();
+}
 
 /** Makes the browser's Back button close a window instead of leaving the page. Returns what undoes it. */
 export function closeOnBack(close: () => void): () => void {
@@ -8,22 +16,30 @@ export function closeOnBack(close: () => void): () => void {
   const onBack = () => {
     removeEventListener("popstate", onBack);
     hasEntry = false;
+    isWindowOpen = false;
     close();
   };
   void returned.then(() => {
     if (!isOpen) return;
-    // After a reload the entry of a window that was open is still there.
-    if (!history.state?.window) history.pushState({ window: true }, "");
+    history.pushState({ window: true }, "");
     hasEntry = true;
+    isWindowOpen = true;
     addEventListener("popstate", onBack);
   });
   return () => {
     isOpen = false;
     if (!hasEntry) return;
     removeEventListener("popstate", onBack);
-    returned = new Promise((resolve) => {
-      addEventListener("popstate", () => resolve(), { once: true });
-    });
-    history.back();
+    isWindowOpen = false;
+    goBack();
   };
+}
+
+/** After a reload or Forward, the entry of a window that is closed would make Back do nothing. */
+export function skipClosedWindows(): void {
+  const skip = () => {
+    if (history.state?.window && !isWindowOpen) goBack();
+  };
+  skip();
+  addEventListener("popstate", skip);
 }

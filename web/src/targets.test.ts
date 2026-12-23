@@ -5,11 +5,12 @@ import {
   choose,
   currentChoice,
   defaultTarget,
+  earlierChoice,
+  findEarlier,
   follow,
   goesDirectly,
   listTargets,
   rememberChoice,
-  rememberedChoice,
 } from "./targets";
 
 beforeEach(() => {
@@ -22,6 +23,11 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+const rememberedChoice = (targets: ReturnType<typeof listTargets>) => {
+  const earlier = earlierChoice();
+  return earlier ? findEarlier(earlier, targets) : undefined;
+};
 
 const device = (id: string, name: string, online = true) => ({ id, name, owner: false, online });
 const peer = (id: string, name: string): Peer => ({ id, name, nearby: true, paired: false });
@@ -184,4 +190,5 @@ test("a device known by its name only is not chosen again", () => {
   rememberChoice(pick(listTargets(state(device("d1", "Ravi")), []), "Ravi"));
   rememberChoice(pick(targets, "Phone"));
   expect(rememberedChoice(targets)).toBeUndefined();
+  expect(earlierChoice()?.name).toBe("Phone");
 });

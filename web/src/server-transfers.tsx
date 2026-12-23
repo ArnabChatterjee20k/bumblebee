@@ -68,9 +68,10 @@ export function UploadCard(props: {
   const { status, transfer } = upload;
   const [problem, setProblem] = useState<string | null>(null);
   const remove = async () => {
-    session.dismiss(upload);
     await upload.cancel().catch(() => {});
+    // Only now, or the computer still lists it and it would come back for a moment.
     await session.refresh();
+    session.dismiss(upload);
   };
   const ended = status === "done" || status === "cancelled";
   const files = upload.files;

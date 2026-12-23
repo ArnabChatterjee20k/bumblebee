@@ -1,7 +1,11 @@
+import { useState } from "preact/hooks";
 import { linkWithName } from "./address-link";
 import type { ServerState } from "./api";
 import { computerAddress } from "./computer-address";
 import { Dialog, FieldForm } from "./ui";
+
+const OPENED =
+  "Opened in a new tab. If nothing answers there, come back here and check the address.";
 
 /** Any computer that runs bumblebee can pass files on. Choosing one opens its page. */
 export function ChooseComputer(props: {
@@ -11,6 +15,7 @@ export function ChooseComputer(props: {
   nearby: ServerState["nearby"];
   onClose: () => void;
 }) {
+  const [opened, setOpened] = useState<string | null>(null);
   // Names and addresses are whatever other machines on the network announce.
   const others = props.nearby.flatMap(({ name, url }) => {
     const address = computerAddress(url);
@@ -38,6 +43,9 @@ export function ChooseComputer(props: {
             <a
               class="button"
               href={linkWithName(address, props.ownName)}
+              target="_blank"
+              rel="noopener"
+              onClick={() => setOpened(name)}
               aria-label={`Use ${name}`}
             >
               Use
@@ -45,6 +53,10 @@ export function ChooseComputer(props: {
           </li>
         ))}
       </ul>
+      <p class="hint untrusted" role="status">
+        {opened &&
+          `${opened} opened in a new tab. If nothing answers there, bumblebee no longer runs on it.`}
+      </p>
       {others.length === 0 && (
         <p class="hint">
           No other computer found on this network. To add one, run <code>bumblebee serve</code> on
@@ -56,7 +68,7 @@ export function ChooseComputer(props: {
           label="Or type its address"
           hint="It’s shown where bumblebee runs, like 192.168.1.5:7878."
           action="Open"
-          done="Opened in a new tab. If nothing answers there, come back here and check the address."
+          done={OPENED}
           maxLength={260}
           onSubmit={(text) => {
             const address = computerAddress(text);

@@ -12,10 +12,11 @@ import {
   choose,
   currentChoice,
   defaultTarget,
+  earlierChoice,
+  findEarlier,
   goesDirectly,
   listTargets,
   rememberChoice,
-  rememberedChoice,
   type Target,
 } from "./targets";
 import { ChooseButton, errorText } from "./ui";
@@ -44,6 +45,7 @@ export function SendPanel(props: {
 }) {
   const { session, direct, onSendDirectly } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
+  const [earlier] = useState(earlierChoice);
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -54,10 +56,12 @@ export function SendPanel(props: {
   const present = listTargets(state, useSettledPeers(session, direct.state.peers)).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
+  const again = chosen ?? (earlier && findEarlier(earlier, present)) ?? null;
   const current = currentChoice(
-    chosen ?? rememberedChoice(present) ?? null,
+    again,
     present,
-    defaultTarget(present),
+    // Files meant for someone who can't be found again must not go to the computer instead.
+    earlier ? undefined : defaultTarget(present),
     session !== null,
   );
   const { choice = null, targets = present, ready = false, removed = false } = current ?? {};
@@ -246,7 +250,10 @@ export function SendPanel(props: {
               {showsWays && isDirect && ", directly"}
             </>
           ) : (
-            "First choose who gets the files."
+            <>
+              First choose who gets the files.
+              {earlier && !chosen && ` It was ${earlier.name} before.`}
+            </>
           )}
         </p>
       )}

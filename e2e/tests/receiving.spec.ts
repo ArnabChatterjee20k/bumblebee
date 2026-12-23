@@ -81,3 +81,37 @@ test("the page does not move under a finger, and a bar says what is there", asyn
   await expect(download).toBeInViewport({ ratio: 1 });
   await expect(bar).toHaveCount(0);
 });
+
+test("two tabs agree on what was downloaded or put off", async ({
+  phone,
+  otherPhone,
+  server,
+  scratch,
+}) => {
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  for (const name of ["one.txt", "two.txt"])
+    await phone.chooseFiles(await makeFile(scratch, name, 9));
+  const tab = await otherPhone.page.context().newPage();
+  await tab.goto(server.address);
+  const inTab = tab.getByRole("region", { name: "For you" }).getByRole("listitem");
+  await expect(inTab).toHaveCount(2);
+  const first = forYou(otherPhone).getByRole("listitem", { name: "one.txt" });
+  await otherPhone.download(first.getByRole("link", { name: "Download" }));
+  await expect(inTab).toHaveCount(1);
+  await inTab.getByRole("button", { name: "Not now" }).click();
+  await expect(forYou(otherPhone)).toHaveCount(0);
+  await otherPhone.page.reload();
+  await expect(otherPhone.transfer("two.txt")).toBeVisible();
+  await expect(forYou(otherPhone)).toHaveCount(0);
+});
+
+test("the keyboard stays where it was after Not now", async ({ phone, otherPhone, scratch }) => {
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  for (const name of ["one.txt", "two.txt"])
+    await phone.chooseFiles(await makeFile(scratch, name, 9));
+  await expect(forYou(otherPhone).getByRole("listitem")).toHaveCount(2);
+  await forYou(otherPhone).getByRole("button", { name: "Not now" }).first().press("Enter");
+  await expect(forYou(otherPhone)).toBeFocused();
+  await forYou(otherPhone).getByRole("button", { name: "Not now" }).press("Enter");
+  await expect(otherPhone.page.getByRole("region", { name: "Transfers" })).toBeFocused();
+});

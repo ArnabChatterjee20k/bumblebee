@@ -93,6 +93,13 @@ input {
   overflow-wrap: anywhere;
 }
 
+/* A name written from right to left must not turn the words around it. */
+.untrusted,
+.card-title span,
+strong {
+  unicode-bidi: isolate;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -305,7 +312,8 @@ label {
   pointer-events: none;
 }
 
-.incoming {
+.incoming,
+.transfers {
   scroll-margin: 16px;
   outline: none;
 }
