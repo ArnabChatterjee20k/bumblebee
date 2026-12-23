@@ -1,5 +1,3 @@
-use std::io;
-
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -11,8 +9,12 @@ pub enum ApiError {
     Unauthorized,
     WrongPin,
     Forbidden(&'static str),
-    TooManyAttempts { retry_after: u64 },
+    TooManyAttempts {
+        retry_after: u64,
+    },
     Invalid(String),
+    /// The rest of a request did not arrive in time. Trying again can help, unlike with `Invalid`.
+    TooSlow,
     Store(bumblebee_core::Error),
 }
 
@@ -47,15 +49,20 @@ impl IntoResponse for ApiError {
                 "Too many tries. Wait a minute and try again.".to_string(),
             ),
             ApiError::Invalid(why) => (StatusCode::BAD_REQUEST, "invalid", why.clone()),
+            ApiError::TooSlow => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "too_slow",
+                "The connection stood still for too long. Try again.".to_string(),
+            ),
             ApiError::Store(error) => {
                 let (status, code) = match error {
                     Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
-                    Error::Io(e) if e.kind() == io::ErrorKind::NotFound => {
-                        (StatusCode::NOT_FOUND, "not_found")
-                    }
                     Error::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid"),
                     Error::ChecksumMismatch => {
                         (StatusCode::UNPROCESSABLE_ENTITY, "checksum_mismatch")
+                    }
+                    Error::SaveFolderMissing(_) => {
+                        (StatusCode::SERVICE_UNAVAILABLE, "save_folder_missing")
                     }
                     Error::DiskFull => (StatusCode::INSUFFICIENT_STORAGE, "disk_full"),
                     _ => {
