@@ -90,13 +90,28 @@ export function ChooseButton(props: {
 }
 
 const CONFIRM_MS = 5000;
+/** With an explanation to read. */
+const EXPLAINED_CONFIRM_MS = 15_000;
+
+const scrollIntoView = (element: Element | null) => element?.scrollIntoView({ block: "nearest" });
 
 /** Asks once more, in place, before something that cannot be undone. */
-export function ConfirmButton(props: { label: string; question: string; onConfirm: () => void }) {
+export function ConfirmButton(props: {
+  label: string;
+  question: string;
+  /** What it does to files. Shown with the question. */
+  explanation?: string;
+  onConfirm: () => void;
+}) {
+  const { explanation } = props;
+  const explanationId = useId();
   const [asking, setAsking] = useState(false);
   useEffect(() => {
     if (!asking) return;
-    const timer = setTimeout(() => setAsking(false), CONFIRM_MS);
+    const timer = setTimeout(
+      () => setAsking(false),
+      explanation ? EXPLAINED_CONFIRM_MS : CONFIRM_MS,
+    );
     return () => clearTimeout(timer);
   }, [asking]);
   return (
@@ -104,6 +119,7 @@ export function ConfirmButton(props: { label: string; question: string; onConfir
       <button
         type="button"
         class={asking ? "button danger" : "button quiet"}
+        aria-describedby={asking && explanation ? explanationId : undefined}
         onClick={() => {
           setAsking(!asking);
           if (asking) props.onConfirm();
@@ -115,6 +131,11 @@ export function ConfirmButton(props: { label: string; question: string; onConfir
         <button type="button" class="button" onClick={() => setAsking(false)}>
           No
         </button>
+      )}
+      {asking && explanation && (
+        <small class="hint" id={explanationId} role="status" ref={scrollIntoView}>
+          {explanation}
+        </small>
       )}
     </span>
   );
