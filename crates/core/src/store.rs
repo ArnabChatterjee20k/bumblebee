@@ -380,7 +380,9 @@ impl Store {
             .map(|f| paths::clean(&f.path, cfg!(windows)))
             .collect::<Result<Vec<_>>>()?;
         let fingerprint = fingerprint(sender, recipient, files);
-        let id = self.find_or_insert(sender, recipient, files, &cleaned, &fingerprint)?;
+        let id = self
+            .find_or_insert(sender, recipient, files, &cleaned, &fingerprint)
+            .map_err(|e| self.explain(e))?;
         self.finish_leftovers(&id)?;
         self.transfer(&id)
     }
@@ -591,6 +593,11 @@ impl Store {
 
     /// Stores chunks. Sending a chunk twice is harmless, so senders can simply retry.
     pub fn receive(&self, transfer: &str, frames: &[Frame<'_>]) -> Result<()> {
+        self.store_chunks(transfer, frames)
+            .map_err(|e| self.explain(e))
+    }
+
+    fn store_chunks(&self, transfer: &str, frames: &[Frame<'_>]) -> Result<()> {
         if !frames.iter().all(Frame::is_intact) {
             return Err(Error::ChecksumMismatch);
         }
@@ -665,6 +672,19 @@ impl Store {
             self.clear_incoming_if_done(&db, transfer)?;
         }
         Ok(())
+    }
+
+    /// Without the save folder everything fails in some way; say that instead.
+    fn explain(&self, error: Error) -> Error {
+        let is_storage = matches!(error, Error::Io(_) | Error::Database(_));
+        if !is_storage || self.state_dir.join("incoming").is_dir() {
+            return error;
+        }
+        let name = self
+            .save_dir
+            .file_name()
+            .unwrap_or(self.save_dir.as_os_str());
+        Error::SaveFolderMissing(name.to_string_lossy().into_owned())
     }
 
     fn write_part(&self, transfer: &str, frame: &Frame<'_>) -> std::io::Result<()> {
