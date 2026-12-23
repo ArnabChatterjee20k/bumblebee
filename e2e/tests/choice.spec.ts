@@ -127,3 +127,20 @@ test("the chosen row looks the same with the mouse on it", async ({ pc, phone })
   await row.hover();
   expect(await background()).toBe(without);
 });
+
+test("the choice is still there after a reload, and nobody is chosen on the computer before", async ({
+  pc,
+  phone,
+  otherPhone,
+}) => {
+  await expect(pc.page.getByRole("radio", { name: phone.name })).toBeVisible();
+  await expect(pc.page.getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(pc.page.getByText("First choose who gets the files.")).toBeVisible();
+  await expect(chooseFiles(pc)).toBeDisabled();
+
+  await pc.sendTo(otherPhone.name, "Directly");
+  await expect(chooseFiles(pc)).toHaveAccessibleDescription(`To ${otherPhone.name}, directly`);
+  await pc.page.reload();
+  await expect(pc.page.getByRole("radio", { name: otherPhone.name })).toBeChecked();
+  await expect(pc.page.getByRole("radio", { name: "Directly" })).toBeChecked();
+});

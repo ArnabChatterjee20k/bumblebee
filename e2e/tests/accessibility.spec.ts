@@ -62,5 +62,26 @@ test("files can be sent with the keyboard alone", async ({ pc, phone, scratch })
   await page.keyboard.press("Enter");
   await (await choosing).setFiles(photo);
   await expect(pc.transfer("photo.jpg")).toContainText("Every connected device can download it");
-  await expect(phone.transfer("photo.jpg")).toContainText(`From Browser on ${COMPUTER}`);
+  await expect(phone.transfer("photo.jpg")).toContainText(`Browser on ${COMPUTER} sent you`);
+});
+
+test("everything fits with text twice as large", async ({ phone, otherPhone, scratch }) => {
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "photo.jpg", 1000));
+  const { page } = otherPhone;
+  await expect(page.getByRole("button", { name: "Accept" })).toBeVisible();
+  // Whatever is wider than the screen is reported by the checks on every page.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  for (const dialog of ["Add device", "Settings", "Change computer"]) {
+    const button = page.getByRole("button", { name: dialog });
+    await button.scrollIntoViewIfNeeded();
+    const box = await button.boundingBox();
+    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(360);
+    await button.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
 });

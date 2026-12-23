@@ -1,0 +1,83 @@
+import type { Device } from "../support/device";
+import { makeFile, makeFiles } from "../support/files";
+import { expect, test } from "../support/test";
+
+const forYou = ({ page }: Device) => page.getByRole("region", { name: "For you" });
+
+test("what arrives is on the screen at once, with its button", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const { page } = otherPhone;
+  await page.setViewportSize({ width: 360, height: 640 });
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
+  await expect(forYou(otherPhone)).toContainText(`${phone.name} sent you beach.mp4`);
+  const download = forYou(otherPhone).getByRole("link", { name: "Download", exact: true });
+  await expect(download).toBeInViewport({ ratio: 1 });
+  await expect(page).toHaveTitle(`(1) ${phone.name} sent you beach.mp4`);
+  await expect(page.getByRole("status").first()).toHaveText(`${phone.name} sent you beach.mp4`);
+
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "sunset.mp4", 1000));
+  const accept = forYou(otherPhone).getByRole("button", { name: "Accept" });
+  await expect(accept).toBeInViewport({ ratio: 1 });
+  await expect(page).toHaveTitle(`(2) ${phone.name} wants to send you sunset.mp4`);
+});
+
+test("a downloaded file moves down and says where it is, also after a reload", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const photos = await makeFiles(scratch, { "a.jpg": 1000, "b.jpg": 1000 });
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(photos);
+  const top = forYou(otherPhone);
+  await otherPhone.download(top.getByRole("link", { name: "Download all (.zip)" }));
+  await expect(top).toHaveCount(0);
+  await phone.chooseFiles(await makeFile(scratch, "later.txt", 10));
+  await top.getByRole("button", { name: "Not now" }).click();
+  await expect(top).toHaveCount(0);
+
+  await otherPhone.page.reload();
+  const card = otherPhone.transfer("a.jpg and 1 more");
+  await expect(card).toContainText("In this phone’s Downloads as “a.jpg and 1 more.zip”");
+  await expect(card.getByRole("link", { name: "Download again" })).toBeVisible();
+  await expect(otherPhone.transfer("later.txt")).toContainText("Ready to download");
+  await expect(top).toHaveCount(0);
+  await expect(otherPhone.page).toHaveTitle("bumblebee");
+});
+
+test("the page does not move under a finger, and a bar says what is there", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const { page } = otherPhone;
+  const chooseFiles = page.getByRole("button", { name: "Choose files" });
+  const before = await chooseFiles.boundingBox();
+  await page.evaluate(() => {
+    const touching = setInterval(() => document.body.dispatchEvent(new Event("pointerdown")), 100);
+    Object.assign(window, { liftFinger: () => clearInterval(touching) });
+  });
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
+  const bar = page.getByRole("button", { name: `${phone.name} sent you beach.mp4 Show` });
+  await expect(bar).toBeVisible();
+  // Longer than the page waits after the last touch.
+  await page.waitForTimeout(2000);
+  await expect(forYou(otherPhone)).toHaveCount(0);
+  expect(await chooseFiles.boundingBox()).toEqual(before);
+
+  await page.evaluate(() => (window as unknown as { liftFinger: () => void }).liftFinger());
+  await expect(forYou(otherPhone)).toBeVisible();
+  await expect(bar).toHaveCount(0);
+
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await bar.click();
+  const download = forYou(otherPhone).getByRole("link", { name: "Download", exact: true });
+  await expect(download).toBeInViewport({ ratio: 1 });
+  await expect(bar).toHaveCount(0);
+});
