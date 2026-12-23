@@ -55,6 +55,18 @@ export class Store {
     return this.write(["rooms"], (store) => store("rooms").put(room));
   }
 
+  markUsed(met: Set<string>): Promise<void> {
+    return this.write(["rooms"], (store) => {
+      const rooms = store("rooms");
+      const request: IDBRequest<Room[]> = rooms.getAll();
+      request.onsuccess = () => {
+        for (const room of request.result) {
+          if (!room.used && met.has(room.room)) rooms.put({ ...room, used: true });
+        }
+      };
+    });
+  }
+
   deleteRooms(rooms: string[]): Promise<void> {
     return this.write(["rooms"], (store) => {
       for (const room of rooms) store("rooms").delete(room);

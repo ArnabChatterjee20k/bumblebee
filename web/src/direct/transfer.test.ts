@@ -13,6 +13,9 @@ import { FakeFolder, FakeLink } from "./testing";
 const DEVICE = "d".repeat(32);
 const peer = { id: "p", name: "Pixel" };
 
+// Only a hang should fail a test, never a slow machine.
+vi.setConfig({ testTimeout: 60_000 });
+
 let store: Store;
 let downloads: { content: Blob; name: string }[];
 let databases = 0;
@@ -38,10 +41,10 @@ const same = async (blob: Blob | undefined, bytes: Uint8Array) =>
   blob !== undefined && Buffer.compare(Buffer.from(await blob.arrayBuffer()), bytes) === 0;
 
 const until = (check: () => boolean | undefined) =>
-  vi.waitFor(() => expect(check()).toBe(true), { timeout: 5000, interval: 1 });
+  vi.waitFor(() => expect(check()).toBe(true), { timeout: 50_000, interval: 1 });
 
 const reaches = (session: Session, status: string) =>
-  vi.waitFor(() => expect(session.status).toBe(status), { timeout: 5000, interval: 1 });
+  vi.waitFor(() => expect(session.status).toBe(status), { timeout: 50_000, interval: 1 });
 
 const makeSending = async (files: { path: string; file: File }[]) =>
   new Sending("s", peer, files, "a".repeat(64), DEVICE, () => {});

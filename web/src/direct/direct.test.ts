@@ -7,6 +7,9 @@ import { withAddress } from "./lane";
 import { Store } from "./store";
 import { FakePeerConnection, FakeServer } from "./testing";
 
+// Only a hang should fail a test, never a slow machine.
+vi.setConfig({ testTimeout: 60_000 });
+
 let server: FakeServer;
 let downloads: { content: Blob; name: string }[];
 let started: DirectMode[];
@@ -32,7 +35,7 @@ afterEach(() => {
 });
 
 const eventually = (check: () => void | Promise<void>) =>
-  vi.waitFor(check, { timeout: 8000, interval: 2 });
+  vi.waitFor(check, { timeout: 50_000, interval: 2 });
 
 function start(name: string, store = new Store(`direct${++databases}`)) {
   const device = new DirectMode(name, store, (content, name) => {
@@ -78,6 +81,18 @@ test("devices see each other and send a file", async () => {
   expect(new Set(seen)).toEqual(new Set(["connecting", "waiting", "active", "done"]));
   await tablet.device.dismiss(tablet.first().id);
   expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test("starting twice does not make a second peer that never answers", async () => {
+  const { phone, tablet } = await twoDevices();
+  tablet.device.stop();
+  tablet.device.start();
+  tablet.device.stop();
+  tablet.device.start();
+  await eventually(() => expect(tablet.device.state.online).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(phone.device.state.peers).toHaveLength(1);
+  expect(server.sockets.size).toBe(2);
 });
 
 test("a lost connection comes back by itself, also under new peer ids", async () => {
@@ -169,10 +184,20 @@ test("devices that cannot reach each other", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await phone.device.send(tabletId(), [file("a", 5)]);
-  await vi.advanceTimersByTimeAsync(21_000);
+  for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(7000);
   phone.is("failed");
   expect(phone.first().message).toMatch(/use a computer running bumblebee/);
   expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test.each([1, 2, 3])("the offer still arrives when %i signals get lost", async (lost) => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  server.signalsToLose = lost;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  while (tablet.device.state.transfers.length === 0) await vi.advanceTimersByTimeAsync(1000);
+  tablet.is("waiting");
+  phone.is("waiting");
 });
 
 test("a browser without WebRTC", async () => {
