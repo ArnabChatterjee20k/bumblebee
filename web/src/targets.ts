@@ -22,7 +22,16 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
   const pageOf = (device: string) => peers.find((peer) => peer.device === device);
   const inUse = peers.filter((peer) => !peer.device || pageOf(peer.device) === peer);
   if (!state) return tellApart(inUse.map(directTarget));
-  const others = state.devices.filter((device) => device.id !== state.me.id);
+  // A page that opens is known here a moment before the computer lists its device.
+  const listed = new Set(state.devices.map(({ id }) => id)).add(state.me.id);
+  const justOpened = inUse.flatMap(({ device, name }) =>
+    device && !listed.has(device) ? [{ id: device, name, owner: false, online: true }] : [],
+  );
+  // In the order of the computer's list, so that no row moves when it is listed.
+  const place = ({ name, id }: { name: string; id: string }) => `${name}\n${id}`;
+  const others = [...state.devices, ...justOpened]
+    .filter(({ id }) => id !== state.me.id)
+    .sort((a, b) => (place(a) < place(b) ? -1 : 1));
   // The page open on the computer itself is not a second place to send to.
   const owners = others.filter((device) => device.owner);
   const onComputer = owners.find(({ id }) => pageOf(id)) ?? owners[0];
@@ -56,15 +65,7 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
     peerId: null,
     online: true,
   };
-  // A page that opens is known here before the computer lists its device.
-  const listed = new Set(state.devices.map(({ id }) => id)).add(state.me.id);
-  const justOpened = inUse.filter(({ device }) => !device || !listed.has(device));
-  return tellApart([
-    computer,
-    ...devices,
-    ...justOpened.map(directTarget),
-    ...(devices.length > 0 ? [everyone] : []),
-  ]);
+  return tellApart([computer, ...devices, ...(devices.length > 0 ? [everyone] : [])]);
 }
 
 export const COMPUTER = "computer";

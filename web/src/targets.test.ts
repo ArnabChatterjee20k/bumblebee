@@ -79,8 +79,11 @@ test("a device that just opened its page is there before the computer lists it",
   const tabs = [peer("p2", "Tablet", "d1"), peer("p1", "Tablet", "d1")];
   expect(summary(listTargets(state(), tabs))).toEqual([
     ["laptop", true, null],
-    ["Tablet", false, "p2"],
+    ["Tablet", true, "p2"],
+    ["Everyone", true, null],
   ]);
+  const twins = listTargets(state(device("d2", "Tablet")), tabs);
+  expect(twins.map(({ name }) => name)).toEqual(["laptop", "Tablet #D1", "Tablet #D2", "Everyone"]);
 });
 
 test("another tab of this device is not a choice", () => {
