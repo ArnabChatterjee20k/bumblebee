@@ -36,6 +36,8 @@ export interface ServerState {
   devices: Device[];
   transfers: Transfer[];
   nearby: { name: string; url: string }[];
+  /** Why this computer can save nothing right now. Only its owner is told. */
+  saveProblem: string | null;
 }
 
 export interface Settings {

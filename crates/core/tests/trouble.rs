@@ -143,6 +143,8 @@ fn a_list_may_not_claim_more_than_the_limit() {
     begin(&store, &[meta("a", largest)]);
 }
 
+// Windows does not let a folder that is in use be moved.
+#[cfg(unix)]
 #[test]
 fn a_save_folder_that_went_away_is_named() {
     let dir = tempfile::tempdir().unwrap();
