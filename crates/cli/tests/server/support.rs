@@ -64,10 +64,7 @@ impl Server {
         let owner_link = after("On this computer:").unwrap_or_default();
         let (url, owner_token) = match owner_link.split_once("/#owner=") {
             Some((url, token)) => (url.to_string(), token.to_string()),
-            None => {
-                let url = after("devices on ").expect("no address was printed");
-                (url.replace("0.0.0.0", "127.0.0.1"), String::new())
-            }
+            None => (owner_link, String::new()),
         };
         let join_link = after("On another device:").unwrap_or_default();
         Self {
@@ -91,6 +88,12 @@ impl Server {
     pub fn interrupt(&mut self) -> std::process::ExitStatus {
         let id = self.child.id().to_string();
         Command::new("kill").args(["-INT", &id]).status().unwrap();
+        self.child.wait().unwrap()
+    }
+
+    /// Waits until it ends by itself.
+    #[cfg(unix)]
+    pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()
     }
 
