@@ -1,0 +1,78 @@
+# Hosting the introducer
+
+`bumblebee introduce` serves the page and helps two devices find each other. With it on a public address, two phones can send
+files to each other with nothing installed and no computer running.
+
+**It never sees files.** They go directly from device to device over the local network, encrypted. The server passes on a few
+small messages while two devices connect: device names, room names and connection details. It keeps them in memory
+only and stores nothing.
+
+At home you don't need this: `bumblebee serve` introduces devices too.
+
+## You need https
+
+Without it, browsers warn about the page and switch off some features, such as saving into a folder you choose. So: a container
+host that gives you https, or your own machine with Caddy in front.
+
+It needs very little: one small instance, no disk, no database. **Run exactly one instance.** Devices connected to different
+instances don't see each other.
+
+## On a container host
+
+Any host that builds a `Dockerfile` and allows WebSockets will do.
+
+- Source: this repository, with its `Dockerfile`. It listens on port **8080**.
+- Extra argument (often called "command" or "args"): `--trust-proxy`, because these hosts put a proxy in front.
+- Instances: 1, not scaling. If the host puts idle apps to sleep, the first visit takes a moment.
+- Health check: `GET /api/info`.
+- WebSocket or idle timeout: as long as the host allows.
+
+## On your own machine, with Caddy
+
+Point a domain at the machine and open ports 80 and 443.
+
+```bash
+git clone https://github.com/ArnabChatterjee20k/bumblebee
+cd bumblebee
+docker build -t bumblebee .
+docker run -d --name bumblebee --restart unless-stopped -p 127.0.0.1:8080:8080 bumblebee --trust-proxy
+```
+
+`/etc/caddy/Caddyfile`:
+
+```
+send.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+`sudo systemctl reload caddy`, and open `https://send.example.com`. Caddy gets the certificate and handles WebSockets by itself.
+
+Without Docker, run `bumblebee introduce --port 8080 --bind 127.0.0.1 --trust-proxy` from a systemd service.
+
+## `--trust-proxy`
+
+Devices with the same public address are shown to each other as nearby. Behind a proxy, all connections seem to come from the
+proxy. `--trust-proxy` takes the address from the `X-Forwarded-For` header instead.
+
+- **Behind a proxy: use it.** Otherwise everybody in the world looks like they are on the same network, and strangers show
+  up as nearby.
+- **Without a proxy: never.** Anyone could write that header and appear to be on your network.
+
+Other proxies must set `X-Forwarded-For`, pass WebSockets on, and keep idle connections open for at least a few minutes.
+
+## Good to know
+
+- Some mobile providers and offices put many people behind one public address. They may see each other's device names under
+  nearby. Nothing is received without the other person accepting it.
+- Both devices have to be able to reach each other: usually the same Wi-Fi, and not a guest network that separates its users.
+- Chrome may ask whether the site may reach devices on your local network. That is needed: allow it.
+
+## Check that it works
+
+```bash
+curl https://send.example.com/api/info
+```
+
+should answer with `"mode":"introducer"`. Then open the page on two phones on the same Wi-Fi: they should see each other within a few
+seconds.

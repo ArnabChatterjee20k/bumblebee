@@ -44,6 +44,7 @@ One binary, one web app:
 - `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}]}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner.
+- `PUT /api/me` `{"name"}` → `Device`. Renames this device; the name is cleaned as when pairing.
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
   **Beginning is also resuming:** the same files from the same device to the same recipient give back the

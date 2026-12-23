@@ -1,0 +1,51 @@
+# Why it is built this way
+
+[protocol.md](protocol.md) says exactly how the two sides talk. This page says why.
+
+```
+ server way                                  direct way
+
+ phone ──http──▶ bumblebee ──http──▶ PC      phone ◀──────WebRTC──────▶ phone
+ (page)          (keeps files)       (page)     \                        /
+                                                 ──▶ bumblebee introduces ──▶ then steps aside
+```
+
+**One binary that contains the page.** Nothing to install on the phone, no second process, no setup. The page and the server
+always have the same version, so they can't disagree about the protocol.
+
+**Two ways, because each does what the other can't.** Through the server, sender and receiver don't have to be there at the
+same time, big files go straight to disk, and the phone can use its normal downloads. Directly, no computer has to hold the
+files, and two phones are enough. Browsers can't find each other by themselves, so someone has to introduce them. That
+is a few small messages, and a server that only does that (`bumblebee introduce`) is easy to host and never sees a file.
+
+**Files are cut into 8 MiB pieces with a checksum.** Each piece can be sent, checked, stored and repeated by itself. That
+gives resuming, pausing and several connections at once with one mechanism. 8 MiB is large enough that the overhead doesn't
+matter on fast Wi-Fi, and small enough to lose little when the connection drops. Small files share a request, so a thousand
+photos don't become a thousand requests.
+
+**Beginning is resuming.** The sender says what it wants to send, and the answer lists the pieces that are missing. For a new
+transfer that is all of them. There is no separate resume to forget or get wrong: reload, choose the same files again, and it
+goes on. The page has to ask for the files again because a browser forgets them when it is reloaded.
+
+**The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
+pieces themselves. A file gets its final name only when it is complete.
+
+**The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
+chosen over the newer private file system because it works on plain http, which is what a phone uses to open
+`http://192.168.…`. The stored pieces are themselves the record of what arrived, so data and progress can't disagree. The
+cost: for a moment, a received file needs space twice, in the browser and in the downloads.
+
+**No STUN and no TURN.** These servers help devices in different networks connect. We don't want files to leave the local
+network, so there are none, and no outside company learns that you are sending something. The cost: if the two devices
+can't reach each other, as in guest Wi-Fi that separates its users, direct mode doesn't work.
+
+**A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
+happen to be there, and tries are limited. Direct mode is always encrypted by the browser. Both people can compare a
+six-digit number to be sure nobody sits in between, not even the server that introduced them.
+
+## Where things are
+
+- `crates/core`: pieces, paths, storage and resuming. Knows nothing about the network, so it can be tested hard on its own.
+- `crates/cli`: the server, finding other servers, and the command line.
+- `web`: the page. `web/src/direct` is direct mode; the rest of the page uses only its `index.ts`.
+- `e2e`: browsers against the real binary.

@@ -1,1 +1,146 @@
 # bumblebee
+
+Send files and folders between your phone, your PC and other phones, over your own Wi-Fi. No account, no cloud, no app on
+the phone: it uses the browser.
+
+- Any kind of file, any size, whole folders with their structure.
+- Pause, resume, and pick up where it stopped after a reload, a locked phone or a lost connection.
+- Every piece is checked when it arrives. Files that are already there are never overwritten.
+
+## Install
+
+You need it on one computer. It is a single program for Linux, macOS and Windows.
+
+**Ready to use:** download the file for your system from the
+[releases](https://github.com/ArnabChatterjee20k/bumblebee/releases), unpack it, and put `bumblebee` somewhere in your `PATH`.
+On macOS, allow it once under Privacy & Security, or run `xattr -d com.apple.quarantine bumblebee`.
+
+**From source**, with Rust 1.89+, a C compiler and Node 22+:
+
+```bash
+git clone https://github.com/ArnabChatterjee20k/bumblebee
+cd bumblebee
+npm ci && npm run build
+cargo install --path crates/cli
+```
+
+Build the page (`npm run build`) first: it becomes part of the program. For the same reason `cargo install --git` gives you a server
+without its page.
+
+## Three ways to use it
+
+### 1. Phone and PC, through the PC
+
+```bash
+bumblebee serve
+```
+
+The first time, it asks where received files should be saved:
+
+```
+Where should received files be saved? [~/Downloads/bumblebee]
+```
+
+Press Enter, or type another folder. It remembers your answer and shows it on every later start; `bumblebee serve --dir <folder>`
+changes it. The phone is never asked: what it sends to the computer goes into this folder.
+
+Scan the QR code with the phone, or open the address and type the PIN; both are in the terminal. Choose files or a folder and
+send them to the computer. The terminal also prints a link for the PC's own browser, where you can send to the phone,
+change the PIN and see what arrived.
+
+To send something from the terminal:
+
+```bash
+bumblebee send holiday/ report.pdf
+```
+
+Open the address on the phone and download single files, or everything as one zip. If `bumblebee serve` is already running, stop it
+first or give `send` another folder with `--dir`.
+
+Other phones can join too, and send to each other through the PC.
+
+### 2. Phone and PC, directly
+
+Run `bumblebee serve` and open the page on both. Pick the other device under nearby devices and send. The other side is asked first,
+then the files go straight from browser to browser, encrypted. The server only introduces the two.
+
+### 3. Phone to phone, directly
+
+The same, between two phones. If no computer is around, use a page that somebody hosts:
+
+```bash
+bumblebee introduce
+```
+
+This only serves the page and introduces devices. It never sees files, so it can run on a small public server; see
+[docs/hosting.md](docs/hosting.md). Phones on the same Wi-Fi find each other. If not, one shows a code and the other types it.
+
+### Which one?
+
+|                                    | Through the PC                  | Directly                            |
+| ---------------------------------- | ------------------------------- | ----------------------------------- |
+| Both devices open at the same time | not needed                      | needed                              |
+| Very large files to a phone        | best: a normal browser download | needs free space twice for a moment |
+| Encrypted                          | only with `--tls`               | always                              |
+| Works without a computer           | no                              | yes, with a hosted page             |
+
+## Options
+
+```
+bumblebee serve [--dir <folder>] [--port 7878] [--pin <pin> | --no-pin] [--name <name>]
+                [--tls] [--no-discovery] [--no-qr]
+bumblebee send <paths…> [the same options as serve]
+bumblebee introduce [--port <port>] [--bind <address>] [--trust-proxy]
+```
+
+- `--dir`: where received files go. It is remembered for next time. Without it you get the remembered folder, or the question on
+  the first run. A script or a service is never asked: it gets the remembered folder, or `Downloads/bumblebee` in your home folder.
+- `--pin`, `--no-pin`: your own PIN, or none, for this run. Without a PIN, anyone on your network can send, and see what is for
+  everyone. The usual PIN is made up for you and stays the same; change it in the settings on the PC.
+- `--name`: how this computer appears on other devices.
+- `--tls`: encrypt, with a certificate made on this computer.
+- `--no-discovery`: don't announce this computer on the network.
+- `--no-qr`: don't print the QR code.
+
+`bumblebee help serve` has the rest.
+
+If the phone can't open the page, the computer's firewall is the usual reason: allow incoming connections on port 7878. Guest
+Wi-Fi often keeps devices apart; use your normal network.
+
+## Pausing and resuming
+
+Tap pause, and later resume. After a reload or a closed browser, open the page again and **choose the same files again**: only what
+is missing is sent. The page has to ask because browsers forget chosen files when they are closed.
+
+When the server was stopped, start it again with the same folder. Waiting devices go on.
+
+## How safe is it?
+
+- **Through the PC, plain http.** That is the default, because it works on every phone without warnings. Others on the same Wi-Fi
+  who know how can read what is sent, **including the PIN**. Fine at home; not in a café.
+- **With `--tls`** it is encrypted. The browser shows a warning about the certificate, because your computer made it itself. You
+  have to accept it once on each device.
+- **Directly** it is always encrypted. Both devices show the same six-digit number; compare them if you want to be sure
+  nobody sits in between.
+- The PIN limits who can join. Wrong tries are limited too. Change it, or remove a device, in the settings on the PC.
+- Direct transfers use no outside servers. Nothing is sent to us or anyone else.
+
+## Limits
+
+- Empty folders are skipped.
+- For direct transfers, both pages have to stay open, and a locked phone pauses them.
+- Both devices need to be on the same network and able to reach each other.
+- Tested with Chrome. iPhones and Safari have not been tested.
+
+## Development
+
+```bash
+npm ci && npm run build
+cargo run -- serve
+```
+
+[AGENTS.md](AGENTS.md) has the layout, commands and rules, [CONTRIBUTING.md](CONTRIBUTING.md) how to take part.
+[docs/protocol.md](docs/protocol.md) is the protocol, [docs/architecture.md](docs/architecture.md) explains the choices. After changes that
+matter for phones, go through [docs/phone-checklist.md](docs/phone-checklist.md).
+
+[MIT licence](LICENSE)

@@ -1,0 +1,52 @@
+name: Something doesn't work
+description: A file didn't arrive, the page got stuck, or something was confusing
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out your PIN and any link that contains `#join=`, `#owner=` or `#pair=`.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      placeholder: |
+        1. Started `bumblebee serve` on my laptop
+        2. Opened the address on my phone
+        3. Chose a folder with 200 photos
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened instead?
+      description: The text on the screen or in the terminal helps. Every time, or only sometimes?
+    validations:
+      required: true
+  - type: dropdown
+    id: way
+    attributes:
+      label: Which way of sending?
+      options:
+        - Through a computer (bumblebee serve or send)
+        - Directly between two devices
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: devices
+    attributes:
+      label: Devices and browsers
+      placeholder: Pixel 8, Chrome 143, and a Windows 11 laptop
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `bumblebee --version` says
