@@ -56,12 +56,13 @@ export class Sending extends Session {
     this.earlierKey = key;
   }
 
-  async attach(control: ControlStream, peer = this.peer): Promise<void> {
+  /** False when the device could not prove that it is the receiver. Otherwise ends with the talk. */
+  async attach(control: ControlStream, peer = this.peer): Promise<boolean> {
     this.first ??= control;
     if (control !== this.first && !(await this.isReceiver(control).catch(() => false))) {
       control.close();
       if (this.stage === "reconnecting") this.setStage("reconnecting", notKnown(this.peer.name));
-      return;
+      return false;
     }
     clearTimeout(this.givingUp);
     this.peer = peer;
@@ -73,11 +74,12 @@ export class Sending extends Session {
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
     if (this.ended) {
       control.close();
-      return;
+      return true;
     }
     control.send({ type: "offer", device, transfer, label, files, reconnect, proof });
     this.setStage("waiting");
     await this.converse(control);
+    return true;
   }
 
   submitPin(pin: string): void {
