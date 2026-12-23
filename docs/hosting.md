@@ -59,7 +59,30 @@ proxy. `--trust-proxy` takes the address from the `X-Forwarded-For` header inste
   up as nearby.
 - **Without a proxy: never.** Anyone could write that header and appear to be on your network.
 
-Other proxies must set `X-Forwarded-For`, pass WebSockets on, and keep idle connections open for at least a few minutes.
+When the header is missing or makes no sense, the device is not shown as nearby to anyone. Connecting with a code or link still
+works.
+
+## Other proxies
+
+A proxy must:
+
+- pass on the original `Host` header. Otherwise devices never see each other: introductions are refused when `Host` differs from
+  the address in the browser;
+- set `X-Forwarded-For` to the visitor's address, with or without the port;
+- pass WebSockets on, and keep them open. Something is sent every 10 seconds, so a time limit of a minute without traffic is fine.
+
+Caddy does all of this by itself. nginx needs to be told:
+
+```nginx
+location / {
+	proxy_pass http://127.0.0.1:8080;
+	proxy_http_version 1.1;
+	proxy_set_header Host $http_host;
+	proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	proxy_set_header Upgrade $http_upgrade;
+	proxy_set_header Connection "upgrade";
+}
+```
 
 ## Good to know
 
