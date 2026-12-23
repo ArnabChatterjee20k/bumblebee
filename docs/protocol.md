@@ -18,7 +18,9 @@ One binary, one web app:
 - JSON fields are camelCase. Times are milliseconds since 1970.
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
-  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500.
+  (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `save_folder_missing` 503,
+  `internal` 500. `not_found` only means that the transfer, file or device does not exist. `save_folder_missing` passes when the
+  drive is connected again, so a sender may keep trying.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
   browsers share cookies between ports, and one computer can run several servers.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
@@ -34,8 +36,10 @@ One binary, one web app:
 
 `Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "created"}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "created"}`.
 `sender: null` means this computer offered it.
+`complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
+`GET …/files` says which and why. The other files are saved. Beginning with the same files tries those again, without sending them again.
 
 - `POST /api/pair` `{"name", "pin"?, "join"?, "owner"?}` → `{"device": Device}` and the cookie.
   Accepts any one of: the PIN, the join token (in the QR code), the owner token (in the link printed on
@@ -50,11 +54,12 @@ One binary, one web app:
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
   **Beginning is also resuming:** the same files from the same device to the same recipient give back the
-  unfinished transfer with only what is still missing.
+  unfinished transfer with only what is still missing. A list may have at most 200,000 files and 8 TiB in total, otherwise `invalid`.
 - `GET /api/transfers/{id}` → `{"transfer", "missing"}`. The sender uses it after a lost connection.
 - `POST /api/transfers/{id}/chunks`, body = one or more frames, at most 9 MiB → 204. Repeats are harmless.
   Only the sender may do this.
-- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete"}]`.
+- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete", "problem"?}]`. `problem` is a sentence that can be
+  shown, and only there when the file could not be saved.
 - `GET /api/transfers/{id}/files/{index}` → the file as an attachment, with `Range`, `If-Range` and a strong `ETag`.
   Files sent to the computer can only be downloaded by an owner.
 - `GET /api/transfers/{id}/zip` → every file as one uncompressed zip, with `Content-Length`, `Range` and `ETag`.
