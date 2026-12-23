@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use bumblebee_core::{Error, FileMeta, Recipient, Store, Transfer};
+use bumblebee_core::{Error, FileMeta, Recipient, Store, Transfer, chunk};
 
 fn meta(path: impl Into<String>, size: u64) -> FileMeta {
     FileMeta {
@@ -12,6 +12,15 @@ fn meta(path: impl Into<String>, size: u64) -> FileMeta {
         size,
         modified: 1_700_000_000_000,
     }
+}
+
+/// Sends the first chunk of each file in one request.
+fn send(store: &Store, id: &str, files: &[(u32, &[u8])]) -> Result<(), Error> {
+    let mut body = Vec::new();
+    for (file, data) in files {
+        chunk::encode(*file, 0, data, &mut body);
+    }
+    store.receive(id, &chunk::decode(&body)?)
 }
 
 fn begin(store: &Store, files: &[FileMeta]) -> Transfer {
@@ -46,6 +55,30 @@ fn a_list_may_not_claim_more_than_the_limit() {
     assert!(store.transfers().unwrap().is_empty());
     assert!(names(&dir.path().join(".bumblebee/incoming")).is_empty());
     begin(&store, &[meta("a", largest)]);
+}
+
+// Windows does not let a folder that is in use be moved.
+#[cfg(unix)]
+#[test]
+fn a_save_folder_that_went_away_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let drive = dir.path().join("My drive");
+    let store = Store::open(&drive).unwrap();
+    let id = begin(&store, &[meta("a", 1)]).id;
+    fs::rename(&drive, dir.path().join("elsewhere")).unwrap();
+    for error in [
+        send(&store, &id, &[(0, b"a")]).unwrap_err(),
+        store
+            .begin("phone", &Recipient::Computer, &[meta("b", 1)])
+            .unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("My drive"), "{error:?}");
+    }
+    assert!(!drive.exists(), "it must not be made again on another disk");
+
+    fs::rename(dir.path().join("elsewhere"), &drive).unwrap();
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    assert_eq!(fs::read(drive.join("a")).unwrap(), b"a");
 }
 
 #[test]
