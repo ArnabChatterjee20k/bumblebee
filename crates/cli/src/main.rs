@@ -359,45 +359,19 @@ fn ask_for_folder(can_ask: bool) -> anyhow::Result<Option<PathBuf>> {
 async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()> {
     let listener = listen(address).await?;
     let port = listener.local_addr()?.port();
-    println!("\nbumblebee introduces devices to each other, and never sees their files.\n");
-    let everywhere = address.ip().is_unspecified();
-    if everywhere || address.ip().is_loopback() {
-        let here = match everywhere {
-            true => Ipv4Addr::LOCALHOST.into(),
-            false => address.ip(),
-        };
-        println!(
-            "  On this computer:   http://{}",
-            SocketAddr::new(here, port)
-        );
-    }
-    let others = match everywhere {
+    let ip = address.ip();
+    let (here, other) = if ip.is_unspecified() {
         // Only the likeliest, as in `serve`: others can be networks inside this computer, such as
         // Docker's.
-        true => network::local_addresses()
-            .into_iter()
-            .take(1)
-            .map(IpAddr::V4)
-            .collect(),
-        false => vec![address.ip()],
+        let other = network::local_addresses().into_iter().next();
+        (Some(Ipv4Addr::LOCALHOST.into()), other.map(IpAddr::V4))
+    } else if ip.is_loopback() {
+        (Some(ip), None)
+    } else {
+        (None, Some(ip))
     };
-    for other in others.into_iter().filter(|other| !other.is_loopback()) {
-        println!(
-            "  On another device:  http://{}",
-            SocketAddr::new(other, port)
-        );
-    }
-    let reach = match address.ip().is_loopback() {
-        true => {
-            "This address works only on this computer. For other devices, leave out --bind, or put a proxy with https in front."
-        }
-        false => {
-            "These addresses work in your own network. For devices elsewhere, it needs a public address with https."
-        }
-    };
-    println!("\n{reach}");
-    println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
-    println!("\nPress Ctrl-C to stop.");
+    let link = |ip: IpAddr| format!("http://{}", SocketAddr::new(ip, port));
+    Screen::new(true).introduce(here.map(link).as_deref(), other.map(link).as_deref());
     let routes = http::introducer_routes(trust_proxy);
     network::serve(listener, None, routes, stop_signal()).await;
     Ok(())
