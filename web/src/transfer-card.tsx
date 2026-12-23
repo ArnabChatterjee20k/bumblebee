@@ -12,12 +12,14 @@ export interface Progress {
 
 /** One transfer, whichever way it travels. */
 export function TransferCard(props: {
+  /** Goes before the label, as in "Anna’s phone sent you beach.mp4". */
+  intro?: string;
   label: string;
   /** "To Anna’s phone", "From my-laptop". */
-  who: string;
+  who?: string;
   files: number;
   size: number;
-  status: string;
+  status: string | null;
   problem?: boolean;
   progress: Progress | null;
   /** Bring the card into view when it appears, for what this page just started. */
@@ -31,14 +33,17 @@ export function TransferCard(props: {
   }, []);
   return (
     <li ref={card} class="card" aria-labelledby={id}>
-      <h3 id={id} class="card-title">
-        {props.label}
+      <h3 class="card-title">
+        {props.intro} <span id={id}>{props.label}</span>
       </h3>
       <p class="card-facts">
-        {`${props.who} · ${formatFiles(props.files)}, ${formatSize(props.size)}`}
+        {props.who && `${props.who} · `}
+        {`${formatFiles(props.files)}, ${formatSize(props.size)}`}
       </p>
       {props.progress && <ProgressBar {...props.progress} label={props.label} />}
-      <p class={props.problem ? "card-status error" : "card-status"}>{props.status}</p>
+      {props.status && (
+        <p class={props.problem ? "card-status error" : "card-status"}>{props.status}</p>
+      )}
       {props.children}
     </li>
   );

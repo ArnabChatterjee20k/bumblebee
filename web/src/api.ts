@@ -26,7 +26,10 @@ export interface Transfer {
   files: number;
   size: number;
   received: number;
+  /** Nothing more to send. Not the same as saved: see `problems`. */
   complete: boolean;
+  /** How many files the computer could not save. It keeps trying. */
+  problems: number;
   created: number;
 }
 
@@ -56,6 +59,8 @@ export interface StoredFile {
   path: string;
   size: number;
   complete: boolean;
+  /** Why it could not be saved, as a sentence. */
+  problem?: string;
 }
 
 /** Chunks still to be sent, per file index. */
