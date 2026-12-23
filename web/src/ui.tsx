@@ -115,7 +115,10 @@ export function FieldForm(props: {
   value?: string;
   action: string;
   done?: string;
+  /** For a code of digits. */
   numeric?: boolean;
+  /** For a PIN: phones must not change what is typed. */
+  exact?: boolean;
   maxLength: number;
   onSubmit: (value: string) => Promise<void> | void;
 }) {
@@ -150,6 +153,8 @@ export function FieldForm(props: {
           required
           maxLength={props.maxLength}
           autocomplete="off"
+          autocapitalize={props.exact ? "off" : undefined}
+          spellcheck={props.exact ? false : undefined}
           inputMode={props.numeric ? "numeric" : undefined}
           aria-describedby={props.hint && `${id}-hint`}
           onInput={(event) => {
