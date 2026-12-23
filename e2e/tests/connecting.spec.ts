@@ -69,7 +69,13 @@ test("two devices meet with a code and send without a computer in between", asyn
   await expect(phone.page.getByRole("dialog").getByText(/code/i).last()).toBeVisible();
   await answer.fill(await code.innerText());
   await phone.page.getByRole("button", { name: "Connect" }).click();
-  await expect(phone.page.getByText("Connected. You can close this now.")).toBeVisible();
+  // Both are told, and nobody can try the used code again.
+  await expect(phone.page.getByText("Connected to Ravi’s laptop.")).toBeVisible();
+  await expect(laptop.page.getByText("Connected to Anna’s phone.")).toBeVisible();
+  await expect(code).toHaveCount(0);
+  await expect(invitation.getByRole("img")).toHaveCount(0);
+  await invitation.getByRole("button", { name: "Connect another device" }).click();
+  await expect(code).toBeVisible();
   await phone.closeDialog();
   await laptop.closeDialog();
 

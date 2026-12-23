@@ -8,6 +8,7 @@ import { useChanges } from "./observable";
 import { Pairing } from "./pairing";
 import { Session } from "./session";
 import { errorText } from "./ui";
+import type { Upload } from "./upload";
 
 const RETRY_MS = 2000;
 const MAX_NAME = 60;
@@ -123,6 +124,7 @@ function ServerApp({ info }: { info: Info }) {
         pinRequired={pinRequired}
         name={nameElsewhere ?? loadName()}
         problem={problem}
+        notice={state && disconnectedText(info.name, session.uploads)}
         onPair={async (name, typed) => {
           await session.pair(name, typed);
           setNameElsewhere(null);
@@ -150,6 +152,16 @@ function ServerApp({ info }: { info: Info }) {
       }
     />
   );
+}
+
+function disconnectedText(computer: string, uploads: Upload[]): string {
+  const waiting = uploads.filter(({ status }) => status !== "done" && status !== "cancelled");
+  const [first] = waiting;
+  const what = waiting.length === 1 && first ? `“${first.label}”` : "sending";
+  // What the person paused stays paused, but it is there again.
+  const goesOn = waiting.some(({ waitsForSession }) => waitsForSession);
+  const next = goesOn ? `and ${what} goes on` : `to go on with ${what}`;
+  return `You were disconnected from ${computer}. Connect again${waiting.length > 0 ? ` ${next}` : ""}.`;
 }
 
 function NameElsewhere(props: { name: string; onUse: () => Promise<void>; onClose: () => void }) {

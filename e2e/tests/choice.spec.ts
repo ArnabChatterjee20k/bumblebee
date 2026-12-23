@@ -158,7 +158,7 @@ test("a device chosen before the computer listed it is still chosen after a relo
   await radio.check();
   await expect(pc.page.getByRole("radio", { name: "Directly" })).toHaveCount(0);
   await pc.page.unroute("**/api/state");
-  await expect(pc.page.getByRole("radio", { name: "Directly" })).toBeChecked();
+  await expect(pc.page.getByRole("radio", { name: "Through a computer" })).toBeChecked();
   await pc.page.reload();
   await expect(radio).toBeChecked();
 });
