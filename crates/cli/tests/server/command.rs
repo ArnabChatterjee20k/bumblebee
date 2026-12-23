@@ -174,3 +174,10 @@ fn in_a_terminal_serve_asks_once_where_to_save() {
     let saved = format!("saved in: {}  (change with --dir)", chosen.display());
     assert!(second.contains(&saved), "{second}");
 }
+
+#[test]
+fn it_calls_itself_by_the_name_people_type() {
+    let output = command(&["--version"]).output().unwrap();
+    let expected = format!("bumblebee {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+}

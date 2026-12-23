@@ -20,7 +20,7 @@ const PORT: u16 = 7878;
 
 /// Send files and folders between your devices over your own network.
 #[derive(Parser)]
-#[command(version)]
+#[command(name = "bumblebee", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
