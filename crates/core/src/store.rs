@@ -15,8 +15,8 @@ use crate::{Error, Result, paths, secret};
 
 const STATE_DIR: &str = ".bumblebee";
 const MAX_FILES: usize = 200_000;
-/// Beyond this a bitmap of received chunks stops being small: 8 TiB.
-const MAX_FILE_SIZE: u64 = 1 << 43;
+/// For all files together, 8 TiB. What is remembered per chunk stays small up to here.
+const MAX_CHUNKS: u64 = 1 << 20;
 
 /// Files being received and sent, kept in one folder so an interrupted transfer can go on
 /// after a restart. All methods block; call them off the async runtime.
@@ -369,42 +369,59 @@ impl Store {
                 "more than {MAX_FILES} files; send them in parts"
             )));
         }
-        if files.iter().any(|f| f.size > MAX_FILE_SIZE) {
-            return Err(Error::Invalid("a file is too large".into()));
+        if files.iter().map(|f| chunk::count(f.size)).sum::<u64>() > MAX_CHUNKS {
+            let most = (MAX_CHUNKS * CHUNK_SIZE) >> 40;
+            return Err(Error::Invalid(format!(
+                "more than {most} TiB; send it in parts"
+            )));
         }
-        let fingerprint = fingerprint(sender, recipient, files);
-        let unfinished = self
-            .db()
-            .query_row(
-                "SELECT t.id FROM transfers t WHERE t.fingerprint = ?1 AND EXISTS
-                 (SELECT 1 FROM files f WHERE f.transfer = t.id AND NOT f.complete)",
-                [&fingerprint],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(id) = unfinished {
-            self.finish_leftovers(&id)?;
-            return self.transfer(&id);
-        }
-
         let cleaned = files
             .iter()
             .map(|f| paths::clean(&f.path, cfg!(windows)))
             .collect::<Result<Vec<_>>>()?;
-        let id = secret::id();
-        let incoming = self.incoming_dir(&id);
-        fs::create_dir(&incoming)?;
-        let created = self.insert(&id, sender, recipient, files, &cleaned, &fingerprint);
-        if let Err(error) = created {
-            let _ = fs::remove_dir_all(&incoming);
-            return Err(error);
-        }
+        let fingerprint = fingerprint(sender, recipient, files);
+        let id = self.find_or_insert(sender, recipient, files, &cleaned, &fingerprint)?;
         self.finish_leftovers(&id)?;
         self.transfer(&id)
     }
 
+    /// One step, so the same request twice at the same time cannot add two transfers.
+    fn find_or_insert(
+        &self,
+        sender: &str,
+        recipient: &Recipient,
+        files: &[FileMeta],
+        cleaned: &[String],
+        fingerprint: &str,
+    ) -> Result<String> {
+        let mut db = self.db();
+        let unfinished = db
+            .query_row(
+                "SELECT t.id FROM transfers t WHERE t.fingerprint = ?1 AND EXISTS
+                 (SELECT 1 FROM files f WHERE f.transfer = t.id AND NOT f.complete)",
+                [fingerprint],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(id) = unfinished {
+            return Ok(id);
+        }
+
+        let id = secret::id();
+        let incoming = self.incoming_dir(&id);
+        fs::create_dir(&incoming)?;
+        let created = self.insert(&mut db, &id, sender, recipient, files, cleaned, fingerprint);
+        if let Err(error) = created {
+            let _ = fs::remove_dir_all(&incoming);
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn insert(
         &self,
+        db: &mut Connection,
         id: &str,
         sender: &str,
         recipient: &Recipient,
@@ -414,7 +431,6 @@ impl Store {
     ) -> Result<()> {
         // Each folder gets a free name once, so its files stay together.
         let mut folders: HashMap<&str, PathBuf> = HashMap::new();
-        let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO transfers VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

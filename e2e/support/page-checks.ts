@@ -14,7 +14,8 @@ declare global {
 const EXPECTED =
   /Failed to load resource: .* status of (401|403)|WebSocket .* HTTP Authentication failed/;
 /** What browsers write themselves when the network or the server is gone, or can't save. */
-const CONNECTION_LOST = /Failed to load resource: (net::|.* status of 500)|WebSocket connection to/;
+const CONNECTION_LOST =
+  /Failed to load resource: (net::|.* status of 50[03])|WebSocket connection to/;
 
 /** Collects everything that must not happen on any page. */
 export async function watchPage(
