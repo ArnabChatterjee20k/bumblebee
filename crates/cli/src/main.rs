@@ -301,6 +301,10 @@ fn cannot_open(error: Error, dir: &Path) -> anyhow::Error {
         Error::AlreadyRunning(_) => {
             anyhow::anyhow!("{error}.\nStop it first, or use another folder with --dir.")
         }
+        Error::Io(error) => anyhow::anyhow!(
+            "{}. Choose another folder with --dir",
+            save_folder::explain(dir, &error)
+        ),
         error => anyhow::Error::new(error).context(format!("cannot use {}", dir.display())),
     }
 }
