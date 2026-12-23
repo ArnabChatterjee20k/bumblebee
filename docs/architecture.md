@@ -37,9 +37,10 @@ saved, say because another file has the name of its folder, is marked with the r
 when the first file in it is saved, so a cancelled transfer leaves none behind.
 
 Waiting for the disk costs time. All files of one request are written, then synced together, then recorded together. On Linux with
-an SSD, saving to the computer became no slower, because fewer steps in the database make up for it; many small files for
-another device take up to half as long again, which is still faster than Wi-Fi. The cost is higher for many small files on
-a hard disk, or on Windows, which waits for each file. We accept that, because people delete their copy once they are told
+an SSD, saving to the computer became no slower, because fewer steps in the database make up for it. Files for another device
+used to be reported as stored while they were only in memory. Now a large file is as fast as the disk, and many small ones
+take up to twice as long, which is still faster than Wi-Fi. The cost is higher for many small files on a hard disk, or on
+Windows, which waits for each file. We accept that, because people delete their copy once they are told
 that a file has arrived.
 
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
