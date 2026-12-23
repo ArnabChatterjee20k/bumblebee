@@ -20,7 +20,6 @@ export abstract class Session {
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
   checkNumber: string | null = null;
-  protected numberMissing = false;
   private readonly speed = new SpeedMeter();
 
   constructor(
@@ -40,6 +39,9 @@ export abstract class Session {
   get ended(): boolean {
     return ["done", "declined", "cancelled", "failed"].includes(this.stage);
   }
+
+  /** The other page should have told its part of the number by now. */
+  protected abstract get numberMissing(): boolean;
 
   protected get savedTo(): DirectTransfer["savedTo"] {
     return null;

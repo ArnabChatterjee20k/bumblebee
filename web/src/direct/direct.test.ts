@@ -641,6 +641,32 @@ test("offers that wait for an answer count for the limit, but are no reason to w
   await eventually(() => expect(tablet.first()).toMatchObject({ label: "c", status: "waiting" }));
 });
 
+test("new tries at accepted files do not give numbers without end", async () => {
+  const first = await twoDevices();
+  const { tablet } = first;
+  let { phone } = first;
+  holdBack(tablet.store);
+  const send = async () => {
+    await eventually(() => expect(phone.device.state.peers[0]?.name).toBe("Tablet"));
+    await phone.device.send(phone.device.state.peers[0]?.id ?? "", [file("a", 5)]);
+  };
+  await send();
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("active"));
+  let tries = 0;
+  while (phone.first().status !== "failed" && tries < 25) {
+    phone.device.stop(); // the page is reloaded
+    phone = start("Phone", phone.store);
+    await send();
+    await eventually(() => expect(phone.first().checkNumber ?? phone.first().message).toBeTruthy());
+    tries++;
+  }
+  expect(tries).toBe(21);
+  expect(phone.first().message).toMatch(/Tablet takes no new files/);
+  expect(["active", "reconnecting"]).toContain(tablet.first().status);
+});
+
 test("offers with a number that are taken back count too, answered ones do not", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   const offer = async (name: string) => {

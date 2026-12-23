@@ -372,6 +372,16 @@ test("both sides say when there is no check number", async () => {
   expect(without.snapshot).toMatchObject({ checkNumber: null, numberMissing: true });
 });
 
+test("a new try with a number takes back that there is none", async () => {
+  const { receiving } = await connect(await makeSending([file("a", noise(3 * CHUNK_SIZE))]));
+  receiving.checkNumber = null;
+  await receiving.accept();
+  const control = new ControlStream(FakeLink.pair()[0]);
+  control.checkNumber = "654321";
+  receiving.continue(control, strangeKey);
+  expect(receiving.snapshot).toMatchObject({ checkNumber: "654321", numberMissing: false });
+});
+
 test("a sender that waits without a number says so", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const [link, other] = FakeLink.pair();

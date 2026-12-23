@@ -417,23 +417,23 @@ export class DirectMode extends Observable implements Direct {
       control.close();
       return;
     }
-    const earlier = known && this.receiving(known.id);
     const cameBack = known !== null && !offer.reconnect;
-    if (cameBack) control.checkNumber = known.checkNumber;
-    if (earlier?.accepted && (cameBack || !earlier.ended || earlier.status === "done")) {
-      if (!cameBack)
-        control.checkNumber = await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
-      earlier.peer = { id: peer.id, name: peer.name };
-      earlier.continue(control, offer.reconnect).catch((error) => earlier.fail(error));
-      return;
-    }
     if (!cameBack && this.takesNoMore) {
       control.send({ type: "cancel", reason: "tries" });
       control.close();
       return;
     }
+    // Also when nobody is asked now: the number is shown if this page is reloaded and asks again.
     const attempt = cameBack ? null : this.countTry();
-    if (!cameBack) control.checkNumber = await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
+    control.checkNumber = cameBack
+      ? known.checkNumber
+      : await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
+    const earlier = known && this.receiving(known.id);
+    if (earlier?.accepted && (cameBack || !earlier.ended || earlier.status === "done")) {
+      earlier.peer = { id: peer.id, name: peer.name };
+      earlier.continue(control, offer.reconnect).catch((error) => earlier.fail(error));
+      return;
+    }
     if (!known && !(await this.checkPin([peer.id, offer.device], control))) return;
     // Without proof it could be anyone, so it gets nothing to do with what is already here.
     const id = known?.id ?? `${transferName(offer)}-${randomId()}`;

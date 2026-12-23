@@ -85,7 +85,8 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
           <span>
             {peer.name} should show the same number. If the network or the computer running
             bumblebee is not yours, compare them before{" "}
-            {sending ? `${peer.name} accepts` : "you accept"}.
+            {sending ? `${peer.name} accepts` : "you accept"}. If they differ, someone may be in
+            between: press {sending ? "Cancel" : "Decline"}.
           </span>
         </p>
       )}
