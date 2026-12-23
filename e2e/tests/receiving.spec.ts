@@ -26,7 +26,7 @@ test("what arrives is on the screen at once, with its button", async ({
   await expect(page).toHaveTitle(`(2) ${phone.name} wants to send you sunset.mp4`);
 });
 
-test("a downloaded file moves down, also after a reload", async ({
+test("a downloaded file moves down and says where it is, also after a reload", async ({
   phone,
   otherPhone,
   scratch,
@@ -43,6 +43,7 @@ test("a downloaded file moves down, also after a reload", async ({
 
   await otherPhone.page.reload();
   const card = otherPhone.transfer("a.jpg and 1 more");
+  await expect(card).toContainText("In this phone’s Downloads as “a.jpg and 1 more.zip”");
   await expect(card.getByRole("link", { name: "Download again" })).toBeVisible();
   await expect(otherPhone.transfer("later.txt")).toContainText("Ready to download");
   await expect(top).toHaveCount(0);
