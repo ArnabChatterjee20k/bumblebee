@@ -246,12 +246,27 @@ test("a PIN guards the receiver, with five tries across connections", async () =
   await eventually(() => phone.is("waiting"));
 });
 
+test("a code says who used it, also when that device is known under another name", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const first = await phone.device.createCode();
+  await tablet.device.useCode(first.code);
+  await eventually(() => expect(first.usedBy()?.name).toBe("Tablet"));
+  tablet.device.setName("Renamed");
+  await eventually(() => expect(first.usedBy()?.name).toBe("Renamed"));
+
+  const second = await phone.device.createCode();
+  await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
+  expect(second.usedBy()).toBe(null);
+  await tablet.device.useCode(second.code);
+  await eventually(() => expect(second.usedBy()?.id).toBe(tabletId()));
+});
+
 test("a code pairs two devices until one forgets the other", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   expect(phone.device.state.peers[0]?.paired).toBe(false);
   await expect(tablet.device.useCode("111111")).rejects.toThrow("Wrong code.");
   const { code, link } = await phone.device.createCode();
-  expect(link).toBe("http://bee/#pair=a-room-from-a-code");
+  expect(link).toBe("http://bee/#pair=the-room-of-code-482913");
   await tablet.device.useCode(`${code.slice(0, 3)} ${code.slice(3)}`);
   await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
   await eventually(async () => expect((await phone.store.rooms())[0]?.used).toBe(true));

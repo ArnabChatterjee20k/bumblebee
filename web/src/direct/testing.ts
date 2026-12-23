@@ -139,6 +139,8 @@ type Listener = { onmessage?: (event: { data: string }) => void; onclose?: () =>
 
 /** Stands in for the server: one room called nearby, codes, and signals. */
 export class FakeServer {
+  /** The room of each code. */
+  readonly codes = new Map<string, string>();
   readonly sockets = new Set<FakeSocket>();
   private count = 0;
 
@@ -202,10 +204,13 @@ class FakeSocket implements Listener {
       if (!known) this.deliver({ type: "welcome", id: this.id, address: "" });
       this.server.publishPeers();
     } else if (message.type === "createCode") {
-      this.deliver({ type: "code", code: "482913", room: "a-room-from-a-code" });
+      const code = String(482_913 + this.server.codes.size);
+      const room = `the-room-of-code-${code}`;
+      this.server.codes.set(code, room);
+      this.deliver({ type: "code", code, room });
     } else if (message.type === "useCode") {
-      const right = message.code === "482913";
-      if (right) this.deliver({ type: "codeAccepted", room: "a-room-from-a-code" });
+      const room = this.server.codes.get(message.code);
+      if (room) this.deliver({ type: "codeAccepted", room });
       else this.deliver({ type: "error", code: "wrong_code", message: "Wrong code." });
     } else if (message.type === "signal") {
       const to = [...this.server.sockets].find(({ id }) => id === message.to);

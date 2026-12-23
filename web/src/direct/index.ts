@@ -57,6 +57,13 @@ export interface DirectState {
   transfers: DirectTransfer[];
 }
 
+export interface PairingCode {
+  code: string;
+  link: string;
+  /** The device that used the code or the link, while it is connected. */
+  usedBy(): Peer | null;
+}
+
 export interface Direct {
   readonly state: DirectState;
   /** Calls back after every change. Returns a function that stops it. */
@@ -68,7 +75,7 @@ export interface Direct {
   setReceivePin(pin: string | null): Promise<void>;
   getReceivePin(): Promise<string | null>;
   /** A code to type, and a link (for a QR code) that pairs the other device. */
-  createCode(): Promise<{ code: string; link: string }>;
+  createCode(): Promise<PairingCode>;
   /** Throws an Error with a message for people when the code is wrong. */
   useCode(code: string): Promise<void>;
   useLink(room: string): Promise<void>;

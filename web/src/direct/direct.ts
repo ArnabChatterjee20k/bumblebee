@@ -1,7 +1,7 @@
 import { fileListHash } from "../chunk";
 import { Observable } from "../observable";
 import { Connection, type ConnectionSignal } from "./connection";
-import type { Direct, DirectState, OutgoingFile } from "./index";
+import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
 import { ControlStream } from "./link";
 import { MAX_FILES, type Offer, type ReconnectKey } from "./messages";
@@ -109,10 +109,15 @@ export class DirectMode extends Observable implements Direct {
     return this.store.setting("pin");
   }
 
-  async createCode(): Promise<{ code: string; link: string }> {
+  async createCode(): Promise<PairingCode> {
     const { code, room } = await this.introducer.createCode();
     await this.useLink(room);
-    return { code, link: `${location.origin}/#pair=${room}` };
+    // Every code has a room of its own, so nobody else can be in there.
+    const usedBy = () => {
+      const guest = this.introducer.peers.find(({ rooms }) => rooms.includes(room));
+      return this.state.peers.find(({ id }) => id === guest?.id) ?? null;
+    };
+    return { code, link: `${location.origin}/#pair=${room}`, usedBy };
   }
 
   async useCode(code: string): Promise<void> {
