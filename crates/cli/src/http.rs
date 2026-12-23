@@ -36,7 +36,7 @@ use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::{Coverage, Download};
 use crate::error::ApiError;
-use crate::event::{self, Event};
+use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
 use crate::zip::{Zip, ZipReader};
 use crate::{network, reachable, web};
@@ -266,6 +266,25 @@ impl Server {
         };
         let transfers = self.store.transfers().unwrap_or_default();
         transfers.iter().any(|t| !t.complete && is_arriving(&t.id))
+    }
+
+    /// What devices began to send during this run and is not complete, in words.
+    pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
+        let devices = self.store.devices()?;
+        let began = |id: &str| lock(&self.last_received).contains_key(id);
+        let transfers = self.store.transfers()?.into_iter();
+        let unfinished = transfers.filter(|t| !t.complete && began(&t.id));
+        Ok(unfinished
+            .map(|t| {
+                let sender = devices.iter().find(|d| Some(&d.id) == t.sender.as_ref());
+                let sender = tidy(sender.map_or("a removed device", |device| &device.name));
+                let percent = u128::from(t.received) * 100 / u128::from(t.size.max(1));
+                format!(
+                    "{} from {sender} is not complete, {percent}% is here. To go on, start bumblebee with the same folder again and open its page on {sender}",
+                    tidy(&t.label)
+                )
+            })
+            .collect())
     }
 
     /// Everything this computer offers right now.
