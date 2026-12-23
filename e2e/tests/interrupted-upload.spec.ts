@@ -302,3 +302,17 @@ test("a second tab says that the first one is sending", async ({ phone, server, 
   await phone.leave();
   await expect(card).toContainText("Not finished. Choose the same files again to continue.");
 });
+
+test("stopping a file that is still arriving asks first", async ({ pc, phone, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
+  const card = pc.transfer("film.mp4");
+  await expect(card.getByRole("button", { name: "Remove from list" })).toHaveCount(0);
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await card.getByRole("button", { name: "Stop receiving?" }).click();
+  await expect(card).toHaveCount(0);
+});
