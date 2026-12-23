@@ -73,6 +73,10 @@ startup message in the terminal is the one place that shows the PIN and the link
 
 ## How work happens
 
+Every feature and every fix is its own pull request, and nothing is pushed straight to `main`. Fixes that build on each other
+are a stack: each PR is based on the one below. A PR is merged as soon as CI, the review and the verification pass; nobody has to
+be asked. Two issues share a PR only when their code can't be separated.
+
 GitHub Issues is the task board. One issue, one branch, one PR, with tests. `.claude/skills/engineering-workflow` has the whole
 process, `.claude/skills/bumblebee-coordinator` runs it unattended.
 
