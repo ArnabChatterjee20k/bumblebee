@@ -53,9 +53,15 @@ test("pause stops sending and resume goes on", async ({ phone, saveDir, scratch 
   expect(stored()).toBe(before);
   expect(await contentsOf(saveDir)).toEqual({});
 
+  // A piece may have arrived although the pause cut off its answer, so the computer says what is left.
+  const asked = phone.page.waitForResponse(/\/api\/transfers\/\w+$/);
   await card.getByRole("button", { name: "Resume" }).click();
+  const { missing } = await (await asked).json();
+  const left = missing.flatMap(([, pieces]: [number, number[]]) => pieces).length;
+  expect(left).toBeGreaterThan(0);
+  expect(left).toBeLessThanOrEqual(PIECES - before);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
-  expect(stored()).toBe(PIECES);
+  expect(stored() - before).toBe(left);
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
 

@@ -71,7 +71,16 @@ export async function zip(entries: ZipEntry[]): Promise<Blob> {
   }
 
   const directorySize = directory.reduce((sum, record) => sum + record.length, 0);
-  const count = entries.length;
+  const end = endRecords(entries.length, directorySize, offset);
+  return new Blob([...parts, ...directory, end], { type: "application/zip" });
+}
+
+/** Says where the directory is. The longer zip64 form only when the numbers need it. */
+export function endRecords(
+  count: number,
+  directorySize: number,
+  offset: number,
+): Uint8Array<ArrayBuffer> {
   const end: Uint8Array[] = [];
   if (count >= MAX_U16 || offset >= MAX_U32 || directorySize >= MAX_U32) {
     end.push(
@@ -101,7 +110,7 @@ export async function zip(entries: ZipEntry[]): Promise<Blob> {
     u32(Math.min(offset, MAX_U32)),
     u16(0),
   );
-  return new Blob([...parts, ...directory, join(end)], { type: "application/zip" });
+  return join(end);
 }
 
 function u16(value: number): Uint8Array {

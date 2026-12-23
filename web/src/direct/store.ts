@@ -19,11 +19,27 @@ export interface TransferRecord {
   reconnect: ReconnectKey;
   updated: number;
   downloaded: boolean;
+  /**
+   * The try that works on it, on any tab. Only this one may delete stored chunks, or it would take
+   * them away from a newer try that counts on them.
+   */
+  owner: string;
+}
+
+/**
+ * A file in a folder the person chose, by what can be checked there. The folder itself can't be
+ * kept: Chrome 153 crashes when a private window reads it back from the database.
+ */
+export interface SavedFile {
+  file: number;
+  path: string;
+  size: number;
+  modified: number;
 }
 
 /** What has arrived: whole files in a folder, and chunks by file. */
 export interface Arrived {
-  saved: Set<number>;
+  saved: SavedFile[];
   chunks: Map<number, Set<number>>;
 }
 
@@ -74,7 +90,7 @@ export class Store {
   }
 
   async arrived(id: string): Promise<Arrived> {
-    const saved = await this.read("saved", (s) => s.getAllKeys(within(id)));
+    const saved = await this.read<(SavedFile | true)[]>("saved", (s) => s.getAll(within(id)));
     const keys = await this.read("chunks", (s) => s.getAllKeys(within(id)));
     const chunks = new Map<number, Set<number>>();
     for (const [, file, chunk] of keys as [string, number, number][]) {
@@ -82,7 +98,8 @@ export class Store {
       if (known) known.add(chunk);
       else chunks.set(file, new Set([chunk]));
     }
-    return { saved: new Set((saved as [string, number][]).map(([, file]) => file)), chunks };
+    // An earlier version stored only `true`. That can't be checked, so those files come again.
+    return { saved: saved.filter((one) => one !== true), chunks };
   }
 
   putChunks(id: string, chunks: Chunk[]): Promise<void> {
@@ -99,15 +116,21 @@ export class Store {
   }
 
   /** The file is safe in the chosen folder, so its chunks can go. */
-  markSaved(id: string, file: number): Promise<void> {
-    return this.write(["saved", "chunks"], (store) => {
-      store("saved").put(true, [id, file]);
-      store("chunks").delete(within(id, file));
+  markSaved(id: string, saved: SavedFile, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store) => {
+      store("saved").put(saved, [id, saved.file]);
+      store("chunks").delete(within(id, saved.file));
     });
   }
 
-  forget(id: string): Promise<void> {
-    return this.write(["transfers", "saved", "chunks"], (store) => {
+  markDownloaded(id: string, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store, record) =>
+      store("transfers").put({ ...record, updated: Date.now(), downloaded: true }),
+    );
+  }
+
+  forget(id: string, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store) => {
       store("transfers").delete(id);
       store("saved").delete(within(id));
       store("chunks").delete(within(id));
@@ -115,8 +138,9 @@ export class Store {
   }
 
   async cleanUp(now = Date.now()): Promise<void> {
-    for (const { id, updated, downloaded } of await this.transfers()) {
-      if (now - updated > (downloaded ? DOWNLOADED_AFTER : ABANDONED_AFTER)) await this.forget(id);
+    for (const { id, updated, downloaded, owner } of await this.transfers()) {
+      if (now - updated > (downloaded ? DOWNLOADED_AFTER : ABANDONED_AFTER))
+        await this.forget(id, owner);
     }
     const unused = (await this.rooms()).filter(
       (r) => !r.used && now - r.created > UNUSED_ROOM_AFTER,
@@ -147,6 +171,20 @@ export class Store {
       const request = ask(database.transaction(name).objectStore(name));
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
+    });
+  }
+
+  /** Checks and changes in one transaction, so no other tab gets in between. */
+  private writeAsOwner(
+    id: string,
+    owner: string,
+    change: (store: (name: string) => IDBObjectStore, record: TransferRecord) => void,
+  ): Promise<void> {
+    return this.write(["transfers", "saved", "chunks"], (store) => {
+      const request: IDBRequest<TransferRecord | undefined> = store("transfers").get(id);
+      request.onsuccess = () => {
+        if (request.result?.owner === owner) change(store, request.result);
+      };
     });
   }
 
