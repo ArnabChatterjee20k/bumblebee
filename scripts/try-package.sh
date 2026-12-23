@@ -46,7 +46,7 @@ case "$(uname -s)" in
       echo "It needs libraries that don't come with macOS."
       exit 1
     fi
-    oldest=$(otool -l bumblebee/bumblebee | awk '$1 == "minos" || ($1 == "version" && !seen) {seen = 1; print $2; exit}')
+    oldest=$(otool -l bumblebee/bumblebee | awk '!found && ($1 == "minos" || $1 == "version") {print $2; found = 1}')
     echo "oldest macOS: $oldest"
     [ "$oldest" = 11.0 ] || { echo "The README says macOS 11."; exit 1; }
     ;;
