@@ -1,5 +1,8 @@
+import { once } from "node:events";
 import { rm, writeFile } from "node:fs/promises";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
+import { networkAddress } from "../support/bumblebee";
 import type { Device } from "../support/device";
 import {
   CHUNK,
@@ -50,9 +53,15 @@ test("pause stops sending and resume goes on", async ({ phone, saveDir, scratch 
   expect(stored()).toBe(before);
   expect(await contentsOf(saveDir)).toEqual({});
 
+  // A piece may have arrived although the pause cut off its answer, so the computer says what is left.
+  const asked = phone.page.waitForResponse(/\/api\/transfers\/\w+$/);
   await card.getByRole("button", { name: "Resume" }).click();
+  const { missing } = await (await asked).json();
+  const left = missing.flatMap(([, pieces]: [number, number[]]) => pieces).length;
+  expect(left).toBeGreaterThan(0);
+  expect(left).toBeLessThanOrEqual(PIECES - before);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
-  expect(stored()).toBe(PIECES);
+  expect(stored() - before).toBe(left);
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
@@ -343,6 +352,13 @@ test("a phone is told to stay on, and that sending stood still while it was away
   await phone.chooseFiles(film);
   const card = phone.transfer("film.mp4");
   await expect(card).toContainText("Keep the screen on and this page in front.");
+  // It keeps the screen of an Android phone on. Over http nothing else can.
+  const plays = () =>
+    phone.page.evaluate(() => {
+      const video = document.querySelector("video");
+      return video !== null && !video.paused && video.currentTime > 0;
+    });
+  await expect.poll(plays).toBe(true);
   await isHalfWay(stored);
 
   const setHidden = (hidden: boolean) =>
@@ -361,4 +377,51 @@ test("a phone is told to stay on, and that sending stood still while it was away
   );
   await phone.goOnline();
   await expect(card).toContainText("Saved on", { timeout: 60_000 });
+  await expect(phone.page.locator("video")).toHaveCount(0);
+});
+
+test.describe("on a phone that falls asleep", () => {
+  // Otherwise a minute.
+  test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });
+
+  test("an upload goes on by itself after a pause in the middle", async ({
+    server,
+    newDevice,
+    saveDir,
+    scratch,
+  }) => {
+    // Passes everything on, until an upload stands still like that of a sleeping phone.
+    let asleep = false;
+    const between = createServer((phone) => {
+      const computer = connect(server.port, networkAddress());
+      let passed = 0;
+      phone.on("data", (data) => {
+        computer.write(data);
+        passed += data.length;
+        if (!asleep && passed > CHUNK / 2) {
+          asleep = true;
+          phone.pause();
+        }
+      });
+      computer.pipe(phone);
+      for (const [one, other] of [
+        [phone, computer],
+        [computer, phone],
+      ] as const) {
+        one.on("error", () => {});
+        one.on("close", () => other.destroy());
+      }
+    });
+    await once(between.listen(0, networkAddress()), "listening");
+    const { port } = between.address() as AddressInfo;
+
+    const phone = await newDevice("phone", "Anna’s phone");
+    await phone.pair(`http://${networkAddress()}:${port}`, PIN);
+    const film = await makeFile(scratch, "film.mp4", 3 * CHUNK);
+    await phone.chooseFiles(film);
+    await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+    expect(asleep).toBe(true);
+    expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+    between.close();
+  });
 });

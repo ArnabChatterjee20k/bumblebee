@@ -10,6 +10,7 @@ import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
 import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
+import { useScreenOn } from "./screen-on";
 import { SendPanel } from "./send-panel";
 import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
 import type { Session } from "./session";
@@ -55,8 +56,15 @@ export function Home(props: {
     return () => removeEventListener("beforeunload", warn);
   }, [isSending]);
 
+  const isRunning =
+    session?.uploads.some((upload) => upload.active) ||
+    direct.state.transfers.some(
+      (transfer) =>
+        directActive(transfer) && !["waiting", "pinNeeded", "paused"].includes(transfer.status),
+    );
+  useScreenOn(isRunning ?? false);
   useStandstill(
-    isSending ?? false,
+    isRunning ?? false,
     () =>
       sum(session?.uploads.map((upload) => upload.transferred) ?? []) +
       sum(direct.state.transfers.map((transfer) => transfer.transferred)),
