@@ -63,7 +63,7 @@ const MEDIA =
 export const mayAskToKeep = (
   name: string,
   userAgent = navigator.userAgent,
-  isSecure = isSecureContext,
+  isSecure = globalThis.isSecureContext,
 ): boolean => !isSecure && /Chrome\//.test(userAgent) && !MEDIA.test(name);
 
 /** What was handed to the browser's downloads: one file, or a zip of several. */
