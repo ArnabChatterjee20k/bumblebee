@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::support::{Server, computer, everyone, folder};
+use crate::support::{Device, Server, computer, everyone, folder};
 
 /// Longer than the server waits for a request.
 const LONG: Duration = Duration::from_secs(20);
@@ -16,6 +16,16 @@ fn connect(server: &Server, first: &str) -> TcpStream {
     let mut stream = TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
     stream.write_all(first.as_bytes()).unwrap();
     stream
+}
+
+/// A device, and its cookie for requests written by hand.
+async fn paired(server: &Server) -> (Device, String) {
+    let device = server.stranger();
+    let pairing = json!({"name": "phone", "join": server.join_token});
+    let answer = device.post("/api/pair", pairing).await;
+    let cookie = answer.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    (device, cookie)
 }
 
 fn is_closed_within(stream: &mut TcpStream, limit: Duration) -> bool {
@@ -65,11 +75,7 @@ fn connections_without_a_request_are_closed() {
 async fn slow_uploads_and_downloads_are_not_cut_off() {
     let dir = folder();
     let server = Server::start(dir.path());
-    let device = server.stranger();
-    let pairing = json!({"name": "phone", "join": server.join_token});
-    let answer = device.post("/api/pair", pairing).await;
-    let cookie = answer.headers()["set-cookie"].to_str().unwrap();
-    let cookie = cookie.split(';').next().unwrap().to_string();
+    let (device, cookie) = paired(&server).await;
     let film = vec![7; 24 << 20];
     let sent = device.send(everyone(), &[("film", &film)]).await;
     let begun = device.begin(computer(), &[("letter", b"dear")]).await;
@@ -109,4 +115,33 @@ async fn slow_uploads_and_downloads_are_not_cut_off() {
     let answer = upload.unwrap();
     assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
     assert_eq!(length, film.len());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_a_paused_download_is_not_lost() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let (device, cookie) = paired(&server).await;
+    // Small enough to be on its way as a whole while the browser reads nothing.
+    let photo = vec![7; 1 << 20];
+    let sent = device.send(everyone(), &[("photo", &photo)]).await;
+    let request = format!(
+        "GET /api/transfers/{sent}/files/0 HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n"
+    );
+    let mut download = connect(&server, &request);
+    let length = tokio::task::spawn_blocking(move || {
+        sleep(LONG);
+        // When nobody holds the connection any more, this makes the system give up at once what it
+        // would otherwise give up after some minutes.
+        download.write_all(b"\r\n").unwrap();
+        sleep(Duration::from_millis(200));
+        let mut answer = Vec::new();
+        download
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let _ = download.read_to_end(&mut answer);
+        let head = answer.windows(4).position(|end| end == b"\r\n\r\n");
+        answer.len() - head.unwrap() - 4
+    });
+    assert_eq!(length.await.unwrap(), photo.len());
 }

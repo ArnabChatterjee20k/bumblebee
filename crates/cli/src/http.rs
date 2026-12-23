@@ -8,7 +8,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
 use std::ops::Range;
 use std::path::{Path as FilePath, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -45,7 +46,11 @@ const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
 /// A device that sends nothing for this long in the middle of a request is gone.
-const MAX_PAUSE: Duration = Duration::from_secs(60);
+static MAX_PAUSE: LazyLock<Duration> = LazyLock::new(|| {
+    // Only for tests, which can't wait that long.
+    let given = std::env::var("BUMBLEBEE_MAX_PAUSE_SECONDS");
+    Duration::from_secs(given.ok().and_then(|s| s.parse().ok()).unwrap_or(60))
+});
 /// "off" when the PIN is turned off.
 const PIN_SETTING: &str = "pin";
 const SERVER_ID_SETTING: &str = "server-id";
@@ -534,17 +539,26 @@ impl<S: Send + Sync> FromRequest<S> for Body {
 
     async fn from_request(request: Request, state: &S) -> Result<Self> {
         // On a time limit per piece, so a slow connection may take as long as it needs.
+        let stopped = Arc::new(AtomicBool::new(false));
         let request = request.map(|body| {
-            let pieces = body.into_data_stream().timeout(MAX_PAUSE);
-            axum::body::Body::from_stream(pieces.map(|piece| match piece {
-                Ok(piece) => piece,
-                Err(_) => Err(axum::Error::new("nothing arrived for too long")),
+            let stopped = stopped.clone();
+            let pieces = body.into_data_stream().timeout(*MAX_PAUSE);
+            axum::body::Body::from_stream(pieces.map(move |piece| {
+                piece.unwrap_or_else(|too_long| {
+                    stopped.store(true, Ordering::Relaxed);
+                    Err(axum::Error::new(too_long))
+                })
             }))
         });
-        let body = Bytes::from_request(request, state).await;
-        body.map(Body).map_err(|e| {
-            ApiError::Invalid(format!("The request cannot be read: {}.", e.body_text()))
-        })
+        match Bytes::from_request(request, state).await {
+            Ok(body) => Ok(Body(body)),
+            // A phone that was asleep goes on by itself after this.
+            Err(_) if stopped.load(Ordering::Relaxed) => Err(ApiError::TooSlow),
+            Err(e) => Err(ApiError::Invalid(format!(
+                "The request cannot be read: {}.",
+                e.body_text()
+            ))),
+        }
     }
 }
 
@@ -931,6 +945,8 @@ mod tests {
         assert_eq!(slow.unwrap().0.len(), 200);
         let stopped = Body::from_request(pieces(1, Duration::from_secs(3600)), &());
         let result = tokio::time::timeout(Duration::from_secs(120), stopped).await;
-        assert!(matches!(result, Ok(Err(ApiError::Invalid(_)))));
+        let answer = result.unwrap().err().unwrap().into_response();
+        // The page tries again after a 503, but not after a 400.
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }
