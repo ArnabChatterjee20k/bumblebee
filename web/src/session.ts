@@ -23,6 +23,8 @@ export class Session extends Observable {
   uploads: Upload[] = [];
   signedOut = false;
   reachable = true;
+  /** When the computer was asked for the state above. */
+  stateAskedAt = 0;
 
   private timer: ReturnType<typeof setTimeout> | undefined;
   private refreshes = 0;
@@ -79,6 +81,7 @@ export class Session extends Observable {
       const state = await getState();
       if (refresh !== this.refreshes) return;
       this.state = state;
+      this.stateAskedAt = askedAt;
       this.reachable = true;
       this.signedOut = false;
       const known = new Set(state.transfers.map((transfer) => transfer.id));

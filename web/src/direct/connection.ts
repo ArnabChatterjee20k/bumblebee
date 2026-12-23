@@ -7,7 +7,8 @@ export type ConnectionSignal = { lane: number } & LaneSignal;
 
 /** One WebRTC connection slows down after every lost packet. Two carry about a third more. */
 const LANES = 2;
-const CONNECT_TIMEOUT = 20_000;
+/** Devices on one network need much less than this. */
+const CONNECT_TIMEOUT = 7000;
 /** Time for the last messages to leave. */
 const LINGER = 2000;
 const MAX_MESSAGE = 64 * 1024;
