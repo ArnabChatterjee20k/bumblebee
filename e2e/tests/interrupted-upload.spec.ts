@@ -1,5 +1,8 @@
+import { once } from "node:events";
 import { rm, writeFile } from "node:fs/promises";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
+import { networkAddress } from "../support/bumblebee";
 import type { Device } from "../support/device";
 import {
   CHUNK,
@@ -262,5 +265,51 @@ test("two folders dropped together continue when they are dropped again", async 
   expect(await contentsOf(saveDir)).toEqual({
     ...inFolder("one", await contentsOf(one)),
     ...inFolder("two", await contentsOf(two)),
+  });
+});
+
+test.describe("on a phone that falls asleep", () => {
+  // Otherwise a minute.
+  test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });
+
+  test("an upload goes on by itself after a pause in the middle", async ({
+    server,
+    newDevice,
+    saveDir,
+    scratch,
+  }) => {
+    // Passes everything on, until an upload stands still like that of a sleeping phone.
+    let asleep = false;
+    const between = createServer((phone) => {
+      const computer = connect(server.port, networkAddress());
+      let passed = 0;
+      phone.on("data", (data) => {
+        computer.write(data);
+        passed += data.length;
+        if (!asleep && passed > CHUNK / 2) {
+          asleep = true;
+          phone.pause();
+        }
+      });
+      computer.pipe(phone);
+      for (const [one, other] of [
+        [phone, computer],
+        [computer, phone],
+      ] as const) {
+        one.on("error", () => {});
+        one.on("close", () => other.destroy());
+      }
+    });
+    await once(between.listen(0, networkAddress()), "listening");
+    const { port } = between.address() as AddressInfo;
+
+    const phone = await newDevice("phone", "Anna’s phone");
+    await phone.pair(`http://${networkAddress()}:${port}`, PIN);
+    const film = await makeFile(scratch, "film.mp4", 3 * CHUNK);
+    await phone.chooseFiles(film);
+    await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+    expect(asleep).toBe(true);
+    expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+    between.close();
   });
 });
