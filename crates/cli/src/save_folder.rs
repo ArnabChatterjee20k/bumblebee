@@ -6,6 +6,9 @@ use std::{env, fs};
 
 use anyhow::{Context, bail};
 
+/// The file that holds the last folder.
+const MEMORY: &str = "save-folder";
+
 /// How to talk to the person at the terminal.
 pub struct Terminal<'a> {
     pub input: &'a mut dyn BufRead,
@@ -91,26 +94,24 @@ fn prepare(folder: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn remembered() -> Option<PathBuf> {
-    let folder = fs::read_to_string(memory()?).ok()?;
+    let folder = fs::read_to_string(config_folder()?.join(MEMORY)).ok()?;
     Some(folder.trim_end_matches('\n').into()).filter(|folder: &PathBuf| folder.is_absolute())
 }
 
 pub fn remember(folder: &Path) -> io::Result<()> {
-    let memory = memory().ok_or(io::ErrorKind::NotFound)?;
-    if let Some(parent) = memory.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(memory, format!("{}\n", folder.display()))
+    let config = config_folder().ok_or(io::ErrorKind::NotFound)?;
+    fs::create_dir_all(&config)?;
+    fs::write(config.join(MEMORY), format!("{}\n", folder.display()))
 }
 
-/// The file that holds the last folder.
-fn memory() -> Option<PathBuf> {
+/// Where this computer's own things are kept, whatever the save folder is.
+pub fn config_folder() -> Option<PathBuf> {
     let from = |name| {
         env::var_os(name)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    let folder = from("BUMBLEBEE_CONFIG_DIR").or_else(|| {
+    from("BUMBLEBEE_CONFIG_DIR").or_else(|| {
         let shared = if cfg!(windows) {
             from("APPDATA")
         } else if cfg!(target_os = "macos") {
@@ -119,8 +120,7 @@ fn memory() -> Option<PathBuf> {
             from("XDG_CONFIG_HOME").or_else(|| env::home_dir().map(|home| home.join(".config")))
         };
         Some(shared?.join("bumblebee"))
-    })?;
-    Some(folder.join("save-folder"))
+    })
 }
 
 #[cfg(test)]
