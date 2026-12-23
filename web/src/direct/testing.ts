@@ -77,6 +77,8 @@ export function pause(milliseconds: number): Promise<void> {
 
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
+  /** Every change has its own time, as on a disk. */
+  private static changes = 0;
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
@@ -104,7 +106,7 @@ export class FakeFolder {
     if (this.folders.has(name)) throw new DOMException("", "TypeMismatchError");
     if (!this.files.has(name)) {
       if (!create) throw new DOMException("", "NotFoundError");
-      this.files.set(name, new Blob([]));
+      this.write(name, new Blob([]));
     }
     return {
       name,
@@ -113,11 +115,15 @@ export class FakeFolder {
         write: async (content: Blob) => {
           const error = this.writeError ?? this.top?.writeError;
           if (error) throw error;
-          this.files.set(name, content);
+          this.write(name, content);
         },
         close: async () => {},
       }),
     };
+  }
+
+  private write(name: string, content: Blob): void {
+    this.files.set(name, new File([content], name, { lastModified: ++FakeFolder.changes }));
   }
 
   async removeEntry(name: string): Promise<void> {
