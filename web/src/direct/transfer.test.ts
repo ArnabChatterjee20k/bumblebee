@@ -330,7 +330,8 @@ test("files saved before a drop are not sent or saved twice", async () => {
   links[0].stopAfter = 2 * CHUNK_SIZE;
   await receiving.accept(folder.handle);
   await vi.waitFor(
-    async () => expect((await store.arrived(receiving.id)).saved).toEqual(new Set([0])),
+    async () =>
+      expect((await store.arrived(receiving.id)).saved).toMatchObject([{ file: 0, path: "small" }]),
     WAIT,
   );
   links[0].cut();
@@ -346,7 +347,7 @@ test("without a folder the second time, files saved in the first are sent again"
   links[0].stopAfter = 2 * CHUNK_SIZE;
   await receiving.accept(new FakeFolder().handle);
   await vi.waitFor(
-    async () => expect((await store.arrived(receiving.id)).saved.size).toBe(1),
+    async () => expect((await store.arrived(receiving.id)).saved).toHaveLength(1),
     WAIT,
   );
   links[0].cut();
@@ -354,6 +355,81 @@ test("without a folder the second time, files saved in the first are sent again"
   await again.receiving.accept();
   await reaches(again.receiving, "done");
   expect(downloads[0]?.content.size).toBeGreaterThan(3 * CHUNK_SIZE + 1);
+});
+
+test.each([
+  ["another folder", true],
+  ["the same folder, where one was deleted and one was changed", false],
+])("into %s the second time, everything ends up there", async (_, other) => {
+  const files = [
+    file("a/one", "1"),
+    file("a/two", "22"),
+    file("three", "333"),
+    file("big", noise(3 * CHUNK_SIZE)),
+  ];
+  const first = new FakeFolder();
+  const old = await connect(await makeSending(files));
+  old.links[0].stopAfter = 2 * CHUNK_SIZE;
+  await old.receiving.accept(first.handle);
+  await vi.waitFor(
+    async () => expect((await store.arrived(old.receiving.id)).saved).toHaveLength(3),
+    WAIT,
+  );
+  old.links[0].cut();
+
+  const second = other ? new FakeFolder() : first;
+  first.folders.get("a")?.files.delete("one");
+  first.files.set("three", new Blob(["abc"]));
+  const again = await connect(await makeSending(files));
+  await again.receiving.accept(second.handle);
+  await reaches(again.receiving, "done");
+  const { big, ...small } = await second.contents();
+  expect(big?.length).toBeGreaterThan(0);
+  expect(small).toEqual(
+    other
+      ? { "a/one": "1", "a/two": "22", three: "333" }
+      : { "a/one": "1", "a/two": "22", three: "abc", "three (1)": "333" },
+  );
+});
+
+test("what an earlier version of the page noted as saved is fetched again", async () => {
+  const files = [file("small", "s"), file("other", "o")];
+  const { receiving } = await connect(await makeSending(files));
+  await store.transfers(); // creates the database
+  await new Promise<void>((resolve) => {
+    indexedDB.open(`test${databases}`).onsuccess = (event) => {
+      const database = (event.target as IDBOpenDBRequest).result;
+      const change = database.transaction("saved", "readwrite");
+      change.objectStore("saved").put(true, [receiving.id, 0]);
+      change.oncomplete = () => resolve();
+    };
+  });
+  const folder = new FakeFolder();
+  await receiving.accept(folder.handle);
+  await reaches(receiving, "done");
+  expect(await folder.contents()).toEqual({ small: "s", other: "o" });
+});
+
+test("two tabs that save into different folders both end up with everything", async () => {
+  const files = [file("small", "s"), file("big", noise(3 * CHUNK_SIZE))];
+  const folders = [new FakeFolder(), new FakeFolder()] as const;
+  const one = await makeSending(files);
+  const first = await connect(one);
+  first.links[0].stopAfter = 2 * CHUNK_SIZE;
+  await first.receiving.accept(folders[0].handle);
+  await until(() => folders[0].files.get("small")?.size === 1);
+
+  const second = await connect(await makeSending(files));
+  second.links[0].stopAfter = 2 * CHUNK_SIZE;
+  await second.receiving.accept(folders[1].handle);
+  await until(() => folders[1].files.get("small")?.size === 1);
+
+  first.links[0].cut();
+  await reaches(one, "reconnecting");
+  await connect(one, first.receiving);
+  await reaches(first.receiving, "done");
+  expect([...folders[0].files.keys()].sort()).toEqual(["big", "small"]);
+  expect(folders[0].files.get("big")?.size).toBe(3 * CHUNK_SIZE);
 });
 
 // As in two tabs: the page of the first try does not know of the second.
@@ -411,7 +487,7 @@ test("a transfer never ends well when stored chunks are gone", async () => {
   store.file = async (id, index) => {
     if (index === 1) {
       const { owner } = (await store.transfer(id)) as TransferRecord;
-      await store.markSaved(id, index, owner);
+      await store.markSaved(id, { file: index, path: "b", size: 3, modified: 1 }, owner);
     }
     return read(id, index);
   };
