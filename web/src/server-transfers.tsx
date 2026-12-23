@@ -23,7 +23,7 @@ function recipientName(recipient: Recipient, state: ServerState): string {
   return state.devices.find(({ id }) => id === recipient.id)?.name ?? "a removed device";
 }
 
-const senderName = ({ sender }: Transfer, state: ServerState) =>
+export const senderName = ({ sender }: Transfer, state: ServerState) =>
   sender === null
     ? state.computer
     : (state.devices.find(({ id }) => id === sender)?.name ?? "a removed device");
@@ -128,6 +128,9 @@ interface CardProps {
   session: Session;
   state: ServerState;
   saveDir: string | null;
+  /** The person already downloaded these files with this browser. */
+  downloaded: boolean;
+  onDownload: () => void;
 }
 
 /** A transfer this page is not sending itself. */
@@ -184,6 +187,7 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
   const [stored, setStored] = useState<StoredFile[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [changed, setChanged] = useState<OutgoingFile[] | null>(null);
   // After a failure it asks again with each new state from the computer.
   useEffect(() => {
     getFiles(transfer.id).then(
@@ -201,9 +205,13 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
   const chosenAs = howChosen(stored ?? []);
   const isFolder = chosenAs === "folder";
   const recipient = recipientName(transfer.recipient, state);
+  const otherTab = session.otherTabSending(transfer.id);
 
   const continueWith = async (files: OutgoingFile[]) => {
+    setChanged(null);
+    setProblem(null);
     if (!stored || !sameFiles(files, stored)) {
+      if (stored && sameNames(files, stored)) return setChanged(files);
       return setProblem(`Those are different files. Choose “${transfer.label}” again.`);
     }
     session.send(transfer.recipient, files, transfer.id);
@@ -212,23 +220,44 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
     deleteTransfer(transfer.id)
       .then(() => session.refresh())
       .catch((error) => setProblem(errorText(error)));
+  const status = () => {
+    if (otherTab?.paused) return "Paused in another tab of this browser. Resume it there.";
+    if (otherTab) return "Another tab of this browser is sending this. Keep that tab open.";
+    if (changed) {
+      return `“${transfer.label}” has changed since. What was sent before can’t be used. Send it as new?`;
+    }
+    if (problem) return problem;
+    if (chosenAs === "mixed") {
+      return `Not finished. To continue, choose ${recipient} under “Send to”, then drop the same files and folders on this page again.`;
+    }
+    return `Not finished. Choose the same ${isFolder ? "folder" : "files"} again to continue.`;
+  };
   return (
     <TransferCard
       label={transfer.label}
       who={`To ${recipientName(transfer.recipient, state)}`}
       files={transfer.files}
       size={transfer.size}
-      status={
-        problem ??
-        (chosenAs === "mixed"
-          ? `Not finished. To continue, choose ${recipient} under “Send to”, then drop the same files and folders on this page again.`
-          : `Not finished. Choose the same ${chosenAs === "folder" ? "folder" : "files"} again to continue.`)
-      }
-      problem={problem !== null}
-      progress={{ done: transfer.received, size: transfer.size, speed: 0, moving: false }}
+      status={status()}
+      problem={problem !== null && !otherTab}
+      progress={{
+        done: transfer.received,
+        size: transfer.size,
+        speed: 0,
+        moving: otherTab?.paused === false,
+      }}
     >
       <div class="actions">
-        {chosenAs !== "mixed" && (
+        {changed && !otherTab && (
+          <button
+            type="button"
+            class="button primary"
+            onClick={() => session.send(transfer.recipient, changed, transfer.id)}
+          >
+            Send as new
+          </button>
+        )}
+        {chosenAs !== "mixed" && !changed && !otherTab && (
           <ChooseButton
             key={chosenAs}
             folder={isFolder}
@@ -259,7 +288,68 @@ export function sameFiles(chosen: OutgoingFile[], stored: StoredFile[]): boolean
   );
 }
 
-function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
+/** The computer writes these in names as "_". */
+const WRITTEN_AS_UNDERSCORE = /[\p{Cc}\\<>:"|?*]/gu;
+
+/** The person chose what was asked for, even if it changed since: the same files, or the folder. */
+export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean {
+  const names = (files: { path: string }[]) => {
+    const isFolder = howChosen(files) === "folder";
+    const all = files.map(({ path }) => (isFolder ? path.split("/")[0] : path) ?? "");
+    const written = all.map((name) => name.replace(WRITTEN_AS_UNDERSCORE, "_"));
+    return [...new Set(written)].sort().join("/");
+  };
+  return names(chosen) === names(stored);
+}
+
+/** Taps on a link must reach the browser before the link moves elsewhere on the page. */
+const afterTap = (act: () => void) => () => void setTimeout(act);
+
+function DownloadLink(props: { transfer: Transfer; again?: boolean; onDownload: () => void }) {
+  const { id, files } = props.transfer;
+  const label = files === 1 ? "Download" : "Download all (.zip)";
+  return (
+    <a
+      class={props.again ? "button" : "button primary"}
+      href={files === 1 ? fileUrl(id, 0) : zipUrl(id)}
+      download
+      onClick={afterTap(props.onDownload)}
+    >
+      <Icon name="down" />
+      {props.again ? "Download again" : label}
+    </a>
+  );
+}
+
+/** Files from someone else, ready for this device. */
+export function ReadyCard(props: {
+  transfer: Transfer;
+  state: ServerState;
+  onDownload: () => void;
+  onLater: () => void;
+}) {
+  const { transfer } = props;
+  return (
+    <TransferCard
+      intro={`${senderName(transfer, props.state)} sent you`}
+      label={transfer.label}
+      files={transfer.files}
+      size={transfer.size}
+      status={null}
+      progress={null}
+    >
+      <div class="actions">
+        <DownloadLink transfer={transfer} onDownload={props.onDownload} />
+        <button type="button" class="button" onClick={props.onLater}>
+          Not now
+        </button>
+      </div>
+      {transfer.files > 1 && <FileList transfer={transfer} />}
+    </TransferCard>
+  );
+}
+
+function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownload }: CardProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const { me } = state;
   const forComputer = transfer.recipient.kind === "computer";
@@ -290,21 +380,17 @@ function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
     >
       <div class="actions">
         {transfer.complete && !forComputer && (
-          <a
-            class="button primary"
-            href={transfer.files === 1 ? fileUrl(transfer.id, 0) : zipUrl(transfer.id)}
-            download
-          >
-            <Icon name="down" />
-            {transfer.files === 1 ? "Download" : "Download all (.zip)"}
-          </a>
+          <DownloadLink transfer={transfer} again={downloaded} onDownload={onDownload} />
         )}
-        {mayRemove && forComputer && (
+        {mayRemove && !transfer.complete && (
+          <ConfirmButton label="Cancel" question="Stop receiving?" onConfirm={remove} />
+        )}
+        {mayRemove && transfer.complete && forComputer && (
           <button type="button" class="button quiet" onClick={remove}>
             Remove from list
           </button>
         )}
-        {mayRemove && !forComputer && (
+        {mayRemove && transfer.complete && !forComputer && (
           <ConfirmButton label="Remove" question="Delete these files?" onConfirm={remove} />
         )}
       </div>

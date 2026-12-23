@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { forgetDevice, type ServerState, type Settings, setPin } from "./api";
+import { MAX_NAME } from "./device-name";
 import type { Direct } from "./direct";
 import type { Session } from "./session";
 import { ConfirmButton, Dialog, errorText, FieldForm } from "./ui";
@@ -30,7 +31,7 @@ export function SettingsDialog(props: {
         value={props.name}
         action="Save"
         done="Saved"
-        maxLength={60}
+        maxLength={MAX_NAME}
         onSubmit={props.onRename}
       />
       {state && settings && (

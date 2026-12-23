@@ -68,7 +68,8 @@ Owner only:
 - `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join token. Paired devices stay paired.
 - `DELETE /api/devices/{id}` → 204.
 
-The web app reads `#join=`, `#owner=` and `#pair=` from the address, then clears the address bar.
+The web app reads `#join=`, `#owner=`, `#pair=` and `#name=` from the address, then clears the address bar. `#name=` is what this device is called on the
+computer it came from; the page suggests that name and never takes it over by itself.
 
 ## Frame
 
