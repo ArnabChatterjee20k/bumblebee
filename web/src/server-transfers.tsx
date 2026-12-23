@@ -9,6 +9,7 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
+import { downloadsPlace } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { formatFiles, formatSize } from "./format";
 import { Icon } from "./icons";
@@ -24,7 +25,7 @@ function recipientName(recipient: Recipient, state: ServerState): string {
   return state.devices.find(({ id }) => id === recipient.id)?.name ?? "a removed device";
 }
 
-const senderName = ({ sender }: Transfer, state: ServerState) =>
+export const senderName = ({ sender }: Transfer, state: ServerState) =>
   sender === null
     ? state.computer
     : (state.devices.find(({ id }) => id === sender)?.name ?? "a removed device");
@@ -135,6 +136,9 @@ interface CardProps {
   session: Session;
   state: ServerState;
   saveDir: string | null;
+  /** The person already downloaded these files with this browser. */
+  downloaded: boolean;
+  onDownload: () => void;
 }
 
 /** A transfer this page is not sending itself. */
@@ -304,7 +308,54 @@ export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean
   return names(chosen) === names(stored);
 }
 
-function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
+/** Taps on a link must reach the browser before the link moves elsewhere on the page. */
+const afterTap = (act: () => void) => () => void setTimeout(act);
+
+function DownloadLink(props: { transfer: Transfer; again?: boolean; onDownload: () => void }) {
+  const { id, files } = props.transfer;
+  const label = files === 1 ? "Download" : "Download all (.zip)";
+  return (
+    <a
+      class={props.again ? "button" : "button primary"}
+      href={files === 1 ? fileUrl(id, 0) : zipUrl(id)}
+      download
+      onClick={afterTap(props.onDownload)}
+    >
+      <Icon name="down" />
+      {props.again ? "Download again" : label}
+    </a>
+  );
+}
+
+/** Files from someone else, ready for this device. */
+export function ReadyCard(props: {
+  transfer: Transfer;
+  state: ServerState;
+  onDownload: () => void;
+  onLater: () => void;
+}) {
+  const { transfer } = props;
+  return (
+    <TransferCard
+      intro={`${senderName(transfer, props.state)} sent you`}
+      label={transfer.label}
+      files={transfer.files}
+      size={transfer.size}
+      status={null}
+      progress={null}
+    >
+      <div class="actions">
+        <DownloadLink transfer={transfer} onDownload={props.onDownload} />
+        <button type="button" class="button" onClick={props.onLater}>
+          Not now
+        </button>
+      </div>
+      {transfer.files > 1 && <FileList transfer={transfer} />}
+    </TransferCard>
+  );
+}
+
+function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownload }: CardProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const { me } = state;
   const forComputer = transfer.recipient.kind === "computer";
@@ -319,7 +370,12 @@ function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
     if (!transfer.complete) return "On its way…";
     if (unsaved) return unsaved;
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
-    return "Ready to download";
+    if (!downloaded) return "Ready to download";
+    const place = `In ${downloadsPlace()}`;
+    // The browser does not tell the page when it is done.
+    return transfer.files === 1
+      ? `${place} once it’s downloaded`
+      : `${place} as “${transfer.label}.zip” once it’s downloaded`;
   };
   return (
     <TransferCard
@@ -338,14 +394,7 @@ function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
       {transfer.complete && <UnsavedFiles transfer={transfer} session={session} />}
       <div class="actions">
         {transfer.complete && !forComputer && (
-          <a
-            class="button primary"
-            href={transfer.files === 1 ? fileUrl(transfer.id, 0) : zipUrl(transfer.id)}
-            download
-          >
-            <Icon name="down" />
-            {transfer.files === 1 ? "Download" : "Download all (.zip)"}
-          </a>
+          <DownloadLink transfer={transfer} again={downloaded} onDownload={onDownload} />
         )}
         {mayRemove && !transfer.complete && (
           <ConfirmButton label="Cancel" question="Stop receiving?" onConfirm={remove} />

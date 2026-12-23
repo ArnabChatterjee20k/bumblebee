@@ -56,7 +56,7 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   this computer), or nothing when the PIN is off. With a valid session already, a correct owner
   token upgrades that device; otherwise the existing device is returned.
   At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
-  random bits, new on every start, and keep working meanwhile.
+  random bits, new on every start, and keep working meanwhile. The join token is made of digits, which keeps the QR code small.
 - `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner. `saveProblem` is a sentence for the owner, null for

@@ -1,4 +1,5 @@
 import { useState } from "preact/hooks";
+import { downloadsPlace } from "./device-name";
 import type { Direct, DirectTransfer } from "./direct";
 import { TransferCard } from "./transfer-card";
 import { ConfirmButton, errorText, FieldForm } from "./ui";
@@ -7,7 +8,20 @@ const ENDED = ["done", "declined", "cancelled", "failed"];
 
 export const directActive = ({ status }: DirectTransfer) => !ENDED.includes(status);
 
-export function directStatus({ direction, status, peer, message }: DirectTransfer): string {
+/** The folders people chose when they accepted, by transfer. */
+const chosenFolders = new Map<string, string>();
+
+function savedText({ id, files, label }: DirectTransfer): string {
+  const folder = chosenFolders.get(id);
+  if (folder === "") return "In the folder you chose";
+  if (folder !== undefined) return `In the folder “${folder}” you chose`;
+  return files === 1
+    ? `In ${downloadsPlace()}`
+    : `In ${downloadsPlace()} as “${label.replace(/[/\\]/g, "_")}.zip”`;
+}
+
+export function directStatus(transfer: DirectTransfer): string {
+  const { direction, status, peer, message } = transfer;
   const sending = direction === "send";
   switch (status) {
     case "connecting":
@@ -27,7 +41,7 @@ export function directStatus({ direction, status, peer, message }: DirectTransfe
     case "saving":
       return "Putting the files together…";
     case "done":
-      return sending ? `${peer.name} has it` : "Saved on this device";
+      return sending ? `${peer.name} has it` : savedText(transfer);
     case "declined":
       return sending ? `${peer.name} said no` : "Declined";
     case "cancelled":
@@ -44,11 +58,14 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
   const asksMe = !sending && status === "waiting";
   const started = ["active", "paused", "reconnecting", "saving"].includes(status);
 
-  const accept = (folder?: FileSystemDirectoryHandle) =>
-    direct.accept(id, folder).then(
+  const accept = (folder?: FileSystemDirectoryHandle) => {
+    if (folder) chosenFolders.set(id, folder.name);
+    else chosenFolders.delete(id);
+    return direct.accept(id, folder).then(
       () => setProblem(null),
       (error) => setProblem(errorText(error)),
     );
+  };
   const acceptIntoFolder = async () => {
     let folder: FileSystemDirectoryHandle | undefined;
     try {
@@ -61,12 +78,13 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
 
   return (
     <TransferCard
+      intro={asksMe ? `${peer.name} wants to send you` : undefined}
       label={transfer.label}
-      who={`${sending ? "To" : "From"} ${peer.name}, directly`}
+      who={asksMe ? undefined : `${sending ? "To" : "From"} ${peer.name}, directly`}
       files={transfer.files}
       size={transfer.size}
       reveal={sending}
-      status={problem ?? directStatus(transfer)}
+      status={problem ?? (asksMe ? null : directStatus(transfer))}
       problem={problem !== null || status === "failed" || status === "reconnecting"}
       progress={
         started

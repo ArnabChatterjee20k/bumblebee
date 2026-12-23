@@ -83,7 +83,7 @@ pub struct Invitation {
 }
 
 /// Files this computer offers to every device.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Offer {
     pub id: String,
     pub label: String,
