@@ -179,6 +179,49 @@ fn a_save_folder_that_went_away_is_named() {
     assert_eq!(fs::read(drive.join("a")).unwrap(), b"a");
 }
 
+/// Unlike moving it back, this makes other files of it, as a drive has when it is plugged in again.
+#[cfg(unix)]
+fn plug_in_again(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        match entry.file_type().unwrap().is_dir() {
+            true => plug_in_again(&entry.path(), &to.join(entry.file_name())),
+            false => drop(fs::copy(entry.path(), to.join(entry.file_name())).unwrap()),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_drive_that_was_plugged_in_again_is_used_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let (drive, out) = (dir.path().join("My drive"), dir.path().join("elsewhere"));
+    fs::write(dir.path().join("letter"), "dear").unwrap();
+    let store = open(&drive);
+    let id = begin(&store, &[meta("a", 1), meta("b", 1)]).id;
+    let (offer, _) = store.offer(&[dir.path().join("letter")]).unwrap();
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    // Nothing happens as long as it is the same one.
+    store.reopen_if_replaced().unwrap();
+    for _ in 0..2 {
+        fs::rename(&drive, &out).unwrap();
+        store.reopen_if_replaced().unwrap();
+        assert!(!drive.exists());
+        plug_in_again(&out, &drive);
+        fs::remove_dir_all(&out).unwrap();
+        store.reopen_if_replaced().unwrap();
+        assert!(matches!(Store::open(&drive), Err(Error::AlreadyRunning(_))));
+        // What was written last is still there, and so is what this run offers.
+        assert_eq!(store.missing(&id).unwrap(), [(1, vec![0])]);
+        assert_eq!(store.transfer(&offer.id).unwrap().files, 1);
+    }
+    send(&store, &id, &[(1, b"b")]).unwrap();
+    assert_eq!(names(&drive), ["a", "b"]);
+    drop(store);
+    assert!(open(&drive).transfer(&id).unwrap().complete);
+}
+
 #[test]
 fn removing_during_an_upload_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();

@@ -437,12 +437,12 @@ impl Store {
             let ids = query.query_map([], |r| r.get(0))?;
             Ok(ids.collect::<Result<_, _>>()?)
         };
-        let unfinished = list("SELECT DISTINCT transfer FROM files WHERE NOT complete")?;
-        let needed: HashSet<String> =
-            list("SELECT id FROM transfers WHERE recipient <> '@computer'")?
-                .into_iter()
-                .chain(unfinished.iter().cloned())
-                .collect();
+        let needed: HashSet<String> = list(
+            "SELECT id FROM transfers WHERE recipient <> '@computer'
+             UNION SELECT transfer FROM files WHERE NOT complete",
+        )?
+        .into_iter()
+        .collect();
         for folder in fs::read_dir(self.state_dir.join("incoming"))? {
             let folder = folder?;
             if !folder
@@ -453,6 +453,16 @@ impl Store {
                 let _ = fs::remove_dir_all(folder.path());
             }
         }
+        self.finish_interrupted()
+    }
+
+    /// Saves files that have all their data, and asks again for data that was lost.
+    pub(super) fn finish_interrupted(&self) -> Result<()> {
+        let unfinished: Vec<String> = self
+            .db()
+            .prepare("SELECT DISTINCT transfer FROM files WHERE NOT complete")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         for transfer in unfinished {
             // It must be possible to start with a full disk. Going on with the transfer does all
             // of this again.
@@ -473,7 +483,7 @@ impl Store {
         problem
     }
 
-    fn folder_problem(&self) -> Option<Error> {
+    pub(super) fn folder_problem(&self) -> Option<Error> {
         let incoming = self.state_dir.join("incoming");
         if !incoming.is_dir() {
             let name = self

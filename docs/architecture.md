@@ -44,6 +44,11 @@ take up to twice as long, which is still faster than Wi-Fi. The cost is higher f
 Windows, which waits for each file. We accept that, because people delete their copy once they are told
 that a file has arrived.
 
+**A drive can come back.** When the save folder is on a drive that was unplugged, the server still has the files of the old
+connection open, and could go on writing its records there without noticing. So before each request it tries to lock the
+lock file in the folder. That works only if it is not the one it holds, which means that the drive was plugged in again,
+and then it opens the records there.
+
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
 chosen over the newer private file system because it works on plain http, which is what a phone uses to open
 `http://192.168.…`. The stored pieces are themselves the record of what arrived, so data and progress can't disagree. The
