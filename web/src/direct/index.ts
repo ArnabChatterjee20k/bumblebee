@@ -44,6 +44,11 @@ export interface DirectTransfer {
   checkNumber: string | null;
   /** Set when status is "failed", or "pinNeeded" after a wrong PIN. */
   message: string | null;
+  /**
+   * Where accepted files go: into the folder the person chose, or to the browser's downloads. The
+   * browser may ask about a download first, and nobody can see what the person answers.
+   */
+  savedTo: "folder" | "downloads" | null;
 }
 
 export interface OutgoingFile {
