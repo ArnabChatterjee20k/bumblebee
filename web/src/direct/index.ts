@@ -60,8 +60,8 @@ export interface DirectState {
 export interface PairingCode {
   code: string;
   link: string;
-  /** The device that used the code or the link, while it is connected. */
-  usedBy(): Peer | null;
+  /** Devices that used the code or the link and are connected. A link works more than once. */
+  usedBy(): Peer[];
 }
 
 export interface Direct {

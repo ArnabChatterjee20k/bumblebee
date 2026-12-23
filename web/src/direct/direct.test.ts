@@ -250,15 +250,34 @@ test("a code says who used it, also when that device is known under another name
   const { phone, tablet, tabletId } = await twoDevices();
   const first = await phone.device.createCode();
   await tablet.device.useCode(first.code);
-  await eventually(() => expect(first.usedBy()?.name).toBe("Tablet"));
+  await eventually(() => expect(first.usedBy()[0]?.name).toBe("Tablet"));
   tablet.device.setName("Renamed");
-  await eventually(() => expect(first.usedBy()?.name).toBe("Renamed"));
+  await eventually(() => expect(first.usedBy()[0]?.name).toBe("Renamed"));
 
   const second = await phone.device.createCode();
   await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(true));
-  expect(second.usedBy()).toBe(null);
+  expect(second.usedBy()).toEqual([]);
   await tablet.device.useCode(second.code);
-  await eventually(() => expect(second.usedBy()?.id).toBe(tabletId()));
+  await eventually(() => expect(second.usedBy()[0]?.id).toBe(tabletId()));
+});
+
+test("other tabs of this browser never count as users of a code", async () => {
+  const { phone, tablet } = await twoDevices();
+  const { code, link, usedBy } = await phone.device.createCode();
+  start("Phone", phone.store);
+  const others = () => phone.device.state.peers.filter(({ paired }) => paired);
+  await eventually(() => expect(others()).toHaveLength(1));
+  expect(usedBy()).toEqual([]);
+
+  const laptop = start("Laptop");
+  await tablet.device.useCode(code);
+  await laptop.device.useLink(link.split("#pair=")[1] ?? "");
+  await eventually(() => expect(others()).toHaveLength(3));
+  expect(
+    usedBy()
+      .map(({ name }) => name)
+      .sort(),
+  ).toEqual(["Laptop", "Tablet"]);
 });
 
 test("a code pairs two devices until one forgets the other", async () => {

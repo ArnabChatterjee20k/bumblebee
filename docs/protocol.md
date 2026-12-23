@@ -107,6 +107,8 @@ Server → client:
 
 A code and the QR link `#pair=<room>` do the same: they put two devices in a room. Both remember the room, and so find each other next time.
 
+Every browser is also in a room that only its own tabs know. A peer in there is another tab of the same browser.
+
 Because Chrome hides local addresses behind `.local` names that some routers do not pass on, the receiver of an ICE candidate also adds a
 copy of it with the peer's `address`, when given.
 

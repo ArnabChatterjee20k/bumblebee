@@ -25,13 +25,14 @@ const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 const OFFER_TIMEOUT = 20_000;
 const PIN_TIMEOUT = 5 * 60_000;
-const MAX_ROOMS = 32;
+/** One less than the server allows, because every browser has a room of its own. */
+const MAX_ROOMS = 31;
 /** Connections and unanswered offers one device may have open here. */
 const MAX_PER_PEER = 20;
 
 export class DirectMode extends Observable implements Direct {
   private readonly introducer = new Introducer({
-    greeting: () => ({ name: this.name, rooms: this.rooms }),
+    greeting: () => ({ name: this.name, rooms: [this.ownRoom, ...this.rooms] }),
     onChange: () => this.peersChanged(),
     onSignal: (from, data) => this.receiveSignal(from, data as Signal),
   });
@@ -46,6 +47,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly pinGuard = new PinGuard();
   private readonly wakeLock = new WakeLock();
   private rooms: string[] = [];
+  /** Only tabs of this browser know it, so whoever is in it is this device. */
+  private ownRoom = randomId();
   private redraw: ReturnType<typeof setInterval> | undefined;
   private look: ReturnType<typeof setInterval> | undefined;
   private device: Promise<string> | null = null;
@@ -112,10 +115,12 @@ export class DirectMode extends Observable implements Direct {
   async createCode(): Promise<PairingCode> {
     const { code, room } = await this.introducer.createCode();
     await this.useLink(room);
-    // Every code has a room of its own, so nobody else can be in there.
+    // Every code has a room of its own, so whoever else is in there used it.
     const usedBy = () => {
-      const guest = this.introducer.peers.find(({ rooms }) => rooms.includes(room));
-      return this.state.peers.find(({ id }) => id === guest?.id) ?? null;
+      const guests = this.introducer.peers.filter(
+        ({ rooms }) => rooms.includes(room) && !rooms.includes(this.ownRoom),
+      );
+      return this.state.peers.filter(({ id }) => guests.some((guest) => guest.id === id));
     };
     return { code, link: `${location.origin}/#pair=${room}`, usedBy };
   }
@@ -405,6 +410,7 @@ export class DirectMode extends Observable implements Direct {
   // Rooms and peers
 
   private async loadRooms(): Promise<void> {
+    this.ownRoom = await this.remembered("own room");
     const rooms = await this.store.rooms();
     rooms.sort((a, b) => Number(b.used) - Number(a.used) || b.created - a.created);
     this.rooms = rooms.slice(0, MAX_ROOMS).map(({ room }) => room);
@@ -429,16 +435,17 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private deviceId(): Promise<string> {
-    this.device ??= this.loadDeviceId();
+    this.device ??= this.remembered("device");
     return this.device;
   }
 
-  private async loadDeviceId(): Promise<string> {
-    const known = await this.store.setting("device");
+  /** Something random that stays the same in this browser. */
+  private async remembered(name: string): Promise<string> {
+    const known = await this.store.setting(name);
     if (known) return known;
-    const device = randomId();
-    await this.store.setSetting("device", device);
-    return device;
+    const id = randomId();
+    await this.store.setSetting(name, id);
+    return id;
   }
 
   // The list of transfers
