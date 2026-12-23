@@ -19,7 +19,8 @@ One binary, one web app:
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
   (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500.
-- The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session`.
+- The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
+  browsers share cookies between ports, and one computer can run several servers.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.

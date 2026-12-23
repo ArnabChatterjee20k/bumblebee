@@ -14,7 +14,6 @@ use bumblebee_core::secret;
 
 use crate::error::ApiError;
 
-const SESSION_COOKIE: &str = "bumblebee_session";
 const YEAR: u32 = 365 * 24 * 60 * 60;
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -109,19 +108,19 @@ pub fn check_pin(pin: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub fn session_of(headers: &HeaderMap) -> Option<&str> {
+pub fn session_of<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|cookie| cookie.trim().split_once('='))
-        .find_map(|(name, value)| (name == SESSION_COOKIE).then_some(value))
+        .find_map(|(name, value)| (name == cookie_name).then_some(value))
 }
 
-pub fn session_cookie(session: &str, secure: bool) -> String {
+pub fn session_cookie(name: &str, session: &str, secure: bool) -> String {
     let secure = if secure { "; Secure" } else { "" };
-    format!("{SESSION_COOKIE}={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age={YEAR}{secure}")
+    format!("{name}={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age={YEAR}{secure}")
 }
 
 /// Stops other web sites from using a visitor's browser to reach this server: they may neither

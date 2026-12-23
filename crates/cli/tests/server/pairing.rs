@@ -18,7 +18,7 @@ async fn a_device_can_join_with_the_pin_the_qr_code_or_the_owner_link() {
             .post("/api/pair", json!({"name": "phone", key: secret}))
             .await;
         let cookie = answer.headers()["set-cookie"].to_str().unwrap().to_string();
-        assert!(cookie.starts_with("bumblebee_session="));
+        assert!(cookie.starts_with("bumblebee_session_"));
         assert!(cookie.ends_with("; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000"));
         assert_eq!(body(answer).await["device"]["owner"], owner);
         let me = &device.state().await["me"];
@@ -139,7 +139,7 @@ async fn nothing_works_without_a_session() {
     ] {
         let made_up = stranger
             .request(method.clone(), path)
-            .header("cookie", "bumblebee_session=made-up");
+            .header("cookie", "bumblebee_session_0123456789abcdef=made-up");
         let answer = made_up.send().await.unwrap();
         assert_eq!(
             error(answer).await,
@@ -253,4 +253,17 @@ async fn a_removed_device_is_out() {
         error(owner.delete(&path).await).await,
         refused(404, "not_found")
     );
+}
+
+/// Browsers send cookies to every port of a computer.
+#[tokio::test]
+async fn a_browser_stays_connected_to_two_servers_on_one_computer() {
+    let (first_dir, second_dir) = (folder(), folder());
+    let first = Server::start(first_dir.path());
+    let second = Server::start(second_dir.path());
+    let at_second = first.device("phone").await.moved_to(&second);
+    let pairing = json!({"name": "phone", "join": second.join_token});
+    body(at_second.post("/api/pair", pairing).await).await;
+    at_second.state().await;
+    at_second.moved_to(&first).state().await;
 }

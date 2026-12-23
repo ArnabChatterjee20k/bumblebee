@@ -41,6 +41,7 @@ const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
 /// "off" when the PIN is turned off.
 const PIN_SETTING: &str = "pin";
+const SERVER_ID_SETTING: &str = "server-id";
 const PIN_OFF: &str = "off";
 
 /// How new devices are asked to prove themselves during this run.
@@ -60,6 +61,8 @@ pub struct Options {
 }
 
 pub struct Server {
+    /// Named after this save folder, because browsers share cookies between the ports of a computer.
+    session_cookie: String,
     options: Options,
     store: Store,
     access: Mutex<Access>,
@@ -92,7 +95,16 @@ impl Server {
                 }
             },
         };
+        let server_id = match store.setting(SERVER_ID_SETTING)? {
+            Some(id) => id,
+            None => {
+                let id = secret::id();
+                store.set_setting(SERVER_ID_SETTING, &id)?;
+                id
+            }
+        };
         Ok(Arc::new(Self {
+            session_cookie: format!("bumblebee_session_{server_id}"),
             options,
             store,
             access: Mutex::new(Access::new(pin)),
@@ -181,7 +193,8 @@ impl Server {
     }
 
     async fn device(self: &Arc<Self>, headers: &HeaderMap) -> Result<Option<Device>> {
-        let Some(session) = auth::session_of(headers).map(str::to_string) else {
+        let Some(session) = auth::session_of(headers, &self.session_cookie).map(str::to_string)
+        else {
             return Ok(None);
         };
         let device = self
@@ -408,7 +421,7 @@ async fn pair(
         .run(move |s| Ok(s.store.add_device(&request.name, owner)?))
         .await?;
     lock(&server.last_seen).insert(device.id.clone(), Instant::now());
-    let cookie = auth::session_cookie(&session, server.options.tls);
+    let cookie = auth::session_cookie(&server.session_cookie, &session, server.options.tls);
     let body = Json(json!({"device": server.describe(device)}));
     Ok(([(header::SET_COOKIE, cookie)], body).into_response())
 }
