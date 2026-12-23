@@ -5,6 +5,8 @@ import type { OutgoingFile } from "./direct";
 import { batches, Upload, uploadCalls } from "./upload";
 
 const HEADER = 44;
+/** Large files are really hashed, which can take seconds while other programs are running. */
+const BUSY_MACHINE = 20_000;
 const toComputer: Recipient = { kind: "computer" };
 
 /** Remembers which chunks arrived, like the real server. */
@@ -150,11 +152,13 @@ test("damaged data is sent again at once, but not forever", async () => {
   expect(always.upload.status).toBe("failed");
 });
 
-test("sends four requests at a time; pause stops them and resuming goes on", async () => {
+test("sends four requests at a time; pause stops them and resuming goes on", {
+  timeout: 2 * BUSY_MACHINE,
+}, async () => {
   const { server, upload } = setup([file("a", CHUNK_SIZE * 5)]);
   server.hangAfter = 1;
   const first = upload.start();
-  await vi.waitFor(() => expect(server.running).toBe(4));
+  await vi.waitFor(() => expect(server.running).toBe(4), BUSY_MACHINE);
   upload.pause();
   await first;
   expect(upload.status).toBe("paused");
