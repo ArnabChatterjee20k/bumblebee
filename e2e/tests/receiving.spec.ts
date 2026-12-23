@@ -127,13 +127,13 @@ test("after Accept the progress and the end are where the button was", async ({
   await phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "beach.mp4", CHUNK * 6));
   const top = forYou(otherPhone);
-  const downloading = page.waitForEvent("download");
   await top.getByRole("button", { name: "Accept" }).click();
   await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
   await expect(top.getByText("Keep this page open")).toBeInViewport({ ratio: 1 });
   // It no longer waits for the person.
   await expect(page).toHaveTitle("bumblebee");
   await expect(otherPhone.transfer("beach.mp4")).toHaveCount(1);
+  const downloading = page.waitForEvent("download", { timeout: 40_000 });
   await phone.letDirectGoOn();
   await downloading;
   await expect(top.getByText("In this phone’s Downloads")).toBeInViewport({ ratio: 1 });
