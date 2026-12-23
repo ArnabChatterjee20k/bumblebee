@@ -30,6 +30,20 @@ goes on. The page has to ask for the files again because a browser forgets them 
 **The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
 pieces themselves. A file gets its final name only when it is complete.
 
+**Written down first, then done.** Data is on the disk before the records say it arrived, and the name a file will get is in the
+records before the file takes it. So a crash or a power cut at any moment leaves something the next start can finish, and one
+function finishes files in every case: when they arrive, when a sender comes back, and at the start. A file that can't be
+saved, say because another file has the name of its folder, is marked with the reason, the rest goes on, and it is
+tried again from time to time. A folder is made when the first file in it is saved, so a cancelled transfer leaves none
+behind.
+
+Waiting for the disk costs time. All files of one request are written, then synced together, then recorded together. On Linux with
+an SSD, saving to the computer became no slower, because fewer steps in the database make up for it. Files for another device
+used to be reported as stored while they were only in memory. Now a large file is as fast as the disk, and many small ones
+take up to twice as long, which is still faster than Wi-Fi. The cost is higher for many small files on a hard disk, or on
+Windows, which waits for each file. We accept that, because people delete their copy once they are told
+that a file has arrived.
+
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
 chosen over the newer private file system because it works on plain http, which is what a phone uses to open
 `http://192.168.…`. The stored pieces are themselves the record of what arrived, so data and progress can't disagree. The
@@ -38,6 +52,11 @@ cost: for a moment, a received file needs space twice, in the browser and in the
 **No STUN and no TURN.** These servers help devices in different networks connect. We don't want files to leave the local
 network, so there are none, and no outside company learns that you are sending something. The cost: if the two devices
 can't reach each other, as in guest Wi-Fi that separates its users, direct mode doesn't work.
+
+**Direct mode is slower than a fast network.** At 100 Mbit/s it uses almost all of the link, at 400 Mbit/s about a third (15 to 16
+of 48 MB/s, on GitHub's runner with 4 processors). Most of that is the browser: the same two WebRTC connections with nothing else, no
+files, hashing or storage, reached 18 to 20 MB/s there, with the processors almost fully busy. For big files on fast Wi-Fi, sending
+through a computer is the faster way, with 37 to 39 MB/s.
 
 **A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
 happen to be there, and tries are limited. Direct mode is always encrypted by the browser. Both people can compare a
@@ -48,4 +67,4 @@ six-digit number to be sure nobody sits in between, not even the server that int
 - `crates/core`: pieces, paths, storage and resuming. Knows nothing about the network, so it can be tested hard on its own.
 - `crates/cli`: the server, finding other servers, and the command line.
 - `web`: the page. `web/src/direct` is direct mode; the rest of the page uses only its `index.ts`.
-- `e2e`: browsers against the real binary.
+- `e2e`: browsers against the real binary. `e2e/android` does the same with Chrome on an Android emulator; CI starts one for it.

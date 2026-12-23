@@ -195,3 +195,61 @@ async fn a_third_device_cannot_touch_what_is_not_for_it() {
     assert!(dir.path().join("report.txt").exists());
     assert_eq!(sees(sender.state().await), expect(&[]));
 }
+
+// Windows does not let a folder that is in use be moved.
+#[cfg(unix)]
+#[tokio::test]
+async fn trouble_with_the_disk_is_not_called_not_found() {
+    let dir = folder();
+    let drive = dir.path().join("drive");
+    let server = Server::start(&drive);
+    let phone = server.device("phone").await;
+    let id = phone.begin(computer(), &[("a", b"hello")]).await["transfer"]["id"].clone();
+    let id = id.as_str().unwrap();
+    fs::rename(&drive, dir.path().join("elsewhere")).unwrap();
+    assert_eq!(
+        error(phone.send_chunk(id, 0, 0, b"hello").await).await,
+        refused(503, "save_folder_missing")
+    );
+    // The page goes on by itself when the drive is back.
+    fs::rename(dir.path().join("elsewhere"), &drive).unwrap();
+    assert_eq!(phone.send_chunk(id, 0, 0, b"hello").await.status(), 204);
+
+    let shared = phone.send(everyone(), &[("b", b"hello")]).await;
+    fs::remove_file(drive.join(format!(".bumblebee/incoming/{shared}/0"))).unwrap();
+    for path in ["files/0", "zip"] {
+        let answer = phone.get(&format!("/api/transfers/{shared}/{path}")).await;
+        assert_eq!(error(answer).await, refused(404, "not_found"));
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_saved_is_reported_and_the_rest_arrives() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let files: [(&str, &[u8]); 3] = [("d/x", b"1"), ("d/x/y", b"2"), ("d/z", b"3")];
+    let id = phone.send(computer(), &files).await;
+    let transfer = &phone.state().await["transfers"][0];
+    assert_eq!(
+        (&transfer["complete"], &transfer["problems"]),
+        (&json!(true), &json!(1))
+    );
+    let listed = body(phone.get(&format!("/api/transfers/{id}/files")).await).await;
+    assert_eq!(listed[1]["complete"], false);
+    assert!(listed[1]["problem"].as_str().is_some_and(|p| !p.is_empty()));
+    assert_eq!(listed[2]["problem"], Value::Null);
+    assert_eq!(fs::read(dir.path().join("d/z")).unwrap(), b"3");
+
+    // It is saved by itself once nothing is in the way.
+    fs::remove_file(dir.path().join("d/x")).unwrap();
+    let saved = dir.path().join("d/x/y");
+    for _ in 0..300 {
+        if saved.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(phone.state().await["transfers"][0]["problems"], 0);
+    assert_eq!(fs::read(saved).unwrap(), b"2");
+}
