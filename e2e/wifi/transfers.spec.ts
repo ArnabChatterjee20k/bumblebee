@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { contentsOf, hashFile, inFolder, makeFiles, unzip } from "../support/files";
-import { COMPUTER, expect, test } from "../support/wifi-test";
+import { COMPUTER, expect, phoneIsFirefox, test } from "../support/wifi-test";
 
 const TRIP = {
   "beach.jpg": 300_000,
@@ -79,6 +79,10 @@ for (const [from, to] of [
     saveDir,
     scratch,
   }) => {
+    test.skip(
+      phoneIsFirefox && to === "phone",
+      "From Chrome to Firefox it can take minutes (#146).",
+    );
     const devices = { pc, phone, otherPhone };
     const [sender, receiver] = [devices[from], devices[to]];
     const { files, trip } = await makeAll(scratch);

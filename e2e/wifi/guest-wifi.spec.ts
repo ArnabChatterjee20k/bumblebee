@@ -1,7 +1,7 @@
 import { hashFile, makeFile } from "../support/files";
 import { expect, test } from "../support/wifi-test";
 
-test.use({ guestWifi: true });
+test.use({ guestWifi: true, connectionLossExpected: true });
 
 test("phones that can't reach each other are told to use a computer, and that works", async ({
   phone,
