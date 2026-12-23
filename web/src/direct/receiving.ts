@@ -47,6 +47,11 @@ export class Receiving extends Session {
     this.stage = "waiting";
   }
 
+  protected override get savedTo() {
+    if (!this.accepted) return null;
+    return this.folder ? "folder" : "downloads";
+  }
+
   /** Shows the offer and what of it is already here. */
   async ask(control: ControlStream): Promise<void> {
     this.earlier = this.store.transfer(this.id).catch(() => null);

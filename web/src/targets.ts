@@ -100,9 +100,10 @@ export function ownName({ me, devices }: ServerState): string {
   return named(devices, me.name).length > 1 ? `${me.name} ${mark(me.id)}` : me.name;
 }
 
-/** Who files go to and which way. It stays as it is while the device is away. */
+/** Who files go to. It stays as it is while the device is away. */
 export interface Choice {
   target: Target;
+  /** The person picked the direct way, or a device that was only there directly. */
   direct: boolean;
   /** Its place in the list. */
   position: number;
@@ -120,7 +121,10 @@ export interface CurrentChoice {
   removed: boolean;
 }
 
-export const choose = (target: Target, direct = target.recipient === null): Choice => ({
+/** Only when the person wants it, or when no computer can pass the files on. */
+export const goesDirectly = ({ target, direct }: Choice) => direct || target.recipient === null;
+
+export const choose = (target: Target, direct = false): Choice => ({
   target,
   direct,
   position: 0,
@@ -152,7 +156,7 @@ export function follow(
   return {
     choice: { ...choice, target, position: targets.indexOf(target) },
     targets,
-    ready: (choice.direct ? target.peerId : target.recipient) !== null,
+    ready: (goesDirectly({ ...choice, target }) ? target.peerId : target.recipient) !== null,
     removed: false,
   };
 }
