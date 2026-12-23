@@ -283,6 +283,8 @@ dependencies = [
  "crc32fast",
  "futures-util",
  "hostname",
+ "hyper",
+ "hyper-util",
  "if-addrs",
  "mdns-sd",
  "mime_guess",
