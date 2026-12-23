@@ -486,13 +486,7 @@ impl Store {
     pub(super) fn folder_problem(&self) -> Option<Error> {
         let incoming = self.state_dir.join("incoming");
         if !incoming.is_dir() {
-            let name = self
-                .save_dir
-                .file_name()
-                .unwrap_or(self.save_dir.as_os_str());
-            return Some(Error::SaveFolderMissing(
-                name.to_string_lossy().into_owned(),
-            ));
+            return Some(Error::SaveFolderMissing(self.save_folder_name()));
         }
         let is_locked = |folder: &Path| {
             let path = folder.join(format!(".bumblebee-{}", secret::id()));
