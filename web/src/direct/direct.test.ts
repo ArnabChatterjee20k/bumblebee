@@ -219,7 +219,7 @@ test("devices that cannot reach each other", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await phone.device.send(tabletId(), [file("a", 5)]);
-  for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(7000);
+  for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(7300);
   phone.is("failed");
   expect(phone.first().message).toMatch(/use a computer running bumblebee/);
   expect(tablet.device.state.transfers).toEqual([]);
@@ -233,6 +233,17 @@ test.each([1, 2, 3])("the offer still arrives when %i signals get lost", async (
   while (tablet.device.state.transfers.length === 0) await vi.advanceTimersByTimeAsync(1000);
   tablet.is("waiting");
   phone.is("waiting");
+});
+
+test("a browser that cannot start a connection gets another chance, then plain words", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  FakePeerConnection.startsToFail = 2;
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  FakePeerConnection.startsToFail = 3;
+  await phone.device.send(tabletId(), [file("b", 5)]);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/could not start a direct connection/);
 });
 
 test("a browser without WebRTC", async () => {
