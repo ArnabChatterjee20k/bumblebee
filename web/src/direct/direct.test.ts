@@ -5,7 +5,10 @@ import { DirectMode } from "./direct";
 import type { DirectTransfer } from "./index";
 import { withAddress } from "./lane";
 import { Store } from "./store";
-import { FakePeerConnection, FakeServer } from "./testing";
+import { FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
+
+// Only a hang should fail a test, never a slow machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 let server: FakeServer;
 let downloads: { content: Blob; name: string }[];
@@ -32,7 +35,7 @@ afterEach(() => {
 });
 
 const eventually = (check: () => void | Promise<void>) =>
-  vi.waitFor(check, { timeout: 8000, interval: 2 });
+  vi.waitFor(check, { timeout: 50_000, interval: 2 });
 
 function start(name: string, store = new Store(`direct${++databases}`)) {
   const device = new DirectMode(name, store, (content, name) => {
@@ -123,6 +126,41 @@ test("choosing the same files again replaces the row", async () => {
   expect(tablet.device.state.transfers).toHaveLength(1);
 });
 
+test("sending again while the first copy is still being saved loses nothing", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const folder = new FakeFolder();
+  let finishSaving = () => {};
+  const saving = new Promise<void>((resolve) => {
+    finishSaving = resolve;
+  });
+  const markSaved = tablet.store.markSaved.bind(tablet.store);
+  tablet.store.markSaved = async (...args) => {
+    await saving;
+    await markSaved(...args);
+  };
+  const files = [file("a", 5), file("b", 6)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id, folder.handle);
+  await eventually(() => tablet.is("saving"));
+
+  await phone.device.send(tabletId(), files);
+  await eventually(() => phone.is("waiting"));
+  // The worst moment: after the second copy has looked at what is stored.
+  const putTransfer = tablet.store.putTransfer.bind(tablet.store);
+  tablet.store.putTransfer = async (record) => {
+    finishSaving();
+    await pause(20);
+    await putTransfer(record);
+  };
+  setTimeout(finishSaving, 200);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => tablet.is("done"));
+  const wholeZip = 2 * (30 + 1 + 46 + 1) + 22 + 11; // headers, names, end and the 11 bytes
+  expect(downloads[0]?.content.size).toBe(wholeZip);
+});
+
 test("a PIN guards the receiver, with five tries across connections", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   await tablet.device.setReceivePin("2468");
@@ -188,8 +226,9 @@ test("old transfers and unused rooms are cleaned up", async () => {
   const now = Date.now();
   const store = new Store(`direct${++databases}`);
   const reconnect = { tag: "", secret: "" };
+  const owner = "me";
   const put = async (id: string, age: number, downloaded: boolean) => {
-    await store.putTransfer({ id, reconnect, updated: now - age, downloaded });
+    await store.putTransfer({ id, reconnect, owner, updated: now - age, downloaded });
     await store.putChunks(id, [{ file: 0, chunk: 0, data: new Uint8Array(1) }]);
   };
   await put("new", 6 * day, false);

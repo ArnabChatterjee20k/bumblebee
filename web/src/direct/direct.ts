@@ -287,8 +287,8 @@ export class DirectMode extends Observable implements Direct {
     }
     if (!key && !(await this.checkPin([peer.id, offer.device], control))) return;
     if (earlier) {
-      earlier.cancel();
       this.hide(earlier);
+      await earlier.stop();
     }
     // Nobody can fill the list with offers that came to nothing.
     for (const old of this.transfers) {
