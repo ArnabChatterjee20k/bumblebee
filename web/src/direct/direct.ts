@@ -42,7 +42,7 @@ export class DirectMode extends Observable implements Direct {
   });
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
   /** Cancelled and no longer in the list, but the other device doesn't know yet. */
-  private readonly removed: Sending[] = [];
+  private removed: Sending[] = [];
   /** Those who wait to hear that a device knows a key. */
   private readonly asked = new Set<(tag: string, from: string) => void>();
   private tabs: Tabs | null = null;
@@ -265,16 +265,18 @@ export class DirectMode extends Observable implements Direct {
 
   /** The same files to the same device continue, so an earlier row would be a second copy. */
   private replaceEarlier(peer: IntroducedPeer, transfer: string): void {
-    for (const earlier of this.transfers) {
-      if (!(earlier instanceof Sending) || earlier.transfer !== transfer) continue;
-      const lostSameName = earlier.searchTag !== null && earlier.peer.name === peer.name;
-      if (earlier.peer.id !== peer.id && !lostSameName) continue;
-      earlier.cancel();
+    const isEarlier = (sending: Sending) =>
+      sending.transfer === transfer &&
+      (sending.peer.id === peer.id ||
+        (sending.searchTag !== null && sending.peer.name === peer.name));
+    for (const earlier of this.sendings.filter(isEarlier)) {
+      earlier.replace();
       this.hide(earlier);
     }
   }
 
   private get sendings(): Sending[] {
+    this.removed = this.removed.filter(({ searchTag }) => searchTag !== null);
     return [...this.transfers.filter((t) => t instanceof Sending), ...this.removed];
   }
 

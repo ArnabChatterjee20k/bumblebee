@@ -234,6 +234,8 @@ class FakeSocket implements Listener {
 export class FakePeerConnection {
   static readonly all: FakePeerConnection[] = [];
   /** False: like a network that keeps devices apart. */
+  /** As in the seconds before a browser notices that a connection is gone. */
+  static losesAll = false;
   static reachable = true;
   connectionState = "new";
   localDescription: (RTCSessionDescriptionInit & { toJSON(): RTCSessionDescriptionInit }) | null =
@@ -304,7 +306,8 @@ class FakeChannel {
     this.bufferedAmount += size;
     setImmediate(() => {
       this.bufferedAmount -= size;
-      if (this.other?.readyState === "open") this.other.onmessage({ data: copy });
+      if (this.other?.readyState === "open" && !FakePeerConnection.losesAll)
+        this.other.onmessage({ data: copy });
       if (this.bufferedAmount <= this.bufferedAmountLowThreshold) this.onbufferedamountlow();
     });
   }
