@@ -2,6 +2,7 @@
 
 use std::io::{self, ErrorKind, Read};
 use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -30,12 +31,13 @@ pub struct Download {
 }
 
 impl Download {
-    /// `open` gives a reader that starts at the given position. `sent` hears which bytes went out.
+    /// `open` gives a reader that starts at the given position. `sent` hears which bytes went out;
+    /// of the last ones only once the browser has them, so all of a file is never said too early.
     pub fn respond<R: Read + Send + 'static>(
         self,
         request: &HeaderMap,
         open: impl FnOnce(u64) -> io::Result<R>,
-        sent: impl Fn(Range<u64>) + Send + 'static,
+        sent: impl Fn(Range<u64>) + Send + Sync + 'static,
     ) -> io::Result<Response> {
         let etag = format!("\"{}\"", self.etag);
         let text = |name| request.get(name).and_then(|v| v.to_str().ok());
@@ -52,6 +54,20 @@ impl Download {
                 return Ok((StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response());
             }
         };
+        let sent = Arc::new(sent);
+        let last = Arc::new(Mutex::new((length == 0).then_some(start..start)));
+        let taken = {
+            let (sent, last) = (sent.clone(), last.clone());
+            move || {
+                let last = last.lock().unwrap_or_else(PoisonError::into_inner).take();
+                last.into_iter().for_each(|last| sent(last));
+            }
+        };
+        let end = start + length;
+        let on_its_way = move |bytes: Range<u64>| match bytes.end == end {
+            true => *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes),
+            false => sent(bytes),
+        };
         let mut response = (
             status,
             [
@@ -62,10 +78,12 @@ impl Download {
                 (header::ETAG, etag),
                 (header::CACHE_CONTROL, "private, no-cache".to_string()),
             ],
-            stream(open(start)?, start, length, sent),
+            stream(open(start)?, start, length, on_its_way),
         )
             .into_response();
-        response.extensions_mut().insert(TakesItsTime);
+        response
+            .extensions_mut()
+            .insert(TakesItsTime(Arc::new(taken)));
         if status == StatusCode::PARTIAL_CONTENT {
             let range = format!("bytes {start}-{}/{}", start + length - 1, self.size);
             response.headers_mut().insert(
@@ -132,9 +150,6 @@ fn stream(
     mut left: u64,
     sent: impl Fn(Range<u64>) + Send + 'static,
 ) -> Body {
-    if left == 0 {
-        sent(start..start);
-    }
     let (sender, blocks) = mpsc::channel(2);
     tokio::spawn(async move {
         while left > 0 {
