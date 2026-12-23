@@ -74,7 +74,9 @@ impl IntoResponse for ApiError {
                     Error::SaveFolderLocked => {
                         (StatusCode::SERVICE_UNAVAILABLE, "save_folder_locked")
                     }
-                    Error::DiskFull => (StatusCode::INSUFFICIENT_STORAGE, "disk_full"),
+                    Error::DiskFull | Error::SettingsDiskFull => {
+                        (StatusCode::INSUFFICIENT_STORAGE, "disk_full")
+                    }
                     _ => {
                         // The details are for whoever runs it, not for other devices.
                         eprintln!("Something went wrong: {error}");
@@ -87,7 +89,9 @@ impl IntoResponse for ApiError {
                     Error::DiskFull => {
                         tell("The disk with the save folder is full. Free some space.");
                     }
-                    Error::SaveFolderMissing(_) | Error::SaveFolderLocked => {
+                    Error::SettingsDiskFull
+                    | Error::SaveFolderMissing(_)
+                    | Error::SaveFolderLocked => {
                         tell(&error.to_string());
                     }
                     _ => {}

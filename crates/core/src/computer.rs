@@ -49,6 +49,13 @@ impl Computer {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn write<T>(&self, change: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Result<T> {
+        change(&mut self.db()).map_err(|error| match error.into() {
+            Error::DiskFull => Error::SettingsDiskFull,
+            error => error,
+        })
+    }
+
     /// Earlier versions kept the PIN and the devices in each save folder. Moves them here, so
     /// that nobody has to connect again.
     pub fn take_over(&self, store: &Store) -> Result<()> {
@@ -97,21 +104,24 @@ impl Computer {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.db().execute(
-            "INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
-            [key, value],
-        )?;
+        self.write(|db| {
+            db.execute(
+                "INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+                [key, value],
+            )
+        })?;
         Ok(())
     }
 
     /// The setting, or `value` from now on. Two programs that start together agree on one.
     pub fn setting_or(&self, key: &str, value: &str) -> Result<String> {
-        let db = self.db();
-        db.execute(
-            "INSERT OR IGNORE INTO settings VALUES (?1, ?2)",
-            [key, value],
-        )?;
-        read_setting(&db, key)?.ok_or(Error::NotFound)
+        self.write(|db| {
+            db.execute(
+                "INSERT OR IGNORE INTO settings VALUES (?1, ?2)",
+                [key, value],
+            )
+        })?;
+        self.setting(key)?.ok_or(Error::NotFound)
     }
 
     // Devices
@@ -130,17 +140,19 @@ impl Computer {
             without_pin,
         };
         let session = secret::token();
-        self.db().execute(
-            "INSERT INTO devices (id, name, owner, session, without_pin)
+        self.write(|db| {
+            db.execute(
+                "INSERT INTO devices (id, name, owner, session, without_pin)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                device.id,
-                device.name,
-                owner,
-                secret::hash(&session),
-                without_pin
-            ],
-        )?;
+                params![
+                    device.id,
+                    device.name,
+                    owner,
+                    secret::hash(&session),
+                    without_pin
+                ],
+            )
+        })?;
         Ok((device, session))
     }
 
@@ -165,38 +177,43 @@ impl Computer {
     /// Returns the name as it was stored.
     pub fn rename_device(&self, id: &str, name: &str) -> Result<String> {
         let name = clean_device_name(name);
-        self.db().execute(
-            "UPDATE devices SET name = ?2 WHERE id = ?1",
-            [id, name.as_str()],
-        )?;
+        self.write(|db| {
+            db.execute(
+                "UPDATE devices SET name = ?2 WHERE id = ?1",
+                [id, name.as_str()],
+            )
+        })?;
         Ok(name)
     }
 
     pub fn make_owner(&self, id: &str) -> Result<()> {
-        self.db().execute(
-            "UPDATE devices SET owner = 1, without_pin = 0 WHERE id = ?1",
-            [id],
-        )?;
+        self.write(|db| {
+            db.execute(
+                "UPDATE devices SET owner = 1, without_pin = 0 WHERE id = ?1",
+                [id],
+            )
+        })?;
         Ok(())
     }
 
     /// From now on the device counts also when a PIN is asked for.
     pub fn pin_entered(&self, id: &str) -> Result<()> {
-        self.db()
-            .execute("UPDATE devices SET without_pin = 0 WHERE id = ?1", [id])?;
+        self.write(|db| db.execute("UPDATE devices SET without_pin = 0 WHERE id = ?1", [id]))?;
         Ok(())
     }
 
     /// Forgets a device. Each save folder still has its transfers, until `Store::forget_device`.
     pub fn remove_device(&self, id: &str) -> Result<()> {
-        let mut db = self.db();
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if tx.execute("DELETE FROM devices WHERE id = ?1", [id])? == 0 {
-            return Err(Error::NotFound);
-        }
-        tx.execute("INSERT INTO removed VALUES (?1)", [id])?;
-        tx.commit()?;
-        Ok(())
+        let known = self.write(|db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let known = tx.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0;
+            if known {
+                tx.execute("INSERT INTO removed VALUES (?1)", [id])?;
+            }
+            tx.commit()?;
+            Ok(known)
+        })?;
+        known.then_some(()).ok_or(Error::NotFound)
     }
 
     /// Those of `ids` that were removed, maybe by another bumblebee on this computer. A device
@@ -259,4 +276,27 @@ fn update_tables(db: &Connection) -> Result<()> {
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_space_it_names_the_settings_and_not_the_save_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let computer = Computer::open(dir.path()).unwrap();
+        // The file may not grow any more, as on a full disk.
+        let full = "PRAGMA max_page_count = 1";
+        let _: u32 = computer.db().query_row(full, [], |r| r.get(0)).unwrap();
+        let long = "x".repeat(100_000);
+        let results = [
+            computer.set_setting("pin", &long),
+            computer.setting_or("other", &long).map(drop),
+            (0..1000).try_for_each(|_| computer.add_device("phone", false, false).map(drop)),
+        ];
+        for result in results {
+            assert!(matches!(result, Err(Error::SettingsDiskFull)));
+        }
+    }
 }
