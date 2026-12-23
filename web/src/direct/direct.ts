@@ -1,7 +1,8 @@
 import { fileListHash } from "../chunk";
 import { Observable } from "../observable";
+import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
-import type { Direct, DirectState, OutgoingFile } from "./index";
+import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
 import { keptKeys } from "./kept-keys";
 import { ControlStream } from "./link";
@@ -28,15 +29,18 @@ const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 /** Time for a device to say that it knows a key. */
 const ANSWER_TIME = 1000;
+const CONNECT_TRIES = 3;
+const RETRY_AFTER = 300;
 const OFFER_TIMEOUT = 20_000;
 const PIN_TIMEOUT = 5 * 60_000;
-const MAX_ROOMS = 32;
+/** One less than the server allows, because every browser has a room of its own. */
+const MAX_ROOMS = 31;
 /** Connections and unanswered offers one device may have open here. */
 const MAX_PER_PEER = 20;
 
 export class DirectMode extends Observable implements Direct {
   private readonly introducer = new Introducer({
-    greeting: () => ({ name: this.name, rooms: this.rooms }),
+    greeting: () => ({ name: this.name, rooms: [this.ownRoom, ...this.rooms] }),
     onChange: () => this.peersChanged(),
     onSignal: (from, data) => this.receiveSignal(from, data as Signal),
   });
@@ -44,6 +48,8 @@ export class DirectMode extends Observable implements Direct {
   /** Those who wait to hear that a device knows a key. */
   private readonly asked = new Set<(tag: string, from: string) => void>();
   private tabs: Tabs | null = null;
+  /** For every transfer that is being connected. */
+  private readonly chosen = new Map<Sending, ChosenDevice>();
   /** Incoming connections that have not become a transfer yet, by peer. */
   private readonly arriving = new Map<string, number>();
   /** While offers of a transfer wait for an earlier try to stop: the last one that came. */
@@ -54,6 +60,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly pinGuard = new PinGuard();
   private readonly wakeLock = new WakeLock();
   private rooms: string[] = [];
+  /** Only tabs of this browser know it, so whoever is in it is this device. */
+  private ownRoom = randomId();
   private redraw: ReturnType<typeof setInterval> | undefined;
   private look: ReturnType<typeof setInterval> | undefined;
   private device: Promise<string> | null = null;
@@ -121,10 +129,17 @@ export class DirectMode extends Observable implements Direct {
     return this.store.setting("pin");
   }
 
-  async createCode(): Promise<{ code: string; link: string }> {
+  async createCode(): Promise<PairingCode> {
     const { code, room } = await this.introducer.createCode();
     await this.useLink(room);
-    return { code, link: `${location.origin}/#pair=${room}` };
+    // Every code has a room of its own, so whoever else is in there used it.
+    const usedBy = () => {
+      const guests = this.introducer.peers.filter(
+        ({ rooms }) => rooms.includes(room) && !rooms.includes(this.ownRoom),
+      );
+      return this.state.peers.filter(({ id }) => guests.some((guest) => guest.id === id));
+    };
+    return { code, link: `${location.origin}/#pair=${room}`, usedBy };
   }
 
   async useCode(code: string): Promise<void> {
@@ -245,10 +260,7 @@ export class DirectMode extends Observable implements Direct {
   private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
     try {
       do {
-        const connection = this.openConnection(randomId(), peer);
-        await connection.offer();
-        await connection.opened;
-        sending.peer = { id: peer.id, name: peer.name };
+        const connection = await this.reach(sending, peer);
         await sending.attach(new ControlStream(connection));
       } while (sending.asksAnew);
     } catch (error) {
@@ -256,6 +268,34 @@ export class DirectMode extends Observable implements Direct {
       if (!sending.searchTag) sending.fail(error);
     } finally {
       this.seeking.delete(sending);
+      this.chosen.delete(sending);
+    }
+  }
+
+  /** A lost signal or a hiccup of the browser stops a connection from forming. So this tries again. */
+  private async reach(sending: Sending, peer: IntroducedPeer): Promise<Connection> {
+    const chosen = new ChosenDevice(peer, this.ownRoom, this.introducer.peers);
+    this.chosen.set(sending, chosen);
+    for (let tries = 1; ; tries++) {
+      const { peers } = this.introducer;
+      // An empty list says nothing: this page may just be connecting to the server again.
+      const now = peers.length > 0 ? chosen.find(peers) : peer;
+      if (!now) {
+        throw new Error(
+          `The connection to ${peer.name} was interrupted. Choose it again, so that the files go to the right device.`,
+        );
+      }
+      const { id, name } = now;
+      try {
+        const connection = this.openConnection(randomId(), now);
+        await connection.offer();
+        await connection.opened;
+        sending.peer = { id, name };
+        return connection;
+      } catch (error) {
+        await pause(RETRY_AFTER);
+        if (tries === CONNECT_TRIES || sending.ended) throw error;
+      }
     }
   }
 
@@ -449,12 +489,14 @@ export class DirectMode extends Observable implements Direct {
   // Rooms and peers
 
   private async loadRooms(): Promise<void> {
+    this.ownRoom = await this.remembered("own room");
     const rooms = await this.store.rooms();
     rooms.sort((a, b) => Number(b.used) - Number(a.used) || b.created - a.created);
     this.rooms = rooms.slice(0, MAX_ROOMS).map(({ room }) => room);
   }
 
   private peersChanged(): void {
+    for (const chosen of this.chosen.values()) chosen.look(this.introducer.peers);
     const met = new Set(this.introducer.peers.flatMap(({ rooms }) => rooms));
     this.markUsed(met).catch(() => {});
     this.lookForLost();
@@ -473,16 +515,17 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private deviceId(): Promise<string> {
-    this.device ??= this.loadDeviceId();
+    this.device ??= this.remembered("device");
     return this.device;
   }
 
-  private async loadDeviceId(): Promise<string> {
-    const known = await this.store.setting("device");
+  /** Something random that stays the same in this browser. */
+  private async remembered(name: string): Promise<string> {
+    const known = await this.store.setting(name);
     if (known) return known;
-    const device = randomId();
-    await this.store.setSetting("device", device);
-    return device;
+    const id = randomId();
+    await this.store.setSetting(name, id);
+    return id;
   }
 
   // The list of transfers
@@ -531,6 +574,8 @@ export class DirectMode extends Observable implements Direct {
 
   private readonly onPageHide = () => this.dropConnections();
 }
+
+const pause = (time: number) => new Promise<void>((resolve) => setTimeout(resolve, time));
 
 async function within<T>(time: number, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;

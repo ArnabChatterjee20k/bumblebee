@@ -1,7 +1,9 @@
 # Ten minutes with real phones
 
-The automatic tests use a browser that pretends to be a phone. They can't check a real lock screen, real Wi-Fi or Android's
-downloads. This list does. It takes about ten minutes.
+Most of it is tested without you. For every change to the app, an emulated phone with the real Chrome opens the page over the network,
+chooses files and a folder in Android's own picker, finds what it receives in Downloads, and leaves the page for 20 seconds in the
+middle of a transfer. What it can't show is on this list: a camera, a real Wi-Fi with its speed, how hard a real phone saves its battery, and
+browsers other than Chrome. It takes about ten minutes.
 
 **You need** an Android phone with Chrome (two are better), a PC with bumblebee, all on the same Wi-Fi, and on the phone a folder
 with some photos and a video of about 500 MB.
@@ -13,26 +15,26 @@ Write down phone, Android and Chrome version. For anything that goes wrong or is
 Start `bumblebee serve` on the PC. The first time it asks where to save files: press Enter.
 
 - [ ] **1.** Scan the QR code with the phone's camera. The page opens, without asking for a PIN.
-- [ ] **2.** Send the photo folder to the PC. The photos are there, in their subfolders, and open.
-- [ ] **3.** Send the 500 MB video. Half way, lock the phone for 30 seconds. Unlock it: it goes on, or says what to tap.
-      Write down the speed: ______ MB/s
+- [ ] **2.** Send the photo folder to the PC. The photos are there, in their subfolders, and open. Chrome asks twice whether the page may have
+      them; write down anything that made you hesitate.
+- [ ] **3.** Unplug the phone from its charger. Send the 500 MB video. Half way, lock the phone for five minutes. Unlock it: it goes on, or says
+      what to tap. Write down the speed: ______ MB/s
 - [ ] **4.** Send it again under another name. Half way, close the browser completely. Open the page, choose the same video: it goes on from
       about where it was.
-- [ ] **5.** From the PC's page, send the video to the phone. It appears in the phone's Downloads and plays.
+- [ ] **5.** From the PC's page, send the video to the phone. It plays from the phone's Downloads.
       Speed: ______ MB/s
-- [ ] **6.** Press Ctrl+C on the PC during a transfer, start it again. The phone goes on.
 
 ## Directly (5 minutes)
 
 With two phones, open the page on both. With one, use the phone and the PC's browser.
 
-- [ ] **7.** Each sees the other under nearby devices.
-- [ ] **8.** Send the video directly. The other one accepts. Both show the same six-digit number.
+- [ ] **6.** Each sees the other under nearby devices.
+- [ ] **7.** Send the video directly. The other one accepts. Both show the same six-digit number. The video plays to the end.
       Speed: ______ MB/s
-- [ ] **9.** Pause on one side, resume on the other.
-- [ ] **10.** Half way, turn the sender's Wi-Fi off for 15 seconds. It goes on, or says what to do.
-- [ ] **11.** Half way, reload the receiver's page. Send the same video again: it goes on from about where it was.
-- [ ] **12.** The video is in Downloads and plays to the end.
+- [ ] **8.** Half way, turn the sender's Wi-Fi off for 15 seconds. It goes on, or says what to do.
+- [ ] **9.** Half way, lock the receiver for a minute. Unlock it: it goes on, or says what to do.
+
+With an iPhone or another browser than Chrome, do 2, 3, 5 and 7 there too: no automatic test covers those.
 
 If the two phones don't see each other, run `bumblebee introduce` on the PC, or use a hosted one (see [hosting.md](hosting.md)), and
 connect them with the code.

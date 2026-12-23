@@ -12,6 +12,7 @@ test.each([
 
 test.each([
   "",
+  "banana",
   "two words",
   "javascript:alert(1)",
   "javascript://kitchen-pc/%0Aalert(1)",
