@@ -1,0 +1,48 @@
+//! What happens to files when something goes wrong.
+
+use std::fs;
+use std::path::Path;
+
+use bumblebee_core::{Error, FileMeta, Recipient, Store, Transfer};
+
+fn meta(path: impl Into<String>, size: u64) -> FileMeta {
+    FileMeta {
+        path: path.into(),
+        size,
+        modified: 1_700_000_000_000,
+    }
+}
+
+fn begin(store: &Store, files: &[FileMeta]) -> Transfer {
+    store.begin("phone", &Recipient::Computer, files).unwrap()
+}
+
+/// Everything in a folder except what belongs to bumblebee.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != ".bumblebee")
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_list_may_not_claim_more_than_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let largest = 1 << 43;
+    let too_much = [
+        vec![meta("a", largest), meta("b", 1)],
+        vec![meta("a", largest + 1)],
+        vec![meta("a", u64::MAX), meta("b", u64::MAX)],
+    ];
+    for files in too_much {
+        let refused = store.begin("phone", &Recipient::Everyone, &files);
+        assert!(matches!(refused, Err(Error::Invalid(_))));
+    }
+    assert!(store.transfers().unwrap().is_empty());
+    assert!(names(&dir.path().join(".bumblebee/incoming")).is_empty());
+    begin(&store, &[meta("a", largest)]);
+}

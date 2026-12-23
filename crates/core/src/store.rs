@@ -15,8 +15,8 @@ use crate::{Error, Result, paths, secret};
 
 const STATE_DIR: &str = ".bumblebee";
 const MAX_FILES: usize = 200_000;
-/// Beyond this a bitmap of received chunks stops being small: 8 TiB.
-const MAX_FILE_SIZE: u64 = 1 << 43;
+/// For all files together, 8 TiB. What is remembered per chunk stays small up to here.
+const MAX_CHUNKS: u64 = 1 << 20;
 
 /// Files being received and sent, kept in one folder so an interrupted transfer can go on
 /// after a restart. All methods block; call them off the async runtime.
@@ -369,8 +369,11 @@ impl Store {
                 "more than {MAX_FILES} files; send them in parts"
             )));
         }
-        if files.iter().any(|f| f.size > MAX_FILE_SIZE) {
-            return Err(Error::Invalid("a file is too large".into()));
+        if files.iter().map(|f| chunk::count(f.size)).sum::<u64>() > MAX_CHUNKS {
+            let most = (MAX_CHUNKS * CHUNK_SIZE) >> 40;
+            return Err(Error::Invalid(format!(
+                "more than {most} TiB; send it in parts"
+            )));
         }
         let fingerprint = fingerprint(sender, recipient, files);
         let unfinished = self
