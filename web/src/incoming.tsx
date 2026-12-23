@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ServerState, Transfer } from "./api";
 import type { DirectTransfer } from "./direct";
-import { directActive, directStatus } from "./direct-transfers";
+import { directStatus } from "./direct-transfers";
 import type { Handled } from "./handled";
 import { senderName } from "./server-transfers";
 
 /**
- * Files that wait for the person, to accept them or to download them. Once accepted they stay in
- * their place and no longer ask for anything.
+ * Files that wait for the person, to accept them or to download them. Accepted ones stay below
+ * them, also when they have ended, until the person removes them.
  */
 export type Waiting = { key: string; text: string; asks: boolean } & (
   | { direct: DirectTransfer }
@@ -43,25 +43,14 @@ export function waitingFiles(
       text: sentYou(transfer, state),
       ready: transfer,
     }));
-  return [...offers, ...ready];
+  const all = [...offers, ...ready];
+  return [...all.filter(({ asks }) => asks), ...all.filter(({ asks }) => !asks)];
 }
 
 function isForPerson({ sender, recipient, complete }: Transfer, { me }: ServerState): boolean {
   // What the computer offers is already on it.
   const isOwn = sender === me.id || (sender === null && me.owner);
   return complete && !isOwn && recipient.kind !== "computer";
-}
-
-/** What has ended keeps its place until something new arrives, and then it does not come back. */
-export function useWithoutEnded(all: Waiting[]): Waiting[] {
-  const [moved, setMoved] = useState(new Set<string>());
-  const isNew = all.some(({ asks }) => asks);
-  const ended = all.filter((item) => "direct" in item && !directActive(item.direct));
-  const leaving = isNew ? ended.map(({ key }) => key).filter((key) => !moved.has(key)) : [];
-  useLayoutEffect(() => {
-    if (leaving.length > 0) setMoved(new Set([...moved, ...leaving]));
-  }, [leaving.join()]);
-  return all.filter(({ key }) => !moved.has(key));
 }
 
 /** How long nobody must have touched anything before the page may move. */
