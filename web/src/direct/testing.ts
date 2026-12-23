@@ -1,4 +1,5 @@
 import type { Link } from "./link";
+import { randomId } from "./random";
 
 /** Two connected links. Whatever is sent arrives a moment later, in order per channel. */
 export class FakeLink implements Link {
@@ -77,6 +78,7 @@ export function pause(milliseconds: number): Promise<void> {
 
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
+  private readonly id = randomId();
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
@@ -86,6 +88,11 @@ export class FakeFolder {
 
   get handle(): FileSystemDirectoryHandle {
     return this as unknown as FileSystemDirectoryHandle;
+  }
+
+  /** The other one may be a copy from the database. */
+  async isSameEntry(other: FakeFolder): Promise<boolean> {
+    return this.id === other.id;
   }
 
   async getDirectoryHandle(name: string, { create = false } = {}): Promise<FakeFolder> {

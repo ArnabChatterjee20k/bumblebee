@@ -51,30 +51,51 @@ export class FreeNames {
   }
 }
 
+interface SavedFolder {
+  handle: FileSystemDirectoryHandle;
+  place: string;
+}
+
 /** Saves files into a folder the user chose, under names that were free. */
 export class FolderSaver {
   private readonly names = new FreeNames();
-  private readonly folders = new Map<string, FileSystemDirectoryHandle>();
+  /** By the wished path. The place is the real one, with a slash at the end. */
+  private readonly folders = new Map<string, SavedFolder>();
   private last: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly root: FileSystemDirectoryHandle) {}
+  constructor(readonly root: FileSystemDirectoryHandle) {}
 
-  async save(path: string, content: Blob): Promise<void> {
+  /** Whether a file that was saved here earlier is still here, and whole. */
+  async has(place: string, size: number): Promise<boolean> {
+    try {
+      const names = place.split("/");
+      let folder = this.root;
+      for (const name of names.slice(0, -1)) folder = await folder.getDirectoryHandle(name);
+      const handle = await folder.getFileHandle(names.at(-1) ?? "");
+      return (await handle.getFile()).size === size;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Returns the place in the folder where the file is now. */
+  async save(path: string, content: Blob): Promise<string> {
     const cleaned = cleanPath(path);
     const slash = cleaned.lastIndexOf("/");
     // One at a time, so two files cannot find the same name free.
     const created = this.last.then(async () => {
-      const folder = await this.folder(cleaned.slice(0, Math.max(0, slash)));
-      return this.createFile(folder, cleaned);
+      const parent = await this.folder(cleaned.slice(0, Math.max(0, slash)));
+      return { place: parent.place, ...(await this.createFile(parent.handle, cleaned)) };
     });
     this.last = created.catch(() => {});
-    const { folder, file } = await created;
+    const { place, folder, file } = await created;
     try {
       const writable = await file.createWritable();
       await writable.write(content);
       await writable.close();
       const { size } = await file.getFile();
       if (size !== content.size) throw new Error(`“${path}” could not be saved completely.`);
+      return place + file.name;
     } catch (error) {
       await folder.removeEntry(file.name).catch(() => {});
       throw error;
@@ -95,8 +116,8 @@ export class FolderSaver {
     }
   }
 
-  private async folder(path: string): Promise<FileSystemDirectoryHandle> {
-    if (path === "") return this.root;
+  private async folder(path: string): Promise<SavedFolder> {
+    if (path === "") return { handle: this.root, place: "" };
     const known = this.folders.get(path);
     if (known) return known;
     const slash = path.lastIndexOf("/");
@@ -105,7 +126,8 @@ export class FolderSaver {
     for (let count = 0; ; count++) {
       try {
         const wanted = count === 0 ? name : `${name} (${count})`;
-        const folder = await parent.getDirectoryHandle(wanted, { create: true });
+        const handle = await parent.handle.getDirectoryHandle(wanted, { create: true });
+        const folder = { handle, place: `${parent.place}${wanted}/` };
         this.folders.set(path, folder);
         return folder;
       } catch (error) {

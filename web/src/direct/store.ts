@@ -24,11 +24,13 @@ export interface TransferRecord {
    * them away from a newer try that counts on them.
    */
   owner: string;
+  /** The folder that files were last saved in. */
+  folder?: FileSystemDirectoryHandle;
 }
 
-/** What has arrived: whole files in a folder, and chunks by file. */
+/** What has arrived: whole files with their place in the folder, and chunks by file. */
 export interface Arrived {
-  saved: Set<number>;
+  saved: Map<number, string>;
   chunks: Map<number, Set<number>>;
 }
 
@@ -78,8 +80,26 @@ export class Store {
     return this.write(["transfers"], (store) => store("transfers").put(record));
   }
 
+  /**
+   * Makes `record.owner` the try that works on it. What the earlier one saved in a folder only
+   * counts when `sameFolderAs` is still the record that is there.
+   */
+  takeOver(record: TransferRecord, sameFolderAs: TransferRecord | null): Promise<void> {
+    return this.write(["transfers", "saved"], (store) => {
+      const request: IDBRequest<TransferRecord | undefined> = store("transfers").get(record.id);
+      request.onsuccess = () => {
+        if (request.result?.owner !== sameFolderAs?.owner) {
+          store("saved").delete(within(record.id));
+        }
+        store("transfers").put(record);
+      };
+    });
+  }
+
   async arrived(id: string): Promise<Arrived> {
-    const saved = await this.read("saved", (s) => s.getAllKeys(within(id)));
+    const places = await this.read<{ file: number; path: string }[]>("saved", (s) =>
+      s.getAll(within(id)),
+    );
     const keys = await this.read("chunks", (s) => s.getAllKeys(within(id)));
     const chunks = new Map<number, Set<number>>();
     for (const [, file, chunk] of keys as [string, number, number][]) {
@@ -87,7 +107,9 @@ export class Store {
       if (known) known.add(chunk);
       else chunks.set(file, new Set([chunk]));
     }
-    return { saved: new Set((saved as [string, number][]).map(([, file]) => file)), chunks };
+    // An earlier version stored only `true`. Without a place those files are fetched again.
+    const saved = new Map(places.filter(({ path }) => path).map(({ file, path }) => [file, path]));
+    return { saved, chunks };
   }
 
   putChunks(id: string, chunks: Chunk[]): Promise<void> {
@@ -104,9 +126,9 @@ export class Store {
   }
 
   /** The file is safe in the chosen folder, so its chunks can go. */
-  markSaved(id: string, file: number, owner: string): Promise<void> {
+  markSaved(id: string, file: number, path: string, owner: string): Promise<void> {
     return this.writeAsOwner(id, owner, (store) => {
-      store("saved").put(true, [id, file]);
+      store("saved").put({ file, path }, [id, file]);
       store("chunks").delete(within(id, file));
     });
   }

@@ -136,14 +136,19 @@ export class Receiving extends Session {
     // The last chunk may have been stored just now, without a connection.
     if (this.stage === "saving") control.send(await this.acceptance(control, []));
     if (this.stage === "saving" || this.ended) return;
+    const earlier = await this.store.transfer(this.id);
+    const root = this.folder?.root;
+    const sameFolder = !root || (earlier?.folder && (await root.isSameEntry(earlier.folder)));
     // First take over, then look: from now on nobody else deletes what is here.
-    await this.store.putTransfer({
+    const record = {
       id: this.id,
       reconnect: this.reconnectKey,
       owner: this.owner,
       updated: Date.now(),
       downloaded: false,
-    });
+      folder: root ?? earlier?.folder,
+    };
+    await this.store.takeOver(record, sameFolder ? earlier : null);
     const missing = await this.findMissing();
     const acceptance = await this.acceptance(control, missing);
     if (this.control !== control) return;
@@ -182,12 +187,10 @@ export class Receiving extends Session {
   private async findMissing(): Promise<Missing> {
     const { saved, chunks } = await this.store.arrived(this.id);
     const missing: Missing = [];
+    // Without a folder this time, files saved earlier are needed again.
+    if (this.folder) await this.findSaved(this.folder, saved);
     this.files.forEach(({ size }, file) => {
-      // Without a folder this time, files saved earlier are needed again.
-      if (this.folder && saved.has(file)) {
-        this.givenToSave.add(file);
-        return;
-      }
+      if (this.givenToSave.has(file)) return;
       const here = chunks.get(file);
       const gaps: number[] = [];
       for (let chunk = 0; chunk < chunkCount(size); chunk++) {
@@ -196,6 +199,16 @@ export class Receiving extends Session {
       if (gaps.length > 0) missing.push([file, gaps]);
     });
     return missing;
+  }
+
+  /** Files that are still where an earlier try put them. */
+  private async findSaved(folder: FolderSaver, saved: Map<number, string>): Promise<void> {
+    await Promise.all(
+      [...saved].map(async ([file, place]) => {
+        const size = this.files[file]?.size;
+        if (size !== undefined && (await folder.has(place, size))) this.givenToSave.add(file);
+      }),
+    );
   }
 
   private onStored(chunks: Chunk[]): void {
@@ -276,8 +289,8 @@ export class Receiving extends Session {
         const file = this.toSave.shift();
         const path = file !== undefined && this.files[file]?.path;
         if (!path) return;
-        await this.folder?.save(path, await this.arrivedFile(file));
-        await this.store.markSaved(this.id, file, this.owner);
+        const place = (await this.folder?.save(path, await this.arrivedFile(file))) ?? "";
+        await this.store.markSaved(this.id, file, place, this.owner);
       }
     } catch (error) {
       this.fail(error);
