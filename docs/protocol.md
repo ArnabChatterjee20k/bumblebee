@@ -177,7 +177,7 @@ Both sides show the same 6-digit check number, so people can see that nobody sit
 Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, there is no number.
 
 - Hanging up and trying again must not give more guesses. An offer has one number: on a connection that came back both sides prove the secret that was told on the first one, so that number still holds. There the offer has no `commitment`, and both pages keep showing the first number.
-- For new offers the receiver counts those that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns. After 20, with those that are waiting, it answers new offers with `cancel` and `"reason": "tries"`, and its page says so.
+- For new offers the receiver counts those that were gone before the person answered, from all devices together, because ids are easily made up. A new try at files that were accepted counts too. After 5 within 10 minutes its page warns. After 20, with those that are waiting, it answers new offers with `cancel` and `"reason": "tries"`, and its page says so.
 - Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.

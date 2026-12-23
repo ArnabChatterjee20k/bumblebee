@@ -36,6 +36,7 @@ export class Sending extends Session {
   private accepted = false;
   /** One for all connections, or someone in between could go on until it suits. */
   private number: CheckNumber | null = null;
+  private numberOverdue = false;
   /** Ended on this side. The connection may have been lost by then, without anyone knowing yet. */
   private untold = false;
   private endedAt = 0;
@@ -55,6 +56,10 @@ export class Sending extends Session {
     changed: () => void,
   ) {
     super(id, peer, describe(outgoing), outgoing.map(toMeta), changed);
+  }
+
+  protected get numberMissing() {
+    return this.numberOverdue && this.checkNumber === null;
   }
 
   /** Set while the other device should be looked for. */
@@ -132,7 +137,6 @@ export class Sending extends Session {
     switch (message.type) {
       case "random":
         if (!this.number || this.control !== this.first) throw new ProtocolError();
-        this.numberMissing = false;
         this.background(this.showNumber(this.number.finish(message.part)));
         break;
       case "pinNeeded":
@@ -201,7 +205,7 @@ export class Sending extends Session {
   /** The other page answers without the person, so by now it should have told its part. */
   private missNumber(control: ControlStream): void {
     if (this.control !== control || this.number?.isTold) return;
-    this.numberMissing = true;
+    this.numberOverdue = true;
     this.changed();
   }
 
