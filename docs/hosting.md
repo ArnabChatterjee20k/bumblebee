@@ -59,6 +59,9 @@ proxy. `--trust-proxy` takes the address from the `X-Forwarded-For` header inste
   up as nearby.
 - **Without a proxy: never.** Anyone could write that header and appear to be on your network.
 
+When the header is missing or makes no sense, the device is not shown as nearby to anyone. Connecting with a code or link still
+works.
+
 Other proxies must set `X-Forwarded-For`, pass WebSockets on, and keep idle connections open for at least a few minutes.
 
 ## Good to know

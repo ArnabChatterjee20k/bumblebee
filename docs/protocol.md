@@ -97,11 +97,11 @@ Client → server:
 
 Server → client:
 
-- `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"}`
+- `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"|null}`. `null` when a proxy did not say.
 - `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes; a device that
   reads slowly gets only the latest. `rooms` lists only the
   rooms both are in. `nearby` means the server put them together: in server mode everyone, in introducer mode peers with the same
-  public address (IPv6: same /64). `address` is only given in server mode and only when it is a private, non-loopback address.
+  public address (IPv6: same /64); a device whose address is unknown is nearby to nobody. `address` is only given in server mode and only when it is a private, non-loopback address.
 - `{"type": "signal", "from": peerId, "data"}`
 
 A code and the QR link `#pair=<room>` do the same: they put two devices in a room. Both remember the room, and so find each other next time.
