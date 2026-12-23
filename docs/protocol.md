@@ -21,7 +21,8 @@ One binary, one web app:
   (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `internal` 500,
   `too_slow` 503. After a 5xx other than 507, trying again can help.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
-  browsers share cookies between ports, and one computer can run several servers.
+  browsers share cookies between ports, and one computer can run several servers. With `--tls` it is
+  `bumblebee_secure_session_<id>` and `Secure`; browsers don't let a page on http replace such a cookie.
 - A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
   whole upload or download takes does not matter, and a download may pause.
@@ -125,9 +126,10 @@ One ordered, reliable data channel `control` (JSON text) and one `data` (binary)
 | receiver | `{"type": "decline"}`                                                                                                                                 |                                                                                              |
 | receiver | `{"type": "stored", "bytes"}`                                                                                                                         | Total data bytes safely stored in this session. The sender keeps at most 64 MiB unconfirmed. |
 | receiver | `{"type": "resend", "file", "chunk"}`                                                                                                                 | The checksum did not match                                                                   |
-| receiver | `{"type": "done"}`                                                                                                                                    | Everything is stored                                                                         |
+| receiver | `{"type": "done"}`                                                                                                                                    | Every file is whole, and saved or handed to the browser's downloads                          |
 | both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
 
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
+Only the newest try at a transfer, on any tab, may delete them.
