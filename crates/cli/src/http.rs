@@ -69,7 +69,6 @@ pub struct Options {
 }
 
 pub struct Server {
-    /// Named after this save folder, because browsers share cookies between the ports of a computer.
     session_cookie: String,
     options: Options,
     store: Store,
@@ -112,7 +111,7 @@ impl Server {
             }
         };
         Ok(Arc::new(Self {
-            session_cookie: format!("bumblebee_session_{server_id}"),
+            session_cookie: auth::cookie_name(&server_id, options.tls),
             options,
             store,
             access: Mutex::new(Access::new(pin)),
@@ -717,6 +716,25 @@ async fn introduce_paired(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Browsers do not let a page on http replace a cookie that was set over https.
+    #[test]
+    fn http_and_https_use_different_cookies() {
+        let folder = tempfile::tempdir().unwrap();
+        let cookie = |tls| {
+            let options = Options {
+                name: "desk".into(),
+                port: 0,
+                pin: PinChoice::Kept,
+                tls,
+                discovery: None,
+            };
+            let store = Store::open(folder.path()).unwrap();
+            Server::new(store, options).unwrap().session_cookie.clone()
+        };
+        assert_eq!(cookie(false), cookie(false));
+        assert_ne!(cookie(false), cookie(true));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn an_upload_that_stops_is_given_up_but_a_slow_one_is_not() {
