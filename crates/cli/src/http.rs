@@ -819,6 +819,14 @@ async fn files(
         .await
 }
 
+/// A finished file that was moved or deleted since is simply not there any more.
+fn missing_file(error: std::io::Error) -> ApiError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => ApiError::NOT_FOUND,
+        _ => error.into(),
+    }
+}
+
 async fn file(
     State(server): State<Arc<Server>>,
     Paired(me): Paired,
@@ -830,7 +838,7 @@ async fn file(
             s.readable(&me, &id)?;
             let found = s.store.downloads(&id, Some(index))?.pop();
             let found = found.ok_or(ApiError::NOT_FOUND)?;
-            let mut file = File::open(&found.location)?;
+            let mut file = File::open(&found.location).map_err(missing_file)?;
             let metadata = file.metadata()?;
             let changed = metadata.modified()?.duration_since(UNIX_EPOCH);
             let changed = changed.map_or(0, |d| d.as_nanos());
@@ -864,7 +872,7 @@ async fn zip(
             if !transfer.complete {
                 return Err(ApiError::Invalid("These files are still arriving.".into()));
             }
-            let mut zip = Arc::new(Zip::new(s.store.downloads(&id, None)?)?);
+            let mut zip = Arc::new(Zip::new(s.store.downloads(&id, None)?).map_err(missing_file)?);
             // Keep the one we had, with its checksums, as long as no file changed.
             match lock(&s.zips).entry(id.clone()) {
                 Entry::Occupied(mut known) => {
@@ -925,10 +933,12 @@ async fn remove_device(
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
-            s.store.remove_device(&id)?;
+            let removed = s.store.remove_device(&id);
+            // Its open connection ends even if the store had trouble.
             lock(&s.last_seen).remove(&id);
             lock(&s.downloads).retain(|key, _| key.device != id);
             s.introductions.remove_device(&id);
+            removed?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await

@@ -74,6 +74,13 @@ Compare secrets in constant time.
 
 ## How work happens
 
+Every feature and every fix is its own pull request, and nothing is pushed straight to `main`. Fixes that build on each other
+are a stack: each PR is based on the one below. Two issues share a PR only when their code can't be separated.
+
+The coordinator merges a PR into `main` as soon as CI, the review and the verification pass, without asking the owner. Only PRs
+from forks and `needs-owner` issues wait for the owner. A stack is merged from the bottom: when the one below is in, point the next
+at `main`, then close and reopen it, because changing the base alone does not start CI. No checks on a PR means not tested.
+
 GitHub Issues is the task board. One issue, one branch, one PR, with tests. `.claude/skills/engineering-workflow` has the whole
 process, `.claude/skills/bumblebee-coordinator` runs it unattended.
 
