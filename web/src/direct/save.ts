@@ -73,6 +73,8 @@ export class FolderSaver {
       const writable = await file.createWritable();
       await writable.write(content);
       await writable.close();
+      const { size } = await file.getFile();
+      if (size !== content.size) throw new Error(`“${path}” could not be saved completely.`);
     } catch (error) {
       await folder.removeEntry(file.name).catch(() => {});
       throw error;

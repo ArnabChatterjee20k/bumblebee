@@ -6,7 +6,8 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path as FilePath;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -26,6 +27,7 @@ use qrcode::{EcLevel, QrCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio_stream::StreamExt;
 
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
@@ -39,6 +41,12 @@ const ONLINE: Duration = Duration::from_secs(10);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
+/// A device that sends nothing for this long in the middle of a request is gone.
+static MAX_PAUSE: LazyLock<Duration> = LazyLock::new(|| {
+    // Only for tests, which can't wait that long.
+    let given = std::env::var("BUMBLEBEE_MAX_PAUSE_SECONDS");
+    Duration::from_secs(given.ok().and_then(|s| s.parse().ok()).unwrap_or(60))
+});
 /// "off" when the PIN is turned off.
 const PIN_SETTING: &str = "pin";
 const SERVER_ID_SETTING: &str = "server-id";
@@ -61,7 +69,6 @@ pub struct Options {
 }
 
 pub struct Server {
-    /// Named after this save folder, because browsers share cookies between the ports of a computer.
     session_cookie: String,
     options: Options,
     store: Store,
@@ -104,7 +111,7 @@ impl Server {
             }
         };
         Ok(Arc::new(Self {
-            session_cookie: format!("bumblebee_session_{server_id}"),
+            session_cookie: auth::cookie_name(&server_id, options.tls),
             options,
             store,
             access: Mutex::new(Access::new(pin)),
@@ -347,10 +354,27 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self> {
-        let body = Bytes::from_request(request, state).await;
-        body.map(Body).map_err(|e| {
-            ApiError::Invalid(format!("The request cannot be read: {}.", e.body_text()))
-        })
+        // On a time limit per piece, so a slow connection may take as long as it needs.
+        let stopped = Arc::new(AtomicBool::new(false));
+        let request = request.map(|body| {
+            let stopped = stopped.clone();
+            let pieces = body.into_data_stream().timeout(*MAX_PAUSE);
+            axum::body::Body::from_stream(pieces.map(move |piece| {
+                piece.unwrap_or_else(|too_long| {
+                    stopped.store(true, Ordering::Relaxed);
+                    Err(axum::Error::new(too_long))
+                })
+            }))
+        });
+        match Bytes::from_request(request, state).await {
+            Ok(body) => Ok(Body(body)),
+            // A phone that was asleep goes on by itself after this.
+            Err(_) if stopped.load(Ordering::Relaxed) => Err(ApiError::TooSlow),
+            Err(e) => Err(ApiError::Invalid(format!(
+                "The request cannot be read: {}.",
+                e.body_text()
+            ))),
+        }
     }
 }
 
@@ -697,4 +721,46 @@ async fn introduce_paired(
         .introductions
         .clone()
         .connect(upgrade, from.ip(), Some(me.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Browsers do not let a page on http replace a cookie that was set over https.
+    #[test]
+    fn http_and_https_use_different_cookies() {
+        let folder = tempfile::tempdir().unwrap();
+        let cookie = |tls| {
+            let options = Options {
+                name: "desk".into(),
+                port: 0,
+                pin: PinChoice::Kept,
+                tls,
+                discovery: None,
+            };
+            let store = Store::open(folder.path()).unwrap();
+            Server::new(store, options).unwrap().session_cookie.clone()
+        };
+        assert_eq!(cookie(false), cookie(false));
+        assert_ne!(cookie(false), cookie(true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_that_stops_is_given_up_but_a_slow_one_is_not() {
+        let pieces = |count: u32, pause| {
+            let pieces = tokio_stream::iter(0..count).then(move |_| async move {
+                tokio::time::sleep(pause).await;
+                Ok::<_, std::io::Error>("ab")
+            });
+            Request::new(axum::body::Body::from_stream(pieces))
+        };
+        let slow = Body::from_request(pieces(100, Duration::from_secs(30)), &()).await;
+        assert_eq!(slow.unwrap().0.len(), 200);
+        let stopped = Body::from_request(pieces(1, Duration::from_secs(3600)), &());
+        let result = tokio::time::timeout(Duration::from_secs(120), stopped).await;
+        let answer = result.unwrap().err().unwrap().into_response();
+        // The page tries again after a 503, but not after a 400.
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 }

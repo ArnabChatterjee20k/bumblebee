@@ -38,6 +38,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
   /** Incoming connections that have not become a transfer yet, by peer. */
   private readonly arriving = new Map<string, number>();
+  /** While offers of a transfer wait for an earlier try to stop: the last one that came. */
+  private readonly newestOffers = new Map<string, ControlStream>();
   /** Newest first, as shown. */
   private transfers: (Sending | Receiving)[] = [];
   private readonly seeking = new Set<Sending>();
@@ -286,9 +288,9 @@ export class DirectMode extends Observable implements Direct {
       return;
     }
     if (!key && !(await this.checkPin([peer.id, offer.device], control))) return;
-    if (earlier) {
-      earlier.cancel();
-      this.hide(earlier);
+    if (!(await this.takeOver(id, control))) {
+      control.close();
+      return;
     }
     // Nobody can fill the list with offers that came to nothing.
     for (const old of this.transfers) {
@@ -307,6 +309,21 @@ export class DirectMode extends Observable implements Direct {
     );
     this.show(receiving);
     receiving.ask(control);
+  }
+
+  /**
+   * Waits until no earlier try at the same transfer is busy. False when a newer offer came while
+   * waiting: only the newest is shown.
+   */
+  private async takeOver(id: string, control: ControlStream): Promise<boolean> {
+    this.newestOffers.set(id, control);
+    for (let earlier = this.receiving(id); earlier; earlier = this.receiving(id)) {
+      await earlier.stop();
+      this.hide(earlier);
+    }
+    const newest = this.newestOffers.get(id) === control;
+    if (newest) this.newestOffers.delete(id);
+    return newest;
   }
 
   /** The reconnect key, when the sender shows that it knows it too. */
