@@ -59,9 +59,10 @@ export class DirectMode extends Observable implements Direct {
   get state(): DirectState {
     return {
       online: this.introducer.online,
-      peers: this.introducer.peers.map(({ id, name, nearby, rooms }) => ({
+      peers: this.introducer.peers.map(({ id, name, device, nearby, rooms }) => ({
         id,
         name,
+        device,
         nearby,
         paired: rooms.some((room) => this.rooms.includes(room)),
       })),

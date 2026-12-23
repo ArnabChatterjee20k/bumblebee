@@ -107,7 +107,9 @@ Client → server:
 Server → client:
 
 - `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"}`
-- `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes. `rooms` lists only the
+- `{"type": "peers", "peers": [{"id", "name", "device": deviceId|null, "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes. Every open
+  tab is a peer. In server mode, those with the same `device` are one device to people, and the one that said `hello` last comes first; use that one.
+  In introducer mode `device` is null. `rooms` lists only the
   rooms both are in. `nearby` means the server put them together: in server mode everyone, in introducer mode peers with the same
   public address (IPv6: same /64). `address` is only given in server mode and only when it is a private, non-loopback address.
 - `{"type": "signal", "from": peerId, "data"}`

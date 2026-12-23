@@ -1,6 +1,8 @@
 export interface IntroducedPeer {
   id: string;
   name: string;
+  /** Which paired device it is, on a computer that knows them. */
+  device: string | null;
   rooms: string[];
   nearby: boolean;
   address: string | null;

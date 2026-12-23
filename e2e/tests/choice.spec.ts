@@ -186,11 +186,36 @@ test("after a reload a choice that can't be found again never becomes the comput
   await expect(phone.page.getByText("Guest was removed from the list.")).toBeVisible();
   await nobody("Guest");
 
-  // Two devices with one name: the direct entries can't be told apart after a reload.
-  for (let i = 0; i < 2; i++) await (await newDevice("phone", "Maria")).pair(server.address, PIN);
-  await phone.page.locator(".target", { hasText: "Online, direct" }).first().click();
-  await expect(chooseFiles(phone)).toBeEnabled();
-  await nobody("Maria");
   await phone.sendTo(COMPUTER);
   await expect(chooseFiles(phone)).toBeEnabled();
+});
+
+test("a device is one choice with several tabs, and has the number it shows itself", async ({
+  pc,
+  phone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  const marias = [await newDevice("phone", "Maria"), await newDevice("phone", "Maria")];
+  for (const maria of marias) await maria.pair(server.address, PIN);
+  const tab = await phone.page.context().newPage();
+  await tab.goto(server.address);
+  await expect(tab.getByRole("heading", { name: "Send to" })).toBeVisible();
+
+  const names = (page: typeof tab) => page.locator(".target-name").allTextContents();
+  await expect.poll(() => names(pc.page)).toHaveLength(4);
+  const [, ...numbered] = (await names(phone.page)).filter((name) => name !== "Everyone");
+  expect(numbered).toHaveLength(2);
+  expect(await names(pc.page)).toEqual([phone.name, ...numbered, "Everyone"]);
+  for (const maria of marias) {
+    const own = await maria.page.locator(".own-name strong").textContent();
+    expect(numbered).toContain(own);
+  }
+
+  // Files come to the tab in use, and both ways are there although the name is not the only one.
+  await pc.sendTo(phone.name, "Directly");
+  await pc.chooseFiles(await makeFile(scratch, "note.txt", 12));
+  await expect(tab.getByRole("listitem", { name: "note.txt" })).toBeVisible();
+  await expect(phone.transfer("note.txt")).toHaveCount(0);
 });

@@ -29,7 +29,13 @@ const rememberedChoice = (targets: ReturnType<typeof listTargets>) => {
 };
 
 const device = (id: string, name: string, online = true) => ({ id, name, owner: false, online });
-const peer = (id: string, name: string): Peer => ({ id, name, nearby: true, paired: false });
+const peer = (id: string, name: string, device: string | null = null): Peer => ({
+  id,
+  name,
+  device,
+  nearby: true,
+  paired: false,
+});
 const state = (...devices: ReturnType<typeof device>[]): ServerState => ({
   me: device("me", "My phone"),
   computer: "laptop",
@@ -42,35 +48,35 @@ const state = (...devices: ReturnType<typeof device>[]): ServerState => ({
 const summary = (targets: ReturnType<typeof listTargets>) =>
   targets.map(({ name, recipient, peerId }) => [name, recipient !== null, peerId]);
 
-test("a device and a peer with the same name are one choice", () => {
-  const targets = listTargets(state(device("d1", "Tablet")), [peer("p1", "Tablet")]);
-  expect(summary(targets)).toEqual([
+test("a device with several tabs is one choice, and files go to the tab in use", () => {
+  const tabs = [peer("p2", "Tablet", "d1"), peer("p1", "Tablet", "d1")];
+  expect(summary(listTargets(state(device("d1", "Tablet")), tabs))).toEqual([
     ["laptop", true, null],
-    ["Tablet", true, "p1"],
+    ["Tablet", true, "p2"],
     ["Everyone", true, null],
   ]);
+  expect(summary(listTargets(null, tabs))).toEqual([["Tablet", false, "p2"]]);
 });
 
-test("when a name occurs twice, devices and peers stay apart", () => {
+test("devices with the same name have the number they show themselves", () => {
   const twice = state(device("d1", "Phone"), device("d2", "Phone"));
-  expect(summary(listTargets(twice, [peer("p1", "Phone")]))).toEqual([
+  expect(summary(listTargets(twice, [peer("p1", "Phone", "d2")]))).toEqual([
     ["laptop", true, null],
     ["Phone #D1", true, null],
-    ["Phone #D2", true, null],
-    ["Phone #P1", false, "p1"],
+    ["Phone #D2", true, "p1"],
     ["Everyone", true, null],
   ]);
 });
 
 test("the page open on the computer is part of the computer", () => {
   const browser = { ...device("d1", "Browser on laptop"), owner: true };
-  expect(summary(listTargets(state(browser), [peer("p1", "Browser on laptop")]))).toEqual([
-    ["laptop", true, "p1"],
-  ]);
+  const open = [peer("p1", "Browser on laptop", "d1")];
+  expect(summary(listTargets(state(browser), open))).toEqual([["laptop", true, "p1"]]);
 });
 
 test("another tab of this device is not a choice", () => {
-  expect(summary(listTargets(state(), [peer("p1", "My phone")]))).toEqual([["laptop", true, null]]);
+  const tab = [peer("p1", "My phone", "me")];
+  expect(summary(listTargets(state(), tab))).toEqual([["laptop", true, null]]);
 });
 
 const pick = (targets: ReturnType<typeof listTargets>, name: string, direct?: boolean) => {
@@ -103,22 +109,25 @@ test("a chosen peer that goes away stays chosen, and is found when it is back", 
 
 test("the way stays direct while the other page is away", () => {
   const devices = state(device("d1", "Ravi"));
-  const before = listTargets(devices, [peer("p1", "Ravi")]);
+  const before = listTargets(devices, [peer("p1", "Ravi", "d1")]);
   const away = follow(pick(before, "Ravi", true), listTargets(devices, []));
   expect(away).toMatchObject({ ready: false, choice: { direct: true } });
-  const back = follow(away.choice, listTargets(devices, [peer("p2", "Ravi")]));
+  const back = follow(away.choice, listTargets(devices, [peer("p2", "Ravi", "d1")]));
   expect(back).toMatchObject({ ready: true, choice: { direct: true, target: { peerId: "p2" } } });
 });
 
 test("through the computer needs no open page, and never becomes direct", () => {
-  const before = listTargets(state(device("d1", "Ravi")), [peer("p1", "Ravi")]);
+  const before = listTargets(state(device("d1", "Ravi")), [peer("p1", "Ravi", "d1")]);
   const away = follow(pick(before, "Ravi"), listTargets(state(device("d1", "Ravi", false)), []));
   expect(away).toMatchObject({ ready: true, choice: { direct: false } });
 });
 
 test("a device chosen before the server listed it stays direct", () => {
-  const early = pick(listTargets(state(), [peer("p1", "Ravi")]), "Ravi");
-  const listed = follow(early, listTargets(state(device("d1", "Ravi")), [peer("p1", "Ravi")]));
+  const early = pick(listTargets(null, [peer("p1", "Ravi", "d1")]), "Ravi");
+  const listed = follow(
+    early,
+    listTargets(state(device("d1", "Ravi")), [peer("p1", "Ravi", "d1")]),
+  );
   expect(listed).toMatchObject({ ready: true, choice: { direct: true, target: { peerId: "p1" } } });
   expect(listed.targets).toHaveLength(3);
 });
@@ -150,7 +159,7 @@ test("a chosen device that was forgotten is removed, and nobody takes its place"
 });
 
 test("a device that left before the computer listed it is removed until it is listed", () => {
-  const early = pick(listTargets(state(), [peer("p1", "Ravi")]), "Ravi");
+  const early = pick(listTargets(null, [peer("p1", "Ravi", "d1")]), "Ravi");
   expect(follow(early, listTargets(state(), []), true).removed).toBe(true);
   const listed = follow(early, listTargets(state(device("d1", "Ravi", false)), []), true);
   expect(listed).toMatchObject({ removed: false, ready: false, choice: { direct: true } });

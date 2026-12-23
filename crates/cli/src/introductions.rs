@@ -3,6 +3,7 @@
 //! Devices that share a secret room, or that are near each other, can exchange signals. Nobody
 //! learns of a room they are not in.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -47,6 +48,8 @@ struct State {
     peers: HashMap<String, Peer>,
     groups: HashMap<Group, HashSet<String>>,
     codes: HashMap<String, Code>,
+    /// Counts up each time a page shows itself.
+    turns: u64,
 }
 
 struct Peer {
@@ -55,6 +58,8 @@ struct Peer {
     address: IpAddr,
     /// The paired device behind it, on a home server.
     device: Option<String>,
+    /// When it last showed itself. Of several tabs of one device, the highest is the one in use.
+    turn: u64,
     outbox: mpsc::Sender<Utf8Bytes>,
     last_list: Utf8Bytes,
 }
@@ -84,6 +89,7 @@ enum Request {
 struct PeerInfo<'a> {
     id: &'a str,
     name: &'a str,
+    device: Option<&'a str>,
     rooms: Vec<&'a str>,
     nearby: bool,
     address: Option<IpAddr>,
@@ -126,6 +132,7 @@ impl Introductions {
                 groups: Vec::new(),
                 address,
                 device,
+                turn: 0,
                 outbox,
                 last_list: Utf8Bytes::default(),
             };
@@ -226,6 +233,8 @@ impl State {
             return true;
         };
         peer.name = clean_device_name(name);
+        self.turns += 1;
+        peer.turn = self.turns;
         let near = Group::Near((!home).then(|| network_of(peer.address)));
         let old = std::mem::take(&mut peer.groups);
         for group in &old {
@@ -315,7 +324,10 @@ impl State {
             .filter(|other| *other != id)
             .filter_map(|other| self.info(id, other, home))
             .collect();
-        others.sort_by_key(|other| (other.name, other.id));
+        others.sort_by_key(|other| {
+            let turn = other.device.map(|_| Reverse(self.peers[other.id].turn));
+            (other.device, turn, other.name, other.id)
+        });
         Some(json!({"type": "peers", "peers": others}).to_string().into())
     }
 
@@ -325,6 +337,7 @@ impl State {
         let mut info = PeerInfo {
             id,
             name: &peer.name,
+            device: peer.device.as_deref(),
             rooms: Vec::new(),
             nearby: false,
             address: Some(peer.address).filter(|address| home && is_private(*address)),
