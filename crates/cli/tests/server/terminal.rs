@@ -1,6 +1,8 @@
 //! What people read in the terminal, attached to one and not.
 
-use crate::support::{Server, folder};
+use crate::support::Server;
+#[cfg(target_os = "linux")]
+use crate::support::folder;
 
 /// Runs it in a pseudo-terminal, types `typed`, waits until it runs, and presses Ctrl-C.
 #[cfg(target_os = "linux")]
