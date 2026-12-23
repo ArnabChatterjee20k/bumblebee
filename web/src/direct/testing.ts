@@ -10,10 +10,16 @@ export class FakeLink implements Link {
   /** Every control message sent, for looking at afterwards. */
   readonly controlSent: string[] = [];
   dataSent = 0;
+  /** Data beyond this many bytes never arrives, so a test can cut a transfer that is not over. */
+  stopAfter = Number.POSITIVE_INFINITY;
+  /** Milliseconds the next message takes. */
+  delay: () => number = () => 0;
   /** Changes data on its way. */
   tamper: (bytes: Uint8Array) => void = () => {};
   private other!: FakeLink;
   private open = true;
+  /** When the last message of each channel arrives. The control channel is -1. */
+  private readonly last = new Map<number, Promise<void>>();
 
   private constructor(readonly binding: string) {}
 
@@ -26,7 +32,7 @@ export class FakeLink implements Link {
 
   sendControl(text: string): void {
     this.controlSent.push(text);
-    setImmediate(() => {
+    this.arrive(-1).then(() => {
       if (this.open && this.other.open) this.other.onControl(text);
     });
   }
@@ -34,15 +40,23 @@ export class FakeLink implements Link {
   async sendData(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
     const copy = bytes.slice();
     this.tamper(copy);
-    await new Promise(setImmediate);
-    if (!this.open || !this.other.open) return;
+    if (this.dataSent + copy.length > this.stopAfter) await new Promise(() => {});
     this.dataSent += copy.length;
-    this.other.onData(copy);
+    await this.arrive(0);
+    if (this.open && this.other.open) this.other.onData(copy);
+  }
+
+  /** Control and data keep their own order, and overtake each other. */
+  private arrive(channel: number): Promise<void> {
+    const milliseconds = this.delay();
+    const arrived = (this.last.get(channel) ?? Promise.resolve()).then(() => pause(milliseconds));
+    this.last.set(channel, arrived);
+    return arrived;
   }
 
   close(): void {
-    // Later than what was sent just before.
-    setImmediate(() => setImmediate(() => this.cut()));
+    // What was sent before still arrives.
+    Promise.all(this.last.values()).then(() => setImmediate(() => this.cut()));
   }
 
   cut(): void {
@@ -52,6 +66,13 @@ export class FakeLink implements Link {
     this.onClose();
     this.other.onClose();
   }
+}
+
+export function pause(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (milliseconds > 0) setTimeout(resolve, milliseconds);
+    else setImmediate(resolve);
+  });
 }
 
 /** A folder in memory that behaves like the browser's. */
@@ -87,6 +108,7 @@ export class FakeFolder {
     }
     return {
       name,
+      getFile: async () => this.files.get(name),
       createWritable: async () => ({
         write: async (content: Blob) => {
           const error = this.writeError ?? this.top?.writeError;
