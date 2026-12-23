@@ -398,6 +398,46 @@ test("choosing the same files again replaces the row", async () => {
   expect(tablet.device.state.transfers).toHaveLength(1);
 });
 
+test("the same files to another device of the same name leave the interrupted ones alone", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  const other = start("Tablet");
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(1));
+  await phone.device.send(tabletId(), files);
+  await eventually(() => other.is("waiting"));
+  expect(phone.device.state.transfers.map(({ status }) => status)).toEqual([
+    "waiting",
+    "reconnecting",
+  ]);
+  other.device.stop();
+
+  const back = start("Tablet", tablet.store);
+  await eventually(() => back.is("waiting"));
+  await back.device.accept(back.first().id);
+  await eventually(() => expect(phone.device.state.transfers[1]?.status).toBe("done"));
+});
+
+test("the same files to the same device continue the interrupted row, also under a new id", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  start("Tablet", tablet.store);
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(1));
+  await phone.device.send(tabletId(), files);
+  await eventually(() => expect(phone.device.state.transfers).toHaveLength(1));
+});
+
 test("sending again while the first copy is still being saved loses nothing", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   const folder = new FakeFolder();

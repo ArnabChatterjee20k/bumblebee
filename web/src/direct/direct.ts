@@ -201,7 +201,7 @@ export class DirectMode extends Observable implements Direct {
     }));
     insistPossibleSize(metas);
     const transfer = await fileListHash(metas);
-    this.replaceEarlier(peer, transfer);
+    this.replaceEarlier((earlier) => earlier.transfer === transfer && earlier.peer.id === peer.id);
     const sending = new Sending(
       randomId(),
       { id: peer.id, name: peer.name },
@@ -260,7 +260,10 @@ export class DirectMode extends Observable implements Direct {
 
   private async startSending(sending: Sending, peer: IntroducedPeer): Promise<void> {
     const key = await this.keyKnownTo(peer, sending.transfer);
-    if (key) sending.continueWith(key);
+    if (key) {
+      this.replaceEarlier(({ searchTag }) => searchTag === key.tag);
+      sending.continueWith(key);
+    }
     await this.connect(sending, peer);
   }
 
@@ -326,11 +329,7 @@ export class DirectMode extends Observable implements Direct {
   }
 
   /** The same files to the same device continue, so an earlier row would be a second copy. */
-  private replaceEarlier(peer: IntroducedPeer, transfer: string): void {
-    const isEarlier = (sending: Sending) =>
-      sending.transfer === transfer &&
-      (sending.peer.id === peer.id ||
-        (sending.searchTag !== null && sending.peer.name === peer.name));
+  private replaceEarlier(isEarlier: (sending: Sending) => boolean): void {
     for (const earlier of this.sendings.filter(isEarlier)) {
       earlier.replace();
       this.hide(earlier);

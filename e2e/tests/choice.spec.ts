@@ -6,7 +6,7 @@ test.use({ connectionLossExpected: true });
 
 const chooseFiles = ({ page }: Device) => page.getByRole("button", { name: "Choose files" });
 
-test("files for a device that left go to nobody else, and to it once it is back", async ({
+test("files for a device that left go to nobody until someone is chosen again", async ({
   start,
   newDevice,
   scratch,
@@ -32,13 +32,17 @@ test("files for a device that left go to nobody else, and to it once it is back"
   await expect(chooseFiles(cem)).toBeDisabled();
   await chooser.setFiles(letter);
   await expect(cem.page.getByRole("alert")).toContainText("Nothing was sent");
-  await expect(cem.page.getByText("Bob is not here right now.")).toBeVisible();
-  await expect(cem.page.getByRole("radio", { name: "Bob" })).toBeChecked();
+  await expect(
+    cem.page.getByText("Bob is no longer connected. Choose who to send to."),
+  ).toBeVisible();
   await expect(cem.transfer("letter.txt")).toHaveCount(0);
 
+  // Someone called Bob is there. Nothing shows that it is the same device, so the page asks.
   await bob.page.goto(address);
-  await expect(chooseFiles(cem)).toBeEnabled();
-  await expect(cem.page.getByRole("radio", { name: "Bob" })).toBeChecked();
+  const newBob = cem.page.getByRole("radio", { name: "Bob" });
+  await expect(newBob).not.toBeChecked();
+  await expect(chooseFiles(cem)).toBeDisabled();
+  await newBob.check();
   await cem.chooseFiles(letter);
   const { path } = await bob.accept("letter.txt");
   expect(await hashFile(path)).toBe(await hashFile(letter));

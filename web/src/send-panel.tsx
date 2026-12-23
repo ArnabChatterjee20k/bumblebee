@@ -30,9 +30,9 @@ const about = (target: Target, inServerMode: boolean): string => {
 
 /** Why nothing can be sent right now, and what to do. */
 function awayText({ target }: Choice, removed: boolean): string {
-  if (removed) return `${target.name} was removed from the list. Choose who to send to.`;
-  if (!target.recipient) {
-    return `${target.name} is not here right now. Wait until it’s back, or choose another device.`;
+  if (removed) {
+    const what = target.recipient ? "was removed from the list" : "is no longer connected";
+    return `${target.name} ${what}. Choose who to send to.`;
   }
   const otherWay = target.key === COMPUTER ? "Save it there" : "Through a computer";
   return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
@@ -58,18 +58,17 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
     present,
     // Files meant for someone who can't be found again must not go to the computer instead.
     earlier ? undefined : defaultTarget(present),
-    session !== null,
   );
   const { choice = null, targets = present, ready = false, removed = false } = current ?? {};
   const target = removed ? undefined : choice?.target;
   // Keep the default too, so that it does not move when someone else arrives, and keep the newest
-  // name and id, to find the same device again when it comes back.
+  // name and id.
   useEffect(() => {
     // Not when something was tapped since this was drawn.
     setChosen((now) => (now === chosen ? choice : now));
     // A device chosen before the computer listed it can only be remembered from now on.
     if (chosen && choice && !choice.isDefault && target) rememberChoice(choice);
-  }, [target?.key, target?.name, target?.peerId, choice?.position]);
+  }, [target?.key, target?.name, target?.peerId]);
 
   const isDirect = choice !== null && goesDirectly(choice);
 
@@ -167,7 +166,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
         </p>
       ) : (
         <div class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
-          {targets.map((option, position) => (
+          {targets.map((option) => (
             <label class="target" key={option.key}>
               <input
                 type="radio"
@@ -175,7 +174,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
                 checked={option.key === target?.key}
                 aria-labelledby={`${id}-${option.key}`}
                 aria-describedby={`${id}-${option.key}-about`}
-                onChange={() => pick({ ...choose(option, isOnlyDirect(option)), position })}
+                onChange={() => pick(choose(option, isOnlyDirect(option)))}
               />
               <span class={option.online ? "cell" : "cell offline"}>
                 <Icon name={option.kind} />
