@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { App } from "./app";
+import { skipClosedWindows } from "./back-button";
 import "./styles.css";
 
 const root = document.getElementById("app");
@@ -8,4 +9,7 @@ const isSupported =
   "arrayBuffer" in Blob.prototype &&
   "WebAssembly" in window;
 // Otherwise the page stays empty and too-old.js says why.
-if (root && isSupported) render(<App />, root);
+if (root && isSupported) {
+  skipClosedWindows();
+  render(<App />, root);
+}
