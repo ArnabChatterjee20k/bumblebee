@@ -125,9 +125,10 @@ One ordered, reliable data channel `control` (JSON text) and one `data` (binary)
 | receiver | `{"type": "decline"}`                                                                                                                                 |                                                                                              |
 | receiver | `{"type": "stored", "bytes"}`                                                                                                                         | Total data bytes safely stored in this session. The sender keeps at most 64 MiB unconfirmed. |
 | receiver | `{"type": "resend", "file", "chunk"}`                                                                                                                 | The checksum did not match                                                                   |
-| receiver | `{"type": "done"}`                                                                                                                                    | Everything is stored                                                                         |
+| receiver | `{"type": "done"}`                                                                                                                                    | Every file is whole, and saved or handed to the browser's downloads                          |
 | both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
 
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
+Only the newest try at a transfer, on any tab, may delete them.
