@@ -13,6 +13,9 @@ One binary, one web app:
 | `bumblebee send <paths>` | `server`              | The same, and offers the given files to every device.                               |
 | `bumblebee introduce`    | `introducer`          | Only serves the web app and introduces devices. Stores nothing; for public hosting. |
 
+`bumblebee send` for a save folder that a running server already uses hands the files to that server instead of starting
+another; see [below](#handing-files-to-a-running-server).
+
 ## Conventions
 
 - JSON fields are camelCase. Times are milliseconds since 1970.
@@ -75,7 +78,8 @@ Owner only:
 - `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join token. Paired devices stay paired.
 - `DELETE /api/devices/{id}` → 204.
 
-The web app reads `#join=`, `#owner=` and `#pair=` from the address, then clears the address bar.
+The web app reads `#join=`, `#owner=`, `#pair=` and `#name=` from the address, then clears the address bar. `#name=` is what this device is called on the
+computer it came from; the page suggests that name and never takes it over by itself.
 
 ## Frame
 
@@ -94,20 +98,24 @@ JSON text messages, at most 64 KiB. In server mode it needs a session.
 
 Client → server:
 
-- `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 characters.
+- `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 bytes
+  without control characters.
 - `{"type": "createCode"}` → server answers `{"type": "code", "code": "482913", "room": "<new room>"}`. Valid for 5 minutes, one use.
 - `{"type": "useCode", "code"}` → `{"type": "codeAccepted", "room"}` or `{"type": "error", "code": "wrong_code"|"too_many_attempts", "message"}`.
 - `{"type": "signal", "to": peerId, "data": any}`: delivered only when both share a room.
 
 Server → client:
 
-- `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"}`
-- `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes. `rooms` lists only the
+- `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"|null}`. `null` when a proxy did not say.
+- `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes; a device that
+  reads slowly gets only the latest. `rooms` lists only the
   rooms both are in. `nearby` means the server put them together: in server mode everyone, in introducer mode peers with the same
-  public address (IPv6: same /64). `address` is only given in server mode and only when it is a private, non-loopback address.
+  public address (IPv6: same /64); a device whose address is unknown is nearby to nobody. `address` is only given in server mode and only when it is a private, non-loopback address.
 - `{"type": "signal", "from": peerId, "data"}`
 
 A code and the QR link `#pair=<room>` do the same: they put two devices in a room. Both remember the room, and so find each other next time.
+
+Every browser is also in a room that only its own tabs know. A peer in there is another tab of the same browser.
 
 Because Chrome hides local addresses behind `.local` names that some routers do not pass on, the receiver of an ICE candidate also adds a
 copy of it with the peer's `address`, when given.
@@ -141,3 +149,16 @@ Both sides show the same 6-digit check number, made from both DTLS fingerprints,
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.
+
+## Handing files to a running server
+
+Between two runs of the binary on one computer; the web app has no part in it. While it runs, a server also listens on a free
+port of `127.0.0.1` and keeps `{"address": "127.0.0.1:…", "secret"}` in `running/<hash of the save folder's path>` in the settings folder of
+its user, where others can't read it. It is removed at the end; one that a killed server left behind is recognised because nobody holds `.bumblebee/lock`.
+
+`bumblebee send` connects and writes the secret as a line. The server answers with the line `bumblebee`; without that within 3 seconds,
+the port belongs to another program now. Then `send` writes `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
+files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
+`{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
+wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+it understands says that bumblebee is already running.

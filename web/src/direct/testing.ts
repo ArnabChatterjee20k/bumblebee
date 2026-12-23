@@ -77,6 +77,8 @@ export function pause(milliseconds: number): Promise<void> {
 
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
+  /** Every change has its own time, as on a disk. */
+  private static changes = 0;
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
@@ -104,7 +106,7 @@ export class FakeFolder {
     if (this.folders.has(name)) throw new DOMException("", "TypeMismatchError");
     if (!this.files.has(name)) {
       if (!create) throw new DOMException("", "NotFoundError");
-      this.files.set(name, new Blob([]));
+      this.write(name, new Blob([]));
     }
     return {
       name,
@@ -113,11 +115,15 @@ export class FakeFolder {
         write: async (content: Blob) => {
           const error = this.writeError ?? this.top?.writeError;
           if (error) throw error;
-          this.files.set(name, content);
+          this.write(name, content);
         },
         close: async () => {},
       }),
     };
+  }
+
+  private write(name: string, content: Blob): void {
+    this.files.set(name, new File([content], name, { lastModified: ++FakeFolder.changes }));
   }
 
   async removeEntry(name: string): Promise<void> {
@@ -139,6 +145,8 @@ type Listener = { onmessage?: (event: { data: string }) => void; onclose?: () =>
 
 /** Stands in for the server: one room called nearby, codes, and signals. */
 export class FakeServer {
+  /** The room of each code. */
+  readonly codes = new Map<string, string>();
   readonly sockets = new Set<FakeSocket>();
   /** How many of the next signals never arrive. */
   signalsToLose = 0;
@@ -207,10 +215,13 @@ class FakeSocket implements Listener {
       if (!known) this.deliver({ type: "welcome", id: this.id, address: "" });
       this.server.publishPeers();
     } else if (message.type === "createCode") {
-      this.deliver({ type: "code", code: "482913", room: "a-room-from-a-code" });
+      const code = String(482_913 + this.server.codes.size);
+      const room = `the-room-of-code-${code}`;
+      this.server.codes.set(code, room);
+      this.deliver({ type: "code", code, room });
     } else if (message.type === "useCode") {
-      const right = message.code === "482913";
-      if (right) this.deliver({ type: "codeAccepted", room: "a-room-from-a-code" });
+      const room = this.server.codes.get(message.code);
+      if (room) this.deliver({ type: "codeAccepted", room });
       else this.deliver({ type: "error", code: "wrong_code", message: "Wrong code." });
     } else if (message.type === "signal") {
       if (this.server.signalsToLose > 0) {

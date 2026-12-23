@@ -93,6 +93,12 @@ input {
   overflow-wrap: anywhere;
 }
 
+/* A name written from right to left must not turn the words around it. */
+.untrusted,
+strong {
+  unicode-bidi: isolate;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -263,6 +269,11 @@ label {
   max-width: 1120px;
   margin: 0 auto;
   padding: 0 12px 48px;
+}
+
+.name-note {
+  padding: 8px 6px 0;
+  font-size: 0.9rem;
 }
 
 .own-name {
