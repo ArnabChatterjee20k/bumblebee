@@ -9,6 +9,7 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
+import { downloadsPlace } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { formatFiles, formatSize } from "./format";
 import { Icon } from "./icons";
@@ -369,7 +370,12 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
     if (!transfer.complete) return "On its way…";
     if (unsaved) return unsaved;
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
-    return "Ready to download";
+    if (!downloaded) return "Ready to download";
+    const place = `In ${downloadsPlace()}`;
+    // The browser does not tell the page when it is done.
+    return transfer.files === 1
+      ? `${place} once it’s downloaded`
+      : `${place} as “${transfer.label}.zip” once it’s downloaded`;
   };
   return (
     <TransferCard

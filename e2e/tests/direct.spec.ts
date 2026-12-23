@@ -30,11 +30,12 @@ test("a phone sends a file and a folder directly to another phone", async ({
   expect(download.name).toBe("video.mp4");
   expect(await hashFile(download.path)).toBe(await hashFile(video));
   await expect(phone.transfer("video.mp4")).toContainText("Ravi’s phone has it");
-  await expect(question).toContainText("Saved on this device");
+  await expect(question).toContainText("In this phone’s Downloads");
 
   await phone.chooseFolder(trip);
   const zip = await otherPhone.accept("Goa trip");
   expect(zip.name).toBe("Goa trip.zip");
+  await expect(otherPhone.transfer("Goa trip")).toContainText("Downloads as “Goa trip.zip”");
   expect(await unzip(zip.path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
 
   // The computer only introduced them.
@@ -79,7 +80,7 @@ test("files sent directly go into a folder of choice, next to what is there", as
     await phone.chooseFolder(trip);
     await pc.page.getByRole("button", { name: "Accept into folder…" }).click();
     await expect(phone.transfer("Goa trip"), `${time} time`).toContainText(`${COMPUTER} has it`);
-    await expect(pc.transfer("Goa trip")).toContainText("Saved on this device");
+    await expect(pc.transfer("Goa trip")).toContainText("In the folder you chose");
     await pc.page.getByRole("button", { name: "Remove from list" }).click();
     await phone.page.getByRole("button", { name: "Remove from list" }).click();
   }
