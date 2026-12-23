@@ -9,7 +9,7 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
-import { afterDownload, keepHint } from "./device-name";
+import { afterDownload, keepHint, mayAskToKeep } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
@@ -433,6 +433,9 @@ function FileList({ transfer }: { transfer: Transfer }) {
     <details class="files" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show {formatFiles(transfer.files)}</summary>
       {problem && <p class="error">{problem}</p>}
+      {files?.some(({ path }) => mayAskToKeep(path)) && (
+        <p>If the browser asks about one of these files, choose “Keep”.</p>
+      )}
       <ul>
         {files?.slice(0, shown).map(({ index, path, size, complete }) => (
           <li key={index}>

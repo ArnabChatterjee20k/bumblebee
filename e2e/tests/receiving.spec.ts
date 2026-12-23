@@ -52,6 +52,25 @@ test("a downloaded file moves down and says where it is, also after a reload", a
   await expect(otherPhone.page).toHaveTitle("bumblebee");
 });
 
+test("the list of files says what to choose when the browser asks about one", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  const hint = "If the browser asks about one of these files, choose “Keep”.";
+  await phone.chooseFiles(await makeFiles(scratch, { "b.jpg": 10, "report.docx": 10 }));
+  const top = forYou(otherPhone);
+  await top.getByText("Show 2 files").click();
+  await expect(top.getByText(hint)).toBeVisible();
+  await top.getByRole("button", { name: "Not now" }).click();
+  // Pictures pass without a question.
+  await phone.chooseFiles(await makeFiles(scratch, { "c.jpg": 10, "d.jpg": 10 }));
+  await top.getByText("Show 2 files").click();
+  await expect(top.getByText("d.jpg")).toBeVisible();
+  await expect(top.getByText(hint)).toHaveCount(0);
+});
+
 test("the page does not move under a finger, and a bar says what is there", async ({
   phone,
   otherPhone,
