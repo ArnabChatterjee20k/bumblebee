@@ -34,7 +34,7 @@ One binary, one web app:
 
 ## HTTP, both modes
 
-- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "0.1.0", "pinRequired": bool}`. No session needed.
+- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "1.0.0", "pinRequired": bool}`. No session needed.
 - `GET /*` → the web app (embedded). Unknown paths outside `/api` give `index.html`.
 
 ## HTTP, server mode

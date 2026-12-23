@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "bumblebee-share"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "bumblebee-share-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "getrandom 0.4.4",
