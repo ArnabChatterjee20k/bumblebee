@@ -19,11 +19,15 @@ One binary, one web app:
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
   (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `save_folder_missing` 503,
-  `save_folder_locked` 503 (bumblebee may not write to it), `internal` 500. `not_found` only means that the transfer, file or device does not exist. The two about the
-  save folder pass when its owner fixes it, so a sender keeps trying.
+  `save_folder_locked` 503 (bumblebee may not write to it), `too_slow` 503, `internal` 500. After a 5xx other than 507, trying again can
+  help: the two about the save folder pass when its owner fixes it. `not_found` only means that the transfer, file or device does not exist.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the computer>`. Browsers share
-  cookies between ports, and all servers of one computer accept the same session. Earlier versions used the id of the save folder; every cookie
-  that starts with `bumblebee_session_` is tried, the one for this folder first.
+  cookies between ports, and all servers of one computer accept the same session. With `--tls` it is `bumblebee_secure_session_<id>` and
+  `Secure`; browsers don't let a page on http replace such a cookie. Earlier versions used the id of the save folder; every cookie of
+  that kind is tried, the one for this folder first.
+- A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
+  requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
+  whole upload or download takes does not matter, and a download may pause.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -138,9 +142,10 @@ One ordered, reliable data channel `control` (JSON text) and one `data` (binary)
 | receiver | `{"type": "decline"}`                                                                                                                                 |                                                                                              |
 | receiver | `{"type": "stored", "bytes"}`                                                                                                                         | Total data bytes safely stored in this session. The sender keeps at most 64 MiB unconfirmed. |
 | receiver | `{"type": "resend", "file", "chunk"}`                                                                                                                 | The checksum did not match                                                                   |
-| receiver | `{"type": "done"}`                                                                                                                                    | Everything is stored                                                                         |
+| receiver | `{"type": "done"}`                                                                                                                                    | Every file is whole, and saved or handed to the browser's downloads                          |
 | both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
 
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
+Only the newest try at a transfer, on any tab, may delete them.

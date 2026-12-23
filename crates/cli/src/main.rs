@@ -196,7 +196,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     }
     println!("\nPress Ctrl-C to stop.");
 
-    network::serve(listener, tls, server.clone().routes(), stop_signal()).await?;
+    network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
     server.leave_network();
     Ok(())
 }
@@ -220,7 +220,7 @@ async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()>
     );
     println!("Press Ctrl-C to stop.");
     let routes = http::introducer_routes(trust_proxy);
-    network::serve(listener, None, routes, stop_signal()).await?;
+    network::serve(listener, None, routes, stop_signal()).await;
     Ok(())
 }
 

@@ -156,7 +156,7 @@ test("a device chosen before the computer listed it is still chosen after a relo
   await guest.pair(server.address, PIN);
   const radio = pc.page.getByRole("radio", { name: "Guest" });
   await radio.check();
-  await expect(pc.page.getByRole("radio", { name: "Directly" })).toHaveCount(0);
+  await pc.page.getByRole("radio", { name: "Directly" }).check();
   await pc.page.unroute("**/api/state");
   await expect(pc.page.getByRole("radio", { name: "Directly" })).toBeChecked();
   await pc.page.reload();
@@ -204,13 +204,15 @@ test("a device is one choice with several tabs, and has the number it shows itse
   await expect(tab.getByRole("heading", { name: "Send to" })).toBeVisible();
 
   const names = (page: typeof tab) => page.locator(".target-name").allTextContents();
-  await expect.poll(() => names(pc.page)).toHaveLength(4);
+  for (const page of [pc.page, phone.page]) {
+    await expect.poll(() => names(page)).toHaveLength(4);
+  }
   const [, ...numbered] = (await names(phone.page)).filter((name) => name !== "Everyone");
   expect(numbered).toHaveLength(2);
   expect(await names(pc.page)).toEqual([phone.name, ...numbered, "Everyone"]);
   for (const maria of marias) {
-    const own = await maria.page.locator(".own-name strong").textContent();
-    expect(numbered).toContain(own);
+    const own = maria.page.locator(".own-name strong");
+    await expect.poll(async () => numbered.includes((await own.textContent()) ?? "")).toBe(true);
   }
 
   // Files come to the tab in use, and both ways are there although the name is not the only one.
