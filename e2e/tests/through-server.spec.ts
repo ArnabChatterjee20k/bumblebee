@@ -1,0 +1,166 @@
+import { join } from "node:path";
+import {
+  CHUNK,
+  contentsOf,
+  hashFile,
+  inFolder,
+  makeFile,
+  makeFiles,
+  unzip,
+} from "../support/files";
+import { COMPUTER, expect, PIN, serveArgs, test } from "../support/test";
+
+const TRIP = {
+  "beach.jpg": 300_000,
+  "day 1/sunrise.jpg": 200_000,
+  "day 1/videos/boat.mp4": 9_000_000,
+  "day 2/sunrise.jpg": 1000,
+};
+
+test("a phone sends files and a folder to the computer, twice", async ({
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  const [movie = "", note = ""] = await makeFiles(join(scratch, "files"), {
+    "movie.mp4": 20_000_000,
+    "note.txt": 12,
+  });
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, TRIP);
+  await expect(phone.page.getByRole("radio", { name: COMPUTER, exact: true })).toBeChecked();
+
+  await phone.chooseFiles([movie, note]);
+  await expect(phone.transfer("movie.mp4 and 1 more")).toContainText(`Saved on ${COMPUTER}`);
+  await phone.chooseFolder(trip);
+  await expect(phone.transfer("Goa trip")).toContainText(`Saved on ${COMPUTER}`);
+  const files = { "movie.mp4": await hashFile(movie), "note.txt": await hashFile(note) };
+  const folder = await contentsOf(trip);
+  expect(await contentsOf(saveDir)).toEqual({ ...files, ...inFolder("Goa trip", folder) });
+
+  await phone.chooseFiles([movie, note]);
+  await phone.chooseFolder(trip);
+  await expect(phone.transfer("movie.mp4 and 1 more")).toHaveCount(2);
+  await expect(phone.transfer("Goa trip")).toHaveCount(2);
+  for (const again of await phone.page.getByRole("listitem").all()) {
+    await expect(again).toContainText(`Saved on ${COMPUTER}`);
+  }
+  expect(await contentsOf(saveDir)).toEqual({
+    ...files,
+    "movie (1).mp4": files["movie.mp4"],
+    "note (1).txt": files["note.txt"],
+    ...inFolder("Goa trip", folder),
+    ...inFolder("Goa trip (1)", folder),
+  });
+});
+
+test("the computer sends one file and a folder to a phone", async ({ pc, phone, scratch }) => {
+  const song = await makeFile(scratch, "song.mp3", 5_000_000);
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, TRIP);
+  await pc.sendTo(phone.name, "Through a computer");
+
+  await pc.chooseFiles(song);
+  const download = await phone.download(
+    phone.transfer("song.mp3").getByRole("link", { name: "Download", exact: true }),
+  );
+  expect(download.name).toBe("song.mp3");
+  expect(await hashFile(download.path)).toBe(await hashFile(song));
+
+  await pc.chooseFolder(trip);
+  const received = phone.transfer("Goa trip");
+  const zip = await phone.download(received.getByRole("link", { name: "Download all (.zip)" }));
+  expect(zip.name).toBe("Goa trip.zip");
+  expect(await unzip(zip.path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
+
+  await received.getByText("Show 4 files").click();
+  const one = await phone.download(
+    received.getByRole("link", { name: "Download Goa trip/day 1/sunrise.jpg" }),
+  );
+  expect(await hashFile(one.path)).toBe(await hashFile(join(trip, "day 1/sunrise.jpg")));
+});
+
+test("bumblebee send offers one file, or several as a zip", async ({
+  start,
+  newDevice,
+  saveDir,
+  scratch,
+}) => {
+  const song = await makeFile(scratch, "song.mp3", 5_000_000);
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, TRIP);
+
+  const one = await start("send", song, ...serveArgs(saveDir));
+  const phone = await newDevice("phone", "Anna’s phone");
+  // The link in the QR code; no PIN to type.
+  await phone.page.goto(one.joinLink);
+  const link = phone.transfer("song.mp3").getByRole("link", { name: "Download", exact: true });
+  expect(await hashFile((await phone.download(link)).path)).toBe(await hashFile(song));
+
+  const several = await start("send", trip, song, ...serveArgs(join(scratch, "elsewhere")));
+  await phone.page.goto(several.joinLink);
+  const all = phone
+    .transfer("Goa trip and 1 more")
+    .getByRole("link", { name: "Download all (.zip)" });
+  expect(await unzip((await phone.download(all)).path, scratch)).toEqual({
+    ...inFolder("Goa trip", await contentsOf(trip)),
+    "song.mp3": await hashFile(song),
+  });
+});
+
+test("a phone sends to another phone, and a third one sees nothing of it", async ({
+  server,
+  phone,
+  otherPhone,
+  newDevice,
+  scratch,
+}) => {
+  const third = await newDevice("phone", "Zoya’s phone");
+  await third.pair(server.address, PIN);
+  const video = await makeFile(scratch, "video.mp4", 12_000_000);
+  const forComputer = await makeFile(scratch, "salary.pdf", 5000);
+
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(video);
+  const download = await otherPhone.download(
+    otherPhone.transfer("video.mp4").getByRole("link", { name: "Download", exact: true }),
+  );
+  expect(await hashFile(download.path)).toBe(await hashFile(video));
+  await phone.sendTo(COMPUTER);
+  await phone.chooseFiles(forComputer);
+  await expect(phone.transfer("salary.pdf")).toContainText("Saved on");
+
+  // A poll that began after everything was sent.
+  await third.page.waitForResponse(/\/api\/state$/);
+  await third.page.waitForResponse(/\/api\/state$/);
+  await expect(third.page.getByText("Nothing here yet.")).toBeVisible();
+  await expect(third.page.getByRole("listitem")).toHaveCount(0);
+
+  // Nor by asking the server for it.
+  const { transfers } = await (await phone.page.request.get(`${server.address}/api/state`)).json();
+  expect(transfers).toHaveLength(2);
+  for (const { id } of transfers) {
+    for (const path of ["", "/files", "/files/0", "/zip"]) {
+      const answer = await third.page.request.get(`${server.address}/api/transfers/${id}${path}`);
+      expect([403, 404], `${path} answered ${answer.status()}`).toContain(answer.status());
+    }
+  }
+});
+
+test("an open list of files offers more while they arrive", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const folder = join(scratch, "trip");
+  await makeFiles(folder, { "a.txt": 5, "b.bin": 2 * CHUNK, "c.bin": 8 * CHUNK });
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.slowDown(5_000_000);
+  await phone.chooseFolder(folder);
+  const card = otherPhone.transfer("trip");
+  await card.getByText("Show 3 files").click();
+  const links = card.getByRole("link", { name: /Download trip/ });
+  await expect(links).toHaveCount(1);
+  await expect(links).toHaveCount(2);
+  await expect(card).toContainText("On its way");
+});

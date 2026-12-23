@@ -45,7 +45,10 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
   const started = ["active", "paused", "reconnecting", "saving"].includes(status);
 
   const accept = (folder?: FileSystemDirectoryHandle) =>
-    direct.accept(id, folder).catch((error) => setProblem(errorText(error)));
+    direct.accept(id, folder).then(
+      () => setProblem(null),
+      (error) => setProblem(errorText(error)),
+    );
   const acceptIntoFolder = async () => {
     let folder: FileSystemDirectoryHandle | undefined;
     try {
@@ -87,7 +90,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
           <FieldForm
             label={`PIN for ${peer.name}`}
             action="Send PIN"
-            numeric
+            exact
             maxLength={12}
             onSubmit={(pin) => direct.submitPin(id, pin)}
           />

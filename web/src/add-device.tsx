@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
 import type { Settings } from "./api";
+import { onComputer } from "./device-name";
 import type { Direct } from "./direct";
 import type { Session } from "./session";
 import { Dialog, errorText, FieldForm } from "./ui";
@@ -22,14 +23,23 @@ export function AddDevice(props: {
   session: Session | null;
   direct: Direct;
   settings: Settings | null;
+  settingsProblem: string | null;
   onClose: () => void;
 }) {
   const { session, direct, settings } = props;
+  const isOwner = session?.state?.me.owner ?? false;
   return (
     <Dialog title="Add device" onClose={props.onClose}>
       {!session && <PairByCode direct={direct} />}
-      {session && settings && <OwnerInvite settings={settings} />}
-      {session && !settings && <GuestInvite computer={session.state?.computer ?? ""} />}
+      {isOwner && settings && <OwnerInvite settings={settings} />}
+      {isOwner && !settings && (
+        <p role="status">
+          {props.settingsProblem
+            ? `${props.settingsProblem} Then close this and tap “Add device” again.`
+            : "Getting the address…"}
+        </p>
+      )}
+      {session && !isOwner && <GuestInvite computer={session.state?.computer ?? ""} />}
     </Dialog>
   );
 }
@@ -64,15 +74,26 @@ function OwnerInvite({ settings }: { settings: Settings }) {
   );
 }
 
-const GuestInvite = ({ computer }: { computer: string }) => (
-  <div class="invite">
-    <p>Scan this with the other device’s camera. Both need to be on the same Wi-Fi.</p>
-    <LinkQr link={location.origin} />
-    <p>Or open this address in its browser:</p>
-    <p class="address">{location.origin}</p>
-    <p>If it asks for a PIN, look at the window where bumblebee runs on {computer}.</p>
-  </div>
-);
+function GuestInvite({ computer }: { computer: string }) {
+  // This page's own address would lead another device to itself.
+  if (onComputer()) {
+    return (
+      <p>
+        Look at the window where bumblebee runs on this computer. Scan the code there with the other
+        device, or open the address shown there in its browser. Both need to be on the same Wi-Fi.
+      </p>
+    );
+  }
+  return (
+    <div class="invite">
+      <p>Scan this with the other device’s camera. Both need to be on the same Wi-Fi.</p>
+      <LinkQr link={location.origin} />
+      <p>Or open this address in its browser:</p>
+      <p class="address">{location.origin}</p>
+      <p>If it asks for a PIN, look at the window where bumblebee runs on {computer}.</p>
+    </div>
+  );
+}
 
 function PairByCode({ direct }: { direct: Direct }) {
   const [invite, setInvite] = useState<{ code: string; link: string } | null>(null);
@@ -84,10 +105,20 @@ function PairByCode({ direct }: { direct: Direct }) {
   useEffect(create, [create]);
   return (
     <div class="invite">
-      <p>Scan this with the other device’s camera. Both need to be on the same Wi-Fi.</p>
-      {invite ? <LinkQr link={invite.link} /> : <div class="qr waiting" />}
+      {onComputer() ? (
+        <p>
+          There is no code to scan, because this page is open at {location.host}, which only works
+          on this computer. Open it at this computer’s network address to get one.
+        </p>
+      ) : (
+        <>
+          <p>Scan this with the other device’s camera. Both need to be on the same Wi-Fi.</p>
+          {invite ? <LinkQr link={invite.link} /> : <div class="qr waiting" />}
+        </>
+      )}
       <p>
-        Or open {location.host} there, tap “Add device” and type
+        Or open {onComputer() ? "this computer’s network address" : location.host} there, tap “Add
+        device” and type
         <strong class="pin">{invite?.code.replace(/^(\d{3})(\d{3})$/, "$1 $2") ?? "… …"}</strong>
       </p>
       <p class="hint">The code works once, for 5 minutes.</p>

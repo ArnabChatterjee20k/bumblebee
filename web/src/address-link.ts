@@ -1,9 +1,18 @@
 export type AddressLink = { kind: "join" | "owner" | "pair"; secret: string };
 
+/** A link that was cut off is passed on as it is, and then refused like one that is too old. */
+function decoded(secret: string): string {
+  try {
+    return decodeURIComponent(secret);
+  } catch {
+    return secret;
+  }
+}
+
 /** Takes the secret out of the address, so it is not left in history or shared by accident. */
 export function takeAddressLink(): AddressLink | null {
   const match = /^#(join|owner|pair)=(.+)$/.exec(location.hash);
   if (!match?.[1] || !match[2]) return null;
   history.replaceState(null, "", location.pathname);
-  return { kind: match[1] as AddressLink["kind"], secret: decodeURIComponent(match[2]) };
+  return { kind: match[1] as AddressLink["kind"], secret: decoded(match[2]) };
 }
