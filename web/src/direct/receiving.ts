@@ -43,7 +43,7 @@ export class Receiving extends Session {
     changed: () => void,
   ) {
     super(id, peer, offer.label, offer.files, changed);
-    this.reconnectKey = knownKey ?? { tag: randomId(), secret: randomId() };
+    this.reconnectKey = knownKey ?? offer.reconnect ?? { tag: randomId(), secret: randomId() };
     this.stage = "waiting";
   }
 
