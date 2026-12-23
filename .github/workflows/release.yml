@@ -1,9 +1,11 @@
 name: Release
 
-# Push a tag such as v0.1.0. The version in Cargo.toml has to be the same.
+# To release: push a tag such as v1.0.0. The version in Cargo.toml has to be the same, and CHANGELOG.md needs a part for it.
+# Started by hand, it builds and tries everything too, but publishes nothing.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,15 +17,23 @@ jobs:
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - name: Tag and Cargo.toml agree
+      - name: Tag, Cargo.toml and CHANGELOG.md agree
+        id: version
         run: |
           version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[] | select(.name == "bumblebee-share").version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Cargo.toml says $version, the tag says $GITHUB_REF_NAME"
             exit 1
           fi
+          if ! grep -qxF "## $version" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no part for $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -41,20 +51,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The README has these names in its links.
         include:
           # musl: one file that runs on any Linux
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { name: linux-x86_64, target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { name: linux-aarch64, target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, target: aarch64-apple-darwin, os: macos-latest }
+          - { name: macos-x86_64, target: x86_64-apple-darwin, os: macos-15-intel }
+          - { name: windows-x86_64, target: x86_64-pc-windows-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
     env:
+      NAME: bumblebee-${{ matrix.name }}
       TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.web.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -69,44 +82,66 @@ jobs:
       - run: cargo build --release --locked -p bumblebee-share --target "$TARGET"
       - name: Package
         run: |
-          name="bumblebee-$GITHUB_REF_NAME-$TARGET"
-          mkdir -p "$name" out
-          cp README.md LICENSE "$name/"
+          mkdir bumblebee out
+          cp README.md CHANGELOG.md LICENSE bumblebee/
           if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/$TARGET/release/bumblebee.exe" "$name/"
-            7z a "out/$name.zip" "$name"
+            cp "target/$TARGET/release/bumblebee.exe" bumblebee/
+            7z a "out/$NAME.zip" bumblebee
           else
-            cp "target/$TARGET/release/bumblebee" "$name/"
-            "$name/bumblebee" --version
-            tar -czf "out/$name.tar.gz" "$name"
+            cp "target/$TARGET/release/bumblebee" bumblebee/
+            tar -czf "out/$NAME.tar.gz" bumblebee
           fi
+      - name: Unpack it, start it and open its page
+        run: scripts/try-package.sh out/* "$VERSION"
       - uses: actions/upload-artifact@v7
         with:
-          name: bumblebee-${{ matrix.target }}
+          name: bumblebee-${{ matrix.name }}
           path: out/*
           if-no-files-found: error
           retention-days: 3
 
-  publish:
+  checksums:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
           pattern: bumblebee-*
           path: files
           merge-multiple: true
+      - run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" = 5
+        working-directory: files
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: files
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: checksums
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: files
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cd files
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
-          options=(--verify-tag --generate-notes)
+          (cd files && sha256sum --check SHA256SUMS)
+          awk -v part="## ${GITHUB_REF_NAME#v}" '/^## /{inside = ($0 == part); next} inside' CHANGELOG.md > notes.md
+          options=(--verify-tag --notes-file notes.md)
           case "$GITHUB_REF_NAME" in *-*) options+=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" "${options[@]}" ./*
+          gh release create "$GITHUB_REF_NAME" "${options[@]}" files/*
