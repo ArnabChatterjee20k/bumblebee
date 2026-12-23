@@ -283,3 +283,22 @@ test("files that changed meanwhile are sent as new ones", async ({ phone, saveDi
   await expect(card).toHaveCount(1);
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
+
+test("a second tab says that the first one is sending", async ({ phone, server, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
+
+  const tab = await phone.page.context().newPage();
+  await tab.goto(server.address);
+  const card = tab.getByRole("listitem", { name: "film.mp4" });
+  await expect(card).toContainText("Paused in another tab of this browser.");
+  await expect(card.getByRole("button", { name: "Choose the same files" })).toHaveCount(0);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Resume" }).click();
+  await expect(card).toContainText("Another tab of this browser is sending this.");
+  await phone.leave();
+  await expect(card).toContainText("Not finished. Choose the same files again to continue.");
+});
