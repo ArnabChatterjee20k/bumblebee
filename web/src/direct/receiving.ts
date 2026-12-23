@@ -72,6 +72,8 @@ export class Receiving extends Session {
       this.reconnectKey = newKey;
     }
     if (this.stage === "saving" || this.stage === "done") {
+      // The sender forgets the earlier key once it hears the answer. Saving goes on without this.
+      await this.store.changeKey(this.id, this.reconnectKey, this.owner).catch(() => {});
       control.send(await this.acceptance(control, []));
       if (this.status === "saving") {
         await this.converse(control);

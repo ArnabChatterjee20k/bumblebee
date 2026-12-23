@@ -115,6 +115,12 @@ export class Store {
     return this.write(["transfers"], (store) => store("transfers").put(record));
   }
 
+  changeKey(id: string, reconnect: ReconnectKey, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store, record) =>
+      store("transfers").put({ ...record, reconnect }),
+    );
+  }
+
   async arrived(id: string): Promise<Arrived> {
     const saved = await this.savedFiles(id);
     const keys = await this.read("chunks", (s) => s.getAllKeys(within(id)));

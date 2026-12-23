@@ -338,6 +338,32 @@ test("sending twice more while the first try is being saved leaves one row that 
   tablet.is("done");
 });
 
+test("a new try while files are being saved is still known after both pages reload", async () => {
+  const first = await twoDevices();
+  const { tablet } = first;
+  let { phone } = first;
+  tablet.store.markSaved = () => new Promise(() => {}); // the page closes before it is done
+  const send = async () => {
+    await eventually(() => expect(phone.device.state.peers[0]?.name).toBe("Tablet"));
+    const id = phone.device.state.peers[0]?.id ?? "";
+    await phone.device.send(id, [file("a", 5), file("b", 6)]);
+  };
+  await send();
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id, new FakeFolder().handle);
+  await eventually(() => tablet.is("saving"));
+  phone.device.stop();
+  phone = start("Phone", phone.store);
+  await send();
+  await eventually(() => phone.is("active"));
+
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  const reloaded = start("Tablet", tablet.store);
+  await eventually(() => reloaded.is("waiting"));
+  await eventually(() => expect(reloaded.first().transferred).toBe(11));
+});
+
 test("removing a declined offer also removes what an earlier try stored", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   const big = [file("big", 3 * CHUNK_SIZE)];
