@@ -153,6 +153,51 @@ test("after a reload, unfinished files are not offered to someone else with the 
   await expect(again).toHaveCount(0);
 });
 
+test("unfinished files are not offered to a namesake before the computer says who it is", async ({
+  phone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  const maria = await newDevice("phone", "Maria");
+  await maria.pair(server.address, PIN);
+  await sendPart(phone, maria, await makeFile(scratch, FILM, SIZE));
+  await phone.page.reload();
+  const again = phone.page.getByRole("button", { name: "Choose the same files" });
+  await expect(again).toBeVisible();
+  await maria.leave();
+  await expect(again).toHaveCount(0);
+
+  await phone.page.evaluate(() => {
+    const look = () => {
+      if (document.body.textContent.includes("Choose the same files")) document.title = "offered";
+    };
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true });
+  });
+  // The introduction is faster than the computer's answer. Here it surely is.
+  await phone.page.route("**/api/state", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.continue().catch(() => {});
+  });
+  const other = await newDevice("computer", "Maria");
+  await other.pair(server.address, PIN);
+  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(3);
+  await expect(again).toHaveCount(0);
+  await expect(phone.page).not.toHaveTitle("offered");
+
+  // Nor when the computer can't be asked.
+  await other.leave();
+  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(2);
+  await phone.page.unroute("**/api/state");
+  await phone.page.route("**/api/state", (route) => route.abort());
+  await expect(phone.page.getByText(/Can’t reach/)).toBeVisible();
+  await other.page.goBack();
+  await other.isReady();
+  await phone.page.waitForTimeout(1000);
+  await expect(again).toHaveCount(0);
+  await expect(phone.page).not.toHaveTitle("offered");
+});
+
 test("without a computer that knows the devices, the person says who goes on receiving", async ({
   start,
   newDevice,

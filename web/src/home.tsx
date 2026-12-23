@@ -14,7 +14,8 @@ import { SendPanel } from "./send-panel";
 import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
-import { listTargets, ownName } from "./targets";
+import { useSettledPeers } from "./settled-peers";
+import { listTargets, ownName, type Target } from "./targets";
 import { errorText } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
 
@@ -59,7 +60,9 @@ export function Home(props: {
   );
   const asking = waiting.filter(({ asks }) => asks);
   const incoming = useIncoming(waiting);
-  const directSends = useDirectSends(direct, session?.state ?? null);
+  const peers = useSettledPeers(session, direct.state.peers);
+  const targets = listTargets(session?.state ?? null, peers.known);
+  const directSends = useDirectSends(direct, targets);
   const title = asking[0] ? `(${asking.length}) ${asking[0].text}` : "bumblebee";
   useEffect(() => {
     document.title = title;
@@ -115,7 +118,7 @@ export function Home(props: {
           </section>
         )}
         <div class="sending">
-          <SendPanel session={session} direct={direct} onSendDirectly={directSends.send} />
+          <SendPanel session={session} peers={peers.shown} onSendDirectly={directSends.send} />
           <p class="own-name">
             Others see this device as{" "}
             <strong>{session?.state ? ownName(session.state) : name}</strong>
@@ -126,6 +129,7 @@ export function Home(props: {
           session={session}
           direct={direct}
           directSends={directSends}
+          targets={targets}
           section={incoming.below}
           saveDir={settings?.saveDir ?? null}
           waiting={waiting}
@@ -195,6 +199,7 @@ function Transfers(props: {
   session: Session | null;
   direct: Direct;
   directSends: ReturnType<typeof useDirectSends>;
+  targets: Target[];
   section: Ref<HTMLElement>;
   saveDir: string | null;
   /** Shown at the top of the page, and not here again. */
@@ -255,7 +260,7 @@ function Transfers(props: {
         <UnfinishedSendCard
           key={unfinished.id}
           unfinished={unfinished}
-          targets={listTargets(state, direct.state.peers)}
+          targets={props.targets}
           inServerMode={state !== null}
           onSend={directSends.send}
           onForget={() => directSends.forget(unfinished.id)}

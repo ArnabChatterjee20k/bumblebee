@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ServerState } from "./api";
 import type { Direct, OutgoingFile } from "./direct";
 import { directActive } from "./direct-transfers";
 import { howChosen } from "./files";
-import { listTargets, type Target } from "./targets";
+import type { Target } from "./targets";
 
 /** What this tab was sending directly, so that it can say how to go on after a reload. */
 export interface UnfinishedSend {
@@ -34,7 +33,7 @@ export const isSameSend = (a: UnfinishedSend, b: UnfinishedSend) =>
 export const findReceiver = ({ key }: UnfinishedSend, targets: Target[]) =>
   key === undefined ? undefined : targets.find((target) => target.key === key);
 
-export function useDirectSends(direct: Direct, state: ServerState | null) {
+export function useDirectSends(direct: Direct, targets: Target[]) {
   const [kept, setKept] = useState(load);
   const started = useRef(new Set<string>());
   useEffect(() => sessionStorage.setItem(KEY, JSON.stringify(kept)), [kept]);
@@ -53,7 +52,7 @@ export function useDirectSends(direct: Direct, state: ServerState | null) {
   }, [over.join()]);
 
   const send = async (peerId: string, files: OutgoingFile[]) => {
-    const target = listTargets(state, direct.state.peers).find((it) => it.peerId === peerId);
+    const target = targets.find((it) => it.peerId === peerId);
     await direct.send(peerId, files);
     const transfer = direct.state.transfers.find(
       ({ id, direction, peer }) =>
