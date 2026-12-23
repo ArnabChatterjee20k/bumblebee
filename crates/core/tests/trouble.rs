@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use bumblebee_core::{Error, FileMeta, Recipient, Store, Transfer};
 
@@ -61,4 +62,23 @@ fn beginning_twice_at_once_gives_one_transfer() {
         assert_eq!(store.transfers().unwrap().len(), 1);
         assert!(names(dir.path()).len() <= 1);
     }
+}
+
+#[test]
+fn many_files_with_one_name_are_saved_quickly() {
+    let time = |name: fn(u32) -> String| {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let files: Vec<_> = (0..10_000).map(|i| meta(name(i), 0)).collect();
+        let started = Instant::now();
+        begin(&store, &files);
+        assert_eq!(names(dir.path()).len(), files.len());
+        started.elapsed()
+    };
+    let different = time(|i| format!("{i}.txt"));
+    let same = time(|_| "a.txt".into());
+    assert!(
+        same < different * 4 + Duration::from_secs(1),
+        "same name: {same:?}, different names: {different:?}"
+    );
 }
