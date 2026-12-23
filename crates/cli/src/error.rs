@@ -1,6 +1,3 @@
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
-
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -35,9 +32,14 @@ fn answer(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"code": code, "message": message}))).into_response()
 }
 
+/// Goes with an answer, for the terminal of this computer.
+#[derive(Clone)]
+pub struct Trouble(pub String);
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         use bumblebee_core::Error;
+        let mut trouble = None;
         let (status, code, message) = match &self {
             ApiError::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
@@ -79,45 +81,36 @@ impl IntoResponse for ApiError {
                     }
                     _ => {
                         // The details are for whoever runs it, not for other devices.
-                        eprintln!("Something went wrong: {error}");
                         let message = "Something went wrong on the computer.";
-                        return answer(StatusCode::INTERNAL_SERVER_ERROR, "internal", message);
+                        let mut response =
+                            answer(StatusCode::INTERNAL_SERVER_ERROR, "internal", message);
+                        let trouble = format!("Something went wrong: {error}");
+                        response.extensions_mut().insert(Trouble(trouble));
+                        return response;
                     }
                 };
                 // These have to be fixed on this computer.
-                match error {
+                trouble = match error {
                     Error::DiskFull => {
-                        tell("The disk with the save folder is full. Free some space.");
+                        Some("The disk with the save folder is full. Free some space.".to_string())
                     }
                     Error::SettingsDiskFull
                     | Error::SaveFolderMissing(_)
-                    | Error::SaveFolderLocked => {
-                        tell(&error.to_string());
-                    }
-                    _ => {}
-                }
+                    | Error::SaveFolderLocked => Some(error.to_string()),
+                    _ => None,
+                };
                 (status, code, error.to_string())
             }
         };
         let mut response = answer(status, code, &message);
+        if let Some(trouble) = trouble {
+            response.extensions_mut().insert(Trouble(trouble));
+        }
         if let ApiError::TooManyAttempts { retry_after } = self {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
         }
         response
-    }
-}
-
-/// Shows it in the terminal, but not again and again while devices keep trying.
-fn tell(problem: &str) {
-    static LAST: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = last
-        .as_ref()
-        .is_some_and(|(at, known)| known == problem && at.elapsed() < Duration::from_secs(60));
-    if !known {
-        eprintln!("{problem}");
-        *last = Some((Instant::now(), problem.to_string()));
     }
 }

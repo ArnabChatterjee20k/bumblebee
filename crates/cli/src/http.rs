@@ -19,6 +19,7 @@ use axum::extract::{
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
@@ -35,7 +36,7 @@ use tokio_stream::StreamExt;
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::{Coverage, Download};
-use crate::error::ApiError;
+use crate::error::{ApiError, Trouble};
 use crate::event::{self, Event};
 use crate::introductions::Introductions;
 use crate::zip::{Zip, ZipReader};
@@ -156,6 +157,8 @@ pub struct Server {
     /// Transfers that arrived during this run. Each is announced once.
     arrived: Mutex<HashSet<String>>,
     events: broadcast::Sender<Event>,
+    /// The last trouble that was announced.
+    told: Mutex<Option<(Instant, String)>>,
     introductions: Arc<Introductions>,
 }
 
@@ -218,6 +221,7 @@ impl Server {
             open_downloads: Arc::default(),
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
+            told: Mutex::default(),
             introductions: Introductions::new(true),
         });
         tokio::spawn(follow_others(Arc::downgrade(&server)));
@@ -458,6 +462,7 @@ impl Server {
             .route("/api/settings", get(settings).put(change_settings))
             .route("/api/devices/{id}", delete(remove_device))
             .route("/api/introduce", get(introduce_paired))
+            .layer(middleware::from_fn_with_state(self.clone(), tell_trouble))
             .with_state(self);
         with_web_app(api.layer(host_check))
     }
@@ -638,6 +643,23 @@ fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     let with_port = || Some(address.parse::<SocketAddr>().ok()?.ip());
     let bare = address.trim_start_matches('[').trim_end_matches(']');
     bare.parse().ok().or_else(with_port)
+}
+
+/// Says in the terminal what has to be fixed here, but not again and again while devices keep
+/// trying. As an event, because a terminal may keep whoever writes to it waiting.
+async fn tell_trouble(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    if let Some(Trouble(trouble)) = response.extensions().get() {
+        let mut told = lock(&server.told);
+        let known = told
+            .as_ref()
+            .is_some_and(|(at, known)| known == trouble && at.elapsed() < Duration::from_secs(60));
+        if !known {
+            server.announce(Event::Trouble(trouble.clone()));
+            *told = Some((Instant::now(), trouble.clone()));
+        }
+    }
+    response
 }
 
 fn with_web_app(api: Router) -> Router {
