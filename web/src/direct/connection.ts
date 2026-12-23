@@ -7,7 +7,8 @@ export type ConnectionSignal = { lane: number } & LaneSignal;
 
 /** One WebRTC connection slows down after every lost packet. Two carry about a third more. */
 const LANES = 2;
-const CONNECT_TIMEOUT = 20_000;
+/** Devices on one network need much less than this. */
+const CONNECT_TIMEOUT = 7000;
 /** Time for the last messages to leave. */
 const LINGER = 2000;
 const MAX_MESSAGE = 64 * 1024;
@@ -18,6 +19,8 @@ const DATA_LOW = 1024 * 1024;
 const CONTROL_HIGH = 1024 * 1024;
 const CONTROL_LOW = 256 * 1024;
 
+const NOT_STARTED =
+  "This browser could not start a direct connection. Close and open the page on this device, then send again.";
 const UNREACHABLE =
   "The devices could not reach each other. Check that both are on the same Wi-Fi. Some networks, like guest Wi-Fi, stop devices from talking to each other: then use a computer running bumblebee.";
 
@@ -75,7 +78,12 @@ export class Connection implements Link {
   }
 
   async offer(): Promise<void> {
-    for (const lane of this.lanes) await lane.offer();
+    try {
+      for (const lane of this.lanes) await lane.offer();
+    } catch {
+      this.drop();
+      throw new Error(NOT_STARTED);
+    }
   }
 
   receive({ lane, ...signal }: ConnectionSignal): void {
