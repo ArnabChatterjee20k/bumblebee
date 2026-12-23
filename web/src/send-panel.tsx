@@ -230,6 +230,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
       {state && choosingComputer && (
         <ChooseComputer
           current={state.computer}
+          ownName={state.me.name}
           nearby={state.nearby}
           onClose={() => setChoosingComputer(false)}
         />
