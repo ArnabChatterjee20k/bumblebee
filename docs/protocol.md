@@ -129,12 +129,20 @@ One ordered, reliable data channel `control` (JSON text) and one `data` (binary)
 | receiver | `{"type": "done"}`                                                                                                                                    | Every file is whole, and saved or handed to the browser's downloads                          |
 | both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
 
-A connection that is lost comes back without another Accept. For that both sides know a key, `{"tag", "secret"}`, each part 32 random hex digits:
+Both sides of a transfer know a key, `{"tag", "secret"}`, each part 32 random hex digits. With it a lost connection comes back without another Accept, and a later try at the same files goes on from what is there.
 
-- The sender makes it and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`.
-- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it.
-- That offer has `"proof"` in place of `"reconnect"`: blake3 hex of `secret:sender:<both DTLS fingerprints>`. `accept` has a `"proof"` with `receiver` in place of `sender`. A wrong one is not answered with files. The proof is of no use on another connection.
+- The sender makes a new key for every try and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`. Both sides remember it: the sender until everything has arrived, at most 7 days.
+- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it. Before a new try, the sender asks the chosen device in the same way about the keys of earlier tries.
+- An offer has `"proof"` when the sender knows a key from before: blake3 hex of `secret:sender:<both DTLS fingerprints>`. `accept` has a `"proof"` with `receiver` in place of `sender`. The proof is of no use on another connection.
 - When nobody answers within 20 seconds and the sender never heard an `accept`, it gives up.
+
+What the receiver does with an offer:
+
+| `reconnect` | `proof` | |
+| --- | --- | --- |
+| no | right | The connection is back. An accepted transfer goes on, a cancelled one is answered with `cancel` |
+| yes | right | A new try by the same device. A running transfer goes on with the new key. Otherwise the person is asked, and what has arrived counts |
+| yes | none or wrong | Could be anyone, because the device id and the list of files are no secret. It is a transfer of its own: it neither ends another nor uses what has arrived |
 
 A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`.
 

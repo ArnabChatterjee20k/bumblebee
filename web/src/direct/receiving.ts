@@ -15,7 +15,7 @@ export type Download = (content: Blob, name: string) => () => void;
 
 export class Receiving extends Session {
   readonly direction = "receive";
-  readonly reconnectKey: ReconnectKey;
+  reconnectKey: ReconnectKey;
   /** The person said yes since this page was opened. */
   accepted = false;
   private chunks: ChunkReceiver | null = null;
@@ -43,7 +43,7 @@ export class Receiving extends Session {
     changed: () => void,
   ) {
     super(id, peer, offer.label, offer.files, changed);
-    this.reconnectKey = knownKey ?? offer.reconnect ?? { tag: randomId(), secret: randomId() };
+    this.reconnectKey = offer.reconnect ?? knownKey ?? { tag: randomId(), secret: randomId() };
     this.stage = "waiting";
   }
 
@@ -60,8 +60,12 @@ export class Receiving extends Session {
     await this.converse(control);
   }
 
-  /** The same sender is back, after the offer was accepted earlier. */
-  async continue(control: ControlStream): Promise<void> {
+  /** The same sender is back, after the offer was accepted earlier. A new try has a new key. */
+  async continue(control: ControlStream, newKey?: ReconnectKey): Promise<void> {
+    if (newKey) {
+      this.control?.send({ type: "cancel" }); // to the earlier try, if it is on another tab
+      this.reconnectKey = newKey;
+    }
     if (this.stage === "saving" || this.stage === "done") {
       control.send(await this.acceptance(control, []));
       if (this.status === "saving") {

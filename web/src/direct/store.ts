@@ -6,12 +6,19 @@ const ABANDONED_AFTER = 7 * DAY;
 /** The browser may still be copying a download out of our storage. */
 const DOWNLOADED_AFTER = DAY / 24;
 const UNUSED_ROOM_AFTER = DAY;
+const SENDING = "sending";
 
 export interface Room {
   room: string;
   created: number;
   /** Someone else has been in it. */
   used: boolean;
+}
+
+/** Proves to the receiver that a later try comes from the same device. */
+export interface SendingKey extends ReconnectKey {
+  transfer: string;
+  created: number;
 }
 
 export interface TransferRecord {
@@ -63,6 +70,23 @@ export class Store {
       if (value === null) store("settings").delete(key);
       else store("settings").put(value, key);
     });
+  }
+
+  async sendingKeys(transfer: string): Promise<SendingKey[]> {
+    const keys = await this.read<SendingKey[] | undefined>("settings", (s) => s.get(SENDING));
+    return (keys ?? []).filter((key) => key.transfer === transfer);
+  }
+
+  async keepSendingKey(transfer: string, { tag, secret }: ReconnectKey): Promise<void> {
+    const created = Date.now();
+    await this.changeSendingKeys((keys) => [
+      ...keys.filter((key) => created - key.created < ABANDONED_AFTER),
+      { transfer, tag, secret, created },
+    ]);
+  }
+
+  async forgetSendingKey(tag: string): Promise<void> {
+    await this.changeSendingKeys((keys) => keys.filter((key) => key.tag !== tag));
   }
 
   rooms(): Promise<Room[]> {
@@ -164,6 +188,15 @@ export class Store {
     const saved = await this.read<(SavedFile | true)[]>("saved", (s) => s.getAll(within(id)));
     // An earlier version stored only `true`. That can't be checked, so those files come again.
     return saved.filter((one) => one !== true);
+  }
+
+  /** Reads and writes in one transaction, so no other tab gets in between. */
+  private changeSendingKeys(change: (keys: SendingKey[]) => SendingKey[]): Promise<void> {
+    return this.write(["settings"], (store) => {
+      const settings = store("settings");
+      const request: IDBRequest<SendingKey[] | undefined> = settings.get(SENDING);
+      request.onsuccess = () => settings.put(change(request.result ?? []), SENDING);
+    });
   }
 
   private open(): Promise<IDBDatabase> {
