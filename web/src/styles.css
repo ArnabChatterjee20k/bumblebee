@@ -221,7 +221,7 @@ label {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  gap: 4px;
   max-width: 1120px;
   margin: 0 auto;
   padding: 12px 8px 12px 16px;
@@ -751,9 +751,10 @@ summary {
     padding: 12px 4px 12px 12px;
   }
 
+  /* Fonts differ between devices: this leaves room for a wide one. */
   .brand {
     gap: 8px;
-    font-size: 1.1rem;
+    font-size: 1rem;
   }
 
   .top-buttons {
