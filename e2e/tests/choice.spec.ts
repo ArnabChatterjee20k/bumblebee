@@ -194,3 +194,31 @@ test("after a reload a choice that can't be found again never becomes the comput
   await phone.sendTo(COMPUTER);
   await expect(chooseFiles(phone)).toBeEnabled();
 });
+
+test("a device that was only there directly stays direct when the computer's entry fits it", async ({
+  phone,
+  otherPhone,
+  server,
+}) => {
+  // With two tabs, nobody can tell which one the computer means.
+  const tab = await otherPhone.page.context().newPage();
+  const tabId = new Promise<string>((resolve) => {
+    tab.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        const { type, id } = JSON.parse(String(payload));
+        if (type === "welcome") resolve(id);
+      }),
+    );
+  });
+  await tab.goto(server.address);
+  const direct = phone.page.locator(".target").filter({ hasText: "Online, direct" });
+  await expect(direct).toHaveCount(2);
+  const mark = `#${(await tabId).slice(0, 4).toUpperCase()}`;
+  await direct.filter({ hasNotText: mark }).click();
+  await expect(chooseFiles(phone)).toBeEnabled();
+  await tab.close();
+  await expect(direct).toHaveCount(0);
+  await expect(phone.page.getByRole("radio", { name: otherPhone.name })).toBeChecked();
+  await expect(phone.page.getByRole("radio", { name: "Directly" })).toBeChecked();
+  await expect(chooseFiles(phone)).toHaveAccessibleDescription(`To ${otherPhone.name}, directly`);
+});
