@@ -133,7 +133,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           sudo env "PATH=$PATH" CI=true "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY"
-          WIFI_OTHER_PHONE=firefox npm run e2e:wifi -- transfers guest interrupted --output test-results-firefox
+          HOME=/root WIFI_OTHER_PHONE=firefox npm run e2e:wifi -- transfers guest interrupted --output test-results-firefox
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:

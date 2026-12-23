@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Browser, test as base, devices, expect } from "@playwright/test";
-import { Bumblebee, findBinary } from "./bumblebee";
+import { Bumblebee, type Host, thisComputer } from "./bumblebee";
 import { Device } from "./device";
 import { watchPage } from "./page-checks";
 
@@ -21,8 +21,8 @@ interface Fixtures {
   scratch: string;
   /** Where the computer puts what it receives. */
   saveDir: string;
-  /** What runs when `bumblebee` is started. */
-  program: string;
+  /** Where bumblebee runs. */
+  host: Host;
   start: (...args: string[]) => Promise<Bumblebee>;
   /** The computer running `bumblebee serve`. */
   server: Bumblebee;
@@ -64,12 +64,12 @@ export const test = base.extend<Options & Fixtures>({
   },
 
   // biome-ignore lint/correctness/noEmptyPattern: as above.
-  program: async ({}, use) => use(findBinary()),
+  host: async ({}, use) => use(thisComputer()),
 
-  start: async ({ scratch, program }, use) => {
+  start: async ({ scratch, host }, use) => {
     const running: Bumblebee[] = [];
     await use(async (...args) => {
-      const bumblebee = await Bumblebee.start(program, args, join(scratch, "config"));
+      const bumblebee = await Bumblebee.start(host, args, join(scratch, "config"));
       running.push(bumblebee);
       return bumblebee;
     });

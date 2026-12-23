@@ -1,5 +1,5 @@
 import { type Browser, chromium, firefox } from "@playwright/test";
-import { findBinary } from "./bumblebee";
+import { thisComputer } from "./bumblebee";
 import { test as base, COMPUTER, expect } from "./test";
 import { Wifi, whyNoWifi } from "./wifi";
 
@@ -38,8 +38,13 @@ export const test = base.extend<WifiOptions & WifiFixtures>({
     }
   },
 
-  program: async ({ wifi }, use) =>
-    use(wifi.device(COMPUTER, "computer").startScript(findBinary())),
+  host: async ({ wifi }, use) => {
+    const computer = wifi.device(COMPUTER, "computer");
+    await use({
+      program: computer.startScript(thisComputer().program),
+      address: computer.address,
+    });
+  },
 
   browserOf: async ({ wifi }, use) => {
     const browsers: Browser[] = [];
@@ -58,11 +63,15 @@ export const test = base.extend<WifiOptions & WifiFixtures>({
   },
 });
 
-/** Without this computer's proxy, which these networks can't reach. */
+/**
+ * Without this computer's proxy, which these networks can't reach, and without the folder of the
+ * person who used sudo, with which Firefox refuses to start.
+ */
 function browserEnv(): Record<string, string> {
   const env: Record<string, string> = { LC_ALL: "C.UTF-8" };
   for (const [name, value] of Object.entries(process.env)) {
-    if (value !== undefined && !/_proxy$/i.test(name) && name !== "LC_ALL") env[name] = value;
+    if (value !== undefined && !/_proxy$|^XDG_RUNTIME_DIR$/i.test(name) && name !== "LC_ALL")
+      env[name] = value;
   }
   return env;
 }

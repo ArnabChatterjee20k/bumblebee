@@ -26,7 +26,10 @@ test("each device is on its own, and phones get plain http", async ({
   phone,
   otherPhone,
 }) => {
-  expect(new URL(server.address).hostname).toBe(wifi.device(COMPUTER, "computer").address);
+  // The printed link leads there too.
+  expect(new URL(server.joinLink).origin).toBe(server.address);
+  const all = [COMPUTER, phone.name, otherPhone.name];
+  expect(new Set(all.map((name) => wifi.device(name, "phone").address)).size).toBe(3);
   for (const { page } of [phone, otherPhone]) {
     expect(new URL(page.url()).origin).toBe(server.address);
     expect(await page.evaluate(() => window.isSecureContext)).toBe(false);

@@ -8,8 +8,8 @@ test.use({ connectionLossExpected: true });
 const PIECES = 12;
 const SIZE = PIECES * CHUNK;
 const FILM = "film.mp4";
-/** Headers, repeated packets and what the pages ask for meanwhile. */
-const OVERHEAD = 0.06 * SIZE;
+/** Headers and repeated packets. Less than what has arrived before each cut. */
+const OVERHEAD = 1.5 * CHUNK;
 
 /** Long enough for every program to notice. */
 async function loseWifi(device: WifiDevice, page: Device["page"]): Promise<void> {
@@ -39,6 +39,7 @@ test("an upload goes on by itself after the phone lost the Wi-Fi", async ({
   link.connect();
   await expect(card).toContainText(`Saved on ${COMPUTER}`, { timeout: 60_000 });
   expect(link.traffic().sent - sent).toBeLessThan((PIECES - before) * CHUNK + OVERHEAD);
+  expect(stored()).toBeLessThanOrEqual(PIECES);
   expect(await contentsOf(saveDir)).toEqual({ [FILM]: await hashFile(film) });
 });
 
