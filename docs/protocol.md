@@ -181,6 +181,8 @@ Because the sender's part is fixed before it sees the other one, someone in betw
 - Both pages show the number while the receiver is asked, before any file is sent (names and sizes are in the offer), and say when to compare it and what to do when they differ. It protects only people who do, and in time. The sender is not asked: a device in between that accepts at once gets the files.
 - Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 
+Sizes in an offer are claims. Showing it needs no memory for them, and a transfer has at most 1,000,000 chunks, about 8 TB, so that the list in `accept` stays small. Neither side starts a bigger one.
+
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.
 
