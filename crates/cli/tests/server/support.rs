@@ -95,6 +95,7 @@ impl Server {
     }
 
     /// Waits until it ends by itself.
+    #[cfg(unix)]
     pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()
     }
