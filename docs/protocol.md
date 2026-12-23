@@ -103,7 +103,8 @@ request: fill it up to 8 MiB of data.
 
 ## Introductions: `GET /api/introduce` (WebSocket), both modes
 
-JSON text messages, at most 64 KiB. In server mode it needs a session.
+JSON text messages, at most 64 KiB. In server mode it needs a session, and one device may have 16 connections. One more is refused with 429, as is
+the 65th from one address; the page tries again by itself.
 
 Client → server:
 
