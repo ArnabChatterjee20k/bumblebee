@@ -609,8 +609,12 @@ fn forget_transfers(tx: &Connection, which: &str, id: &str) -> Result<Removed> {
 /// Creates the tables, or changes those of an earlier version without losing anything.
 fn update_tables(db: &mut Connection) -> Result<()> {
     const VERSION: u32 = 2;
+    let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    // Writes nothing, because it must be possible to start with a full disk.
+    if version == VERSION {
+        return Ok(());
+    }
     let tx = db.transaction()?;
-    let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > VERSION {
         return Err(Error::Invalid(
             "a newer version of bumblebee was used with this folder; update this one".into(),
