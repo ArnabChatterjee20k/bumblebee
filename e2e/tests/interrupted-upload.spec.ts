@@ -1,6 +1,11 @@
+import { once } from "node:events";
 import { rm, writeFile } from "node:fs/promises";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
-import type { Device } from "../support/device";
+
+import { networkAddress } from "../support/bumblebee";
+import { countStored } from "../support/device";
+
 import {
   CHUNK,
   contentsOf,
@@ -16,15 +21,6 @@ test.use({ connectionLossExpected: true });
 
 const PIECES = 10;
 const SLOW = 12_000_000;
-
-/** Counts the pieces the computer has confirmed. */
-function countStored(device: Device): () => number {
-  let stored = 0;
-  device.page.on("response", (response) => {
-    if (response.url().endsWith("/chunks") && response.status() === 204) stored++;
-  });
-  return () => stored;
-}
 
 /** Waits until the computer has some pieces while others are still on their way. */
 async function isHalfWay(stored: () => number): Promise<number> {
@@ -50,9 +46,15 @@ test("pause stops sending and resume goes on", async ({ phone, saveDir, scratch 
   expect(stored()).toBe(before);
   expect(await contentsOf(saveDir)).toEqual({});
 
+  // A piece may have arrived although the pause cut off its answer, so the computer says what is left.
+  const asked = phone.page.waitForResponse(/\/api\/transfers\/\w+$/);
   await card.getByRole("button", { name: "Resume" }).click();
+  const { missing } = await (await asked).json();
+  const left = missing.flatMap(([, pieces]: [number, number[]]) => pieces).length;
+  expect(left).toBeGreaterThan(0);
+  expect(left).toBeLessThanOrEqual(PIECES - before);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
-  expect(stored()).toBe(PIECES);
+  expect(stored() - before).toBe(left);
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
@@ -262,5 +264,51 @@ test("two folders dropped together continue when they are dropped again", async 
   expect(await contentsOf(saveDir)).toEqual({
     ...inFolder("one", await contentsOf(one)),
     ...inFolder("two", await contentsOf(two)),
+  });
+});
+
+test.describe("on a phone that falls asleep", () => {
+  // Otherwise a minute.
+  test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });
+
+  test("an upload goes on by itself after a pause in the middle", async ({
+    server,
+    newDevice,
+    saveDir,
+    scratch,
+  }) => {
+    // Passes everything on, until an upload stands still like that of a sleeping phone.
+    let asleep = false;
+    const between = createServer((phone) => {
+      const computer = connect(server.port, networkAddress());
+      let passed = 0;
+      phone.on("data", (data) => {
+        computer.write(data);
+        passed += data.length;
+        if (!asleep && passed > CHUNK / 2) {
+          asleep = true;
+          phone.pause();
+        }
+      });
+      computer.pipe(phone);
+      for (const [one, other] of [
+        [phone, computer],
+        [computer, phone],
+      ] as const) {
+        one.on("error", () => {});
+        one.on("close", () => other.destroy());
+      }
+    });
+    await once(between.listen(0, networkAddress()), "listening");
+    const { port } = between.address() as AddressInfo;
+
+    const phone = await newDevice("phone", "Anna’s phone");
+    await phone.pair(`http://${networkAddress()}:${port}`, PIN);
+    const film = await makeFile(scratch, "film.mp4", 3 * CHUNK);
+    await phone.chooseFiles(film);
+    await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+    expect(asleep).toBe(true);
+    expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+    between.close();
   });
 });

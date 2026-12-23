@@ -23,11 +23,24 @@ export const networkAddress = () =>
     .flat()
     .find((address) => address?.family === "IPv4" && !address.internal)?.address ?? "127.0.0.1";
 
+/** Where bumblebee runs. */
+export interface Host {
+  /** What to start. */
+  program: string;
+  /** Its address as the phones see it. */
+  address: string;
+}
+
+export const thisComputer = (): Host => ({ program: findBinary(), address: networkAddress() });
+
 /** One run of the real program. */
 export class Bumblebee {
   private output = "";
 
-  private constructor(private readonly process: ChildProcess) {
+  private constructor(
+    private readonly process: ChildProcess,
+    private readonly host: Host,
+  ) {
     const collect = (text: Buffer) => {
       this.output += text;
     };
@@ -36,12 +49,17 @@ export class Bumblebee {
   }
 
   /** Starts it and waits until it is ready. `configDir` keeps it away from the person's own settings. */
-  static async start(args: string[], configDir: string): Promise<Bumblebee> {
-    const child = spawn(findBinary(), args, {
-      env: { ...process.env, BUMBLEBEE_CONFIG_DIR: configDir },
+  static async start(
+    host: Host,
+    args: string[],
+    configDir: string,
+    settings: Record<string, string> = {},
+  ): Promise<Bumblebee> {
+    const child = spawn(host.program, args, {
+      env: { ...process.env, ...settings, BUMBLEBEE_CONFIG_DIR: configDir },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const bumblebee = new Bumblebee(child);
+    const bumblebee = new Bumblebee(child, host);
     await new Promise<void>((ready, failed) => {
       child.once("error", failed);
       child.once("exit", (code) =>
@@ -66,7 +84,7 @@ export class Bumblebee {
 
   /** What a phone opens: plain http on the network address, where browsers offer less. */
   get address(): string {
-    return `http://${networkAddress()}:${this.port}`;
+    return `http://${this.host.address}:${this.port}`;
   }
 
   get port(): number {
