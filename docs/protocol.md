@@ -39,7 +39,9 @@ One binary, one web app:
 `Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "created"}`.
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
-`GET …/files` says which and why. The other files are saved. Beginning with the same files tries those again, without sending them again.
+`GET …/files` says which and why. The other files are saved.
+The server tries those again by itself, and when it worked they no longer count. Asking for the transfer, or beginning with the
+same files, tries at once; nothing is sent again. A page must not call a transfer with `problems` saved.
 
 - `POST /api/pair` `{"name", "pin"?, "join"?, "owner"?}` → `{"device": Device}` and the cookie.
   Accepts any one of: the PIN, the join token (in the QR code), the owner token (in the link printed on

@@ -112,7 +112,7 @@ fn being_killed_while_saving_leaves_no_empty_or_second_file() {
 #[test]
 fn a_file_that_cannot_be_saved_does_not_block_the_rest() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     let files = [
         meta("d/x", 1),
         meta("d/x/y", 1),
@@ -379,7 +379,7 @@ fn names_a_disk_does_not_allow_are_changed() {
     let dir = tempfile::tempdir().unwrap();
     // Makes the store's try fail, as on a drive that was made for Windows.
     fs::create_dir_all(dir.path().join(".bumblebee/any: name?")).unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = open(dir.path());
     let id = begin(&store, &[meta("12:30/why?.txt", 1)]).id;
     send(&store, &id, &[(0, b"a")]).unwrap();
     assert!(dir.path().join("12_30/why_.txt").exists());
@@ -432,4 +432,37 @@ fn starting_again_writes_nothing_to_the_database() {
     let before = fs::read(&database).unwrap();
     drop(open(dir.path()));
     assert!(fs::read(&database).unwrap() == before);
+}
+
+#[test]
+fn what_could_not_be_saved_is_tried_again_and_keeps_its_reason_until_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let files = [meta("d/a", 1), meta("d/x/y", 1)];
+    fs::create_dir(dir.path().join("d")).unwrap();
+    let id = begin(&store, &files).id;
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    // Something else is where its folder must be.
+    let blocked = dir.path().join("d (1)/x");
+    fs::write(&blocked, "in the way").unwrap();
+    send(&store, &id, &[(1, b"b")]).unwrap();
+    assert_eq!(store.retry_problems().unwrap(), 1);
+    let transfer = store.transfer(&id).unwrap();
+    assert_eq!((transfer.complete, transfer.problems), (true, 1));
+
+    fs::remove_file(&blocked).unwrap();
+    assert_eq!(store.retry_problems().unwrap(), 0);
+    let transfer = store.transfer(&id).unwrap();
+    assert_eq!((transfer.complete, transfer.problems), (true, 0));
+    assert!(
+        store
+            .files(&id)
+            .unwrap()
+            .iter()
+            .all(|f| f.problem.is_none())
+    );
+    assert_eq!(fs::read(blocked.join("y")).unwrap(), b"b");
+    // The sender was told to send it again and does not know that it worked meanwhile.
+    assert_eq!(begin(&store, &files).id, id);
+    assert_eq!(names(dir.path()), ["d", "d (1)"]);
 }
