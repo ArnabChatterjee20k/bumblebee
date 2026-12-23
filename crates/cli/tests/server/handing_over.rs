@@ -116,8 +116,9 @@ fn problems_with_handing_over_are_explained() {
     // Windows adds a drive and turns the slashes around.
     let missing = Path::new("no").join("such").join("file");
     let problem = fails(&["send", missing.to_str().unwrap()]);
-    assert!(problem.contains("cannot read"), "{problem}");
-    assert!(problem.contains(missing.to_str().unwrap()), "{problem}");
+    let expected = format!("There is no file or folder called {}", missing.display());
+    assert!(problem.contains(&expected), "{problem}");
+    assert!(!problem.contains("os error"), "{problem}");
     assert!(fails(&["send", letter.to_str().unwrap(), "--tls"]).contains("without --tls"));
 }
 

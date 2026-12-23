@@ -88,7 +88,14 @@ fn main() -> ExitCode {
     let result = runtime.block_on(async {
         match cli.command {
             Command::Serve(options) => serve(options, &[]).await,
-            Command::Send { paths, options } => serve(options, &paths).await,
+            Command::Send { paths, options } => {
+                for path in &paths {
+                    if let Ok(false) = path.try_exists() {
+                        bail!("There is no file or folder called {}.", path.display());
+                    }
+                }
+                serve(options, &paths).await
+            }
             Command::Introduce {
                 port,
                 bind,
@@ -365,8 +372,11 @@ async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()>
         );
     }
     let others = match everywhere {
+        // Only the likeliest, as in `serve`: others can be networks inside this computer, such as
+        // Docker's.
         true => network::local_addresses()
             .into_iter()
+            .take(1)
             .map(IpAddr::V4)
             .collect(),
         false => vec![address.ip()],
