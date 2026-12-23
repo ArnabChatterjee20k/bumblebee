@@ -77,7 +77,7 @@ export function UploadCard(props: {
   const files = upload.files;
   return (
     <TransferCard
-      label={transfer?.label ?? files[0]?.path.split("/")[0] ?? ""}
+      label={upload.label}
       who={`To ${recipientName(upload.recipient, state)}`}
       files={files.length}
       size={upload.size}
