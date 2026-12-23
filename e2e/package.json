@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "test:android": "playwright test -c android.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

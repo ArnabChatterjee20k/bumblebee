@@ -1,3 +1,5 @@
+import type { SavedFile } from "./store";
+
 /** Leaves room for a " (123)" under the 255-byte limit most file systems have. */
 const MAX_COMPONENT = 240;
 const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³])\s*(\.|$)/i;
@@ -51,30 +53,56 @@ export class FreeNames {
   }
 }
 
+type SavedPlace = Omit<SavedFile, "file">;
+
+interface SavedFolder {
+  handle: FileSystemDirectoryHandle;
+  place: string;
+}
+
 /** Saves files into a folder the user chose, under names that were free. */
 export class FolderSaver {
   private readonly names = new FreeNames();
-  private readonly folders = new Map<string, FileSystemDirectoryHandle>();
+  /** By the wished path. The place is the real one, with a slash at the end. */
+  private readonly folders = new Map<string, SavedFolder>();
   private last: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly root: FileSystemDirectoryHandle) {}
 
-  async save(path: string, content: Blob): Promise<void> {
+  /**
+   * Whether this very file is here, and nobody changed it. The time of the last change also tells
+   * it from a file of the same name and size in another folder.
+   */
+  async has({ path, size, modified }: SavedPlace): Promise<boolean> {
+    try {
+      const names = path.split("/");
+      let folder = this.root;
+      for (const name of names.slice(0, -1)) folder = await folder.getDirectoryHandle(name);
+      const handle = await folder.getFileHandle(names.at(-1) ?? "");
+      const file = await handle.getFile();
+      return file.size === size && file.lastModified === modified;
+    } catch {
+      return false;
+    }
+  }
+
+  async save(path: string, content: Blob): Promise<SavedPlace> {
     const cleaned = cleanPath(path);
     const slash = cleaned.lastIndexOf("/");
     // One at a time, so two files cannot find the same name free.
     const created = this.last.then(async () => {
-      const folder = await this.folder(cleaned.slice(0, Math.max(0, slash)));
-      return this.createFile(folder, cleaned);
+      const parent = await this.folder(cleaned.slice(0, Math.max(0, slash)));
+      return { place: parent.place, ...(await this.createFile(parent.handle, cleaned)) };
     });
     this.last = created.catch(() => {});
-    const { folder, file } = await created;
+    const { place, folder, file } = await created;
     try {
       const writable = await file.createWritable();
       await writable.write(content);
       await writable.close();
-      const { size } = await file.getFile();
+      const { size, lastModified } = await file.getFile();
       if (size !== content.size) throw new Error(`“${path}” could not be saved completely.`);
+      return { path: place + file.name, size, modified: lastModified };
     } catch (error) {
       await folder.removeEntry(file.name).catch(() => {});
       throw error;
@@ -95,8 +123,8 @@ export class FolderSaver {
     }
   }
 
-  private async folder(path: string): Promise<FileSystemDirectoryHandle> {
-    if (path === "") return this.root;
+  private async folder(path: string): Promise<SavedFolder> {
+    if (path === "") return { handle: this.root, place: "" };
     const known = this.folders.get(path);
     if (known) return known;
     const slash = path.lastIndexOf("/");
@@ -105,7 +133,8 @@ export class FolderSaver {
     for (let count = 0; ; count++) {
       try {
         const wanted = count === 0 ? name : `${name} (${count})`;
-        const folder = await parent.getDirectoryHandle(wanted, { create: true });
+        const handle = await parent.handle.getDirectoryHandle(wanted, { create: true });
+        const folder = { handle, place: `${parent.place}${wanted}/` };
         this.folders.set(path, folder);
         return folder;
       } catch (error) {
