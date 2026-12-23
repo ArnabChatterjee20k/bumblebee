@@ -5,6 +5,7 @@ import type { Direct, OutgoingFile } from "./direct";
 import { filesFromDrop } from "./files";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { useSettledPeers } from "./settled-peers";
 import {
   type Choice,
   COMPUTER,
@@ -13,6 +14,7 @@ import {
   defaultTarget,
   earlierChoice,
   findEarlier,
+  goesDirectly,
   listTargets,
   rememberChoice,
   type Target,
@@ -47,7 +49,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
   const id = useId();
 
   const state = session?.state ?? null;
-  const present = listTargets(state, direct.state.peers).filter(
+  const present = listTargets(state, useSettledPeers(session, direct.state.peers)).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
   const again = chosen ?? (earlier && findEarlier(earlier, present)) ?? null;
@@ -68,6 +70,8 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
     // A device chosen before the computer listed it can only be remembered from now on.
     if (chosen && choice && !choice.isDefault && target) rememberChoice(choice);
   }, [target?.key, target?.name, target?.peerId, choice?.position]);
+
+  const isDirect = choice !== null && goesDirectly(choice);
 
   // Once used, the choice of way stays on the screen, also when only one is possible right now.
   const showsWays =
@@ -96,9 +100,9 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
     // The device may have left while the files were being chosen.
     if (!ready) {
       setProblem(`Nothing was sent. When ${target.name} is back, choose the files again.`);
-    } else if (choice.direct && target.peerId) {
+    } else if (isDirect && target.peerId) {
       await direct.send(target.peerId, files).catch((error) => setProblem(errorText(error)));
-    } else if (!choice.direct && target.recipient) {
+    } else if (!isDirect && target.recipient) {
       session?.send(target.recipient, files);
     }
   };
@@ -192,7 +196,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
                 ? "Goes into its folder. Nobody has to accept it."
                 : `${state?.computer} passes it on, now or later. You can close this page once it’s sent.`
             }
-            checked={!choice.direct}
+            checked={!isDirect}
             onChoose={() => pickWay({ ...choice, isDefault: false, direct: false })}
           />
           <Route
@@ -203,7 +207,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
                 ? "To the page open in its browser. Someone there has to accept it."
                 : "Straight to the other device. Keep this page open on both."
             }
-            checked={choice.direct}
+            checked={isDirect}
             onChoose={() => pickWay({ ...choice, isDefault: false, direct: true })}
           />
         </fieldset>
@@ -238,7 +242,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
           {target ? (
             <>
               To <strong>{target.name}</strong>
-              {showsWays && choice?.direct && ", directly"}
+              {showsWays && isDirect && ", directly"}
             </>
           ) : (
             <>
