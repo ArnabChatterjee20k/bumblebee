@@ -62,7 +62,7 @@ export class AndroidPhone {
       await this.shell(`pm grant ${CHROME} android.permission.POST_NOTIFICATIONS`);
     await this.shell(`am set-debug-app --persistent ${CHROME}`);
     await this.shell(
-      "echo '_ --disable-fre --force-renderer-accessibility --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line",
+      "echo '_ --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line",
     );
     await this.shell(`am start -a android.intent.action.VIEW -d about:blank ${CHROME}`);
     const page = await this.connect();
