@@ -163,7 +163,7 @@ What the receiver does with an offer:
 
 A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`. It doesn't know `known` either: after a loss it sends its proof in the offer, which the receiver still takes. As the receiver it can't answer, so the sender keeps looking and says that the page there should be reloaded. What has arrived still counts then.
 
-A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and sends its offer with the `proof` followed by `cancel`. A receiver that knew already answers with `cancel`.
+A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and after the proofs sends its offer followed by `cancel`. A receiver that knew already answers with `cancel`.
 
 `cancel` from the receiver has `"reason": "full"` when that device has no space left. A page of an earlier version doesn't send it and ignores it.
 
