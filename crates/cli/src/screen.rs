@@ -1,0 +1,330 @@
+//! What `serve` and `send` show: how to connect, and what goes where.
+
+use std::io::{self, IsTerminal, Write};
+
+use qrcode::{Color, EcLevel, QrCode};
+use terminal_size::{Height, Width, terminal_size};
+
+use crate::http::{Invitation, Offer};
+
+/// Modules around the code. Scanners need some light space there.
+const BORDER: usize = 2;
+const GAP: &str = "   ";
+/// Narrower than this, text beside the code is hard to read.
+const NARROWEST: usize = 34;
+const SCAN: &str = "Scan this with your phone's camera.";
+
+pub struct Screen {
+    /// `None` when nobody watches, as in a script or a log.
+    size: Option<Size>,
+    with_code: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Size {
+    width: usize,
+    height: usize,
+}
+
+/// What a run has to say at the start, besides how to connect.
+pub struct Start {
+    pub title: String,
+    pub saved_in: Option<String>,
+    pub offer: Option<Offer>,
+    /// Options that have no effect.
+    pub unused: Vec<&'static str>,
+    pub how_to_stop: &'static str,
+}
+
+impl Screen {
+    pub fn new(with_code: bool) -> Self {
+        let size = io::stdout().is_terminal().then(|| match terminal_size() {
+            Some((Width(width), Height(height))) if width > 0 && height > 0 => Size {
+                width: width.into(),
+                height: height.into(),
+            },
+            _ => Size {
+                width: 80,
+                height: 24,
+            },
+        });
+        Self { size, with_code }
+    }
+
+    pub fn start(&self, invitation: &Invitation, start: &Start) {
+        print(&match self.size {
+            Some(size) => self.compact(size, invitation, start),
+            None => self.plain(invitation, start),
+        });
+    }
+
+    fn plain(&self, invitation: &Invitation, start: &Start) -> String {
+        let mut lines = vec![String::new(), start.title.clone(), String::new()];
+        let mut fact = |name: &str, value: &str| lines.push(format!("  {name:<19} {value}"));
+        fact("On this computer:", &invitation.owner_link);
+        fact("On another device:", &invitation.join_link);
+        match &invitation.pin {
+            Some(pin) => fact("PIN:", pin),
+            None => fact("PIN:", "off, anyone on this network can connect"),
+        }
+        if let Some(folder) = &start.saved_in {
+            fact("Files are saved in:", folder);
+        }
+        if let Some(offer) = &start.offer {
+            fact("Offering:", &offer.to_string());
+            for path in &offer.skipped {
+                fact("Skipped:", path);
+            }
+        }
+        if let Some(unused) = unused(start) {
+            fact("Not used:", &unused);
+        }
+        if self.with_code
+            && let Some(code) = code(&invitation.join_link)
+        {
+            lines.extend([String::new(), SCAN.to_string(), String::new()]);
+            lines.extend(code);
+        }
+        lines.extend([String::new(), start.how_to_stop.to_string()]);
+        lines.join("\n") + "\n"
+    }
+
+    /// Fits a small window, so nobody has to scroll up to the code or the PIN.
+    fn compact(&self, size: Size, invitation: &Invitation, start: &Start) -> String {
+        let mut above = Vec::new();
+        if let Some(offer) = &start.offer {
+            const MOST: usize = 5;
+            let skipped = offer.skipped.iter().take(MOST);
+            above.extend(skipped.map(|path| format!("Skipped: {}", path)));
+            if offer.skipped.len() > MOST {
+                above.push(format!("Skipped: {} more", offer.skipped.len() - MOST));
+            }
+        }
+        let mut below = vec![format!("On this computer: {}", invitation.owner_link)];
+        if let Some(folder) = &start.saved_in {
+            below.push(format!("Files are saved in: {folder}"));
+        }
+        below.extend(
+            start
+                .offer
+                .as_ref()
+                .map(|offer| format!("Offering: {offer}")),
+        );
+        below.extend(unused(start).map(|unused| format!("Not used: {unused}")));
+
+        let code = self
+            .with_code
+            .then(|| code(&invitation.join_link))
+            .flatten();
+        // One line stays free for the cursor.
+        let fits = |lines: &[String]| {
+            let rows = lines.iter().chain(&below);
+            rows.map(|line| rows_of(line, size.width)).sum::<usize>() < size.height
+        };
+        let main = code
+            .as_ref()
+            .and_then(|code| {
+                let taken = code[0].chars().count() + GAP.len();
+                let width = size.width.checked_sub(taken)?;
+                let beside = (width >= NARROWEST)
+                    .then(|| side_by_side(code, &how_to_connect(invitation, start, Some(SCAN), width)));
+                let under = || [code.clone(), how_to_connect(invitation, start, Some(SCAN), size.width)].concat();
+                beside.filter(|lines| fits(lines)).or_else(|| Some(under()).filter(|lines| fits(lines)))
+            })
+            .unwrap_or_else(|| {
+                let missing = "Make this window larger and start again to get a code that your phone can scan.";
+                how_to_connect(invitation, start, code.map(|_| missing), size.width)
+            });
+        [above, vec![String::new()], main, below]
+            .concat()
+            .join("\n")
+            + "\n"
+    }
+}
+
+fn print(text: &str) {
+    // Unlike `print!`, goes on when nobody can read it any more.
+    let mut output = io::stdout().lock();
+    let _ = output
+        .write_all(text.as_bytes())
+        .and_then(|()| output.flush());
+}
+
+fn unused(start: &Start) -> Option<String> {
+    let options = start.unused.join(" and ");
+    (!options.is_empty())
+        .then(|| format!("{options}, because the running bumblebee keeps its settings"))
+}
+
+fn how_to_connect(
+    invitation: &Invitation,
+    start: &Start,
+    about_code: Option<&str>,
+    width: usize,
+) -> Vec<String> {
+    let link = &invitation.join_link;
+    let address = link
+        .split_once("/#")
+        .map_or(link.as_str(), |(address, _)| address);
+    let or = if about_code == Some(SCAN) {
+        "Or open"
+    } else {
+        "Open"
+    };
+    let pin = match &invitation.pin {
+        Some(pin) => format!("and type this PIN: {pin}"),
+        None => "No PIN is needed: anyone on this network can connect.".to_string(),
+    };
+    let connect = [
+        format!("{or} this address on the phone:"),
+        address.to_string(),
+        pin,
+    ];
+    let parts: [&[&str]; 4] = [
+        &[&start.title],
+        about_code.as_slice(),
+        &connect.each_ref().map(String::as_str),
+        &[start.how_to_stop],
+    ];
+    let mut lines = Vec::new();
+    for part in parts {
+        let wrapped: Vec<String> = part.iter().flat_map(|text| wrap(text, width)).collect();
+        if !wrapped.is_empty() && !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend(wrapped);
+    }
+    lines
+}
+
+fn side_by_side(left: &[String], right: &[String]) -> Vec<String> {
+    let width = left[0].chars().count();
+    (0..left.len().max(right.len()))
+        .map(|row| {
+            let (left, right) = (left.get(row), right.get(row));
+            let left = left.map_or("", String::as_str);
+            let line = format!("{left:<width$}{GAP}{}", right.map_or("", String::as_str));
+            line.trim_end().to_string()
+        })
+        .collect()
+}
+
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
+fn rows_of(line: &str, width: usize) -> usize {
+    line.chars().count().div_ceil(width).max(1)
+}
+
+/// The QR code, two rows of modules to a line. Terminals are mostly dark, so the light modules are
+/// drawn. `None` for a link that is too long.
+fn code(link: &str) -> Option<Vec<String>> {
+    // Low error correction keeps it small, and screens do not get dirty.
+    let code = QrCode::with_error_correction_level(link, EcLevel::L).ok()?;
+    let modules = code.width() + 2 * BORDER;
+    let is_light = |x: usize, y: usize| {
+        let inside = |at: usize| at.checked_sub(BORDER).filter(|&at| at < code.width());
+        match (inside(x), inside(y)) {
+            (Some(x), Some(y)) => code[(x, y)] == Color::Light,
+            _ => y < modules,
+        }
+    };
+    let line = |y: usize| {
+        (0..modules)
+            .map(|x| match (is_light(x, y), is_light(x, y + 1)) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            })
+            .collect()
+    };
+    Some((0..modules).step_by(2).map(line).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invitation(scheme: &str, address: &str) -> Invitation {
+        Invitation {
+            owner_link: format!("{scheme}://127.0.0.1:7878/#owner={}", "f".repeat(32)),
+            join_link: format!("{scheme}://{address}:7878/#join={}", "9".repeat(39)),
+            pin: Some("482913".into()),
+        }
+    }
+
+    fn start() -> Start {
+        Start {
+            title: "bumblebee is ready.".into(),
+            saved_in: Some("/home/bee/Downloads/bumblebee  (change with --dir)".into()),
+            offer: Some(Offer {
+                id: String::new(),
+                label: "holiday".into(),
+                files: 120,
+                skipped: Vec::new(),
+            }),
+            unused: Vec::new(),
+            how_to_stop: "It says below who has downloaded your files. Press Ctrl-C to stop.",
+        }
+    }
+
+    fn show(width: usize, height: usize, invitation: &Invitation) -> String {
+        let screen = Screen {
+            size: None,
+            with_code: true,
+        };
+        screen.compact(Size { width, height }, invitation, &start())
+    }
+
+    #[test]
+    fn everything_fits_a_usual_window() {
+        for scheme in ["http", "https"] {
+            let shown = show(80, 24, &invitation(scheme, "192.168.100.100"));
+            assert!(shown.lines().count() < 24, "{shown}");
+            assert!(
+                shown.lines().all(|line| line.chars().count() <= 80),
+                "{shown}"
+            );
+            for part in [
+                "██",
+                SCAN,
+                &format!("{scheme}://192.168.100.100:7878\n"),
+                "PIN: 482913",
+                "holiday (120 files)",
+                "/home/bee/Downloads/bumblebee",
+                "Ctrl-C",
+            ] {
+                assert!(shown.contains(part), "{part} is missing:\n{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_has_the_text_under_the_code() {
+        let shown = show(60, 40, &invitation("http", "192.168.1.5"));
+        assert!(shown.lines().any(|line| line == SCAN), "{shown}");
+        assert!(shown.contains("██"), "{shown}");
+    }
+
+    #[test]
+    fn a_window_too_small_for_the_code_says_so() {
+        for (width, height) in [(80, 15), (30, 60), (50, 24)] {
+            let shown = show(width, height, &invitation("http", "192.168.1.5"));
+            assert!(!shown.contains("██"), "{shown}");
+            assert!(shown.contains("Make this window"), "{shown}");
+            assert!(shown.contains("482913"), "{shown}");
+        }
+    }
+}
