@@ -1,11 +1,13 @@
 //! The HTTP side of docs/protocol.md.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs::File;
-use std::io::{Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path as FilePath;
+use std::ops::Range;
+use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -27,19 +29,23 @@ use qrcode::{EcLevel, QrCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
-use crate::download::Download;
+use crate::download::{Coverage, Download};
 use crate::error::ApiError;
+use crate::event::{self, Event};
 use crate::introductions::Introductions;
 use crate::zip::{Zip, ZipReader};
 use crate::{network, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
-/// How often to look for devices that another bumblebee on this computer removed.
-const LOOK_FOR_REMOVED: Duration = Duration::from_secs(10);
+/// How often to look for what another bumblebee on this computer changed.
+const LOOK_AT_OTHERS: Duration = Duration::from_secs(5);
+/// An upload that got nothing for this long is not waited for. A locked phone may still go on.
+const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
@@ -75,6 +81,49 @@ pub struct Options {
     pub discovery: Option<Discovery>,
 }
 
+/// How other devices, and the browser on this computer, get in.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Invitation {
+    /// Whoever opens this may change settings.
+    pub owner_link: String,
+    pub join_link: String,
+    pub pin: Option<String>,
+}
+
+/// Files this computer offers to every device.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Offer {
+    pub id: String,
+    pub label: String,
+    pub files: u64,
+    /// Paths that cannot be offered, and why.
+    pub skipped: Vec<String>,
+}
+
+impl fmt::Display for Offer {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{} ({})", self.label, count(self.files))
+    }
+}
+
+fn count(files: u64) -> String {
+    match files {
+        1 => "1 file".to_string(),
+        files => format!("{files} files"),
+    }
+}
+
+/// Offers files or folders from this computer until the store is opened again.
+pub fn offer(store: &Store, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
+    let (transfer, skipped) = store.offer(paths)?;
+    Ok(Offer {
+        id: transfer.id,
+        label: transfer.label,
+        files: transfer.files,
+        skipped,
+    })
+}
+
 pub struct Server {
     /// The names this computer's session cookies may have. New ones get the last.
     session_cookies: Vec<String>,
@@ -85,9 +134,26 @@ pub struct Server {
     owner_token: String,
     wrong_pins: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
+    /// When each upload began or last got something, in this run.
+    last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
+    /// How much of what each device has downloaded, until it has all of it.
+    downloads: Mutex<HashMap<DownloadKey, Coverage>>,
+    /// Every running download holds a copy.
+    open_downloads: Arc<()>,
+    /// Transfers that arrived during this run. Each is announced once.
+    arrived: Mutex<HashSet<String>>,
+    events: broadcast::Sender<Event>,
     introductions: Arc<Introductions>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DownloadKey {
+    transfer: String,
+    device: String,
+    /// Changes with the contents.
+    etag: String,
 }
 
 type Result<T, E = ApiError> = std::result::Result<T, E>;
@@ -119,19 +185,22 @@ impl Server {
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
             last_seen: Mutex::default(),
+            last_received: Mutex::default(),
             zips: Mutex::default(),
+            downloads: Mutex::default(),
+            open_downloads: Arc::default(),
+            arrived: Mutex::default(),
+            events: broadcast::Sender::new(1024),
             introductions: Introductions::new(true),
         });
-        // Trouble with the disk may be over the next time, and must not keep it from starting.
-        let _ = server.forget_removed();
-        tokio::spawn(keep_forgetting(Arc::downgrade(&server)));
+        tokio::spawn(follow_others(Arc::downgrade(&server)));
         tokio::spawn(retry_problems(Arc::downgrade(&server)));
         Ok(server)
     }
 
     /// The PIN for new devices. Read each time, because another bumblebee on this computer may
     /// have changed it.
-    pub fn pin(&self) -> bumblebee_core::Result<Option<String>> {
+    fn pin(&self) -> bumblebee_core::Result<Option<String>> {
         let choice = lock(&self.access).pin.clone();
         Ok(match choice {
             PinChoice::Off => None,
@@ -182,14 +251,155 @@ impl Server {
         format!("{scheme}://{address}:{}", self.options.port)
     }
 
-    /// Whoever opens this may change settings.
-    pub fn owner_link(&self) -> String {
+    pub fn is_encrypted(&self) -> bool {
+        self.options.tls
+    }
+
+    pub fn invitation(&self) -> bumblebee_core::Result<Invitation> {
         let origin = self.origin([127, 0, 0, 1].into());
-        format!("{origin}/#owner={}", self.owner_token)
+        Ok(Invitation {
+            owner_link: format!("{origin}/#owner={}", self.owner_token),
+            join_link: self.join_links().swap_remove(0),
+            pin: self.pin()?,
+        })
+    }
+
+    /// What happens from now on.
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    fn announce(&self, event: Event) {
+        // Nobody may be listening.
+        let _ = self.events.send(event);
+    }
+
+    /// Offers files for another run of bumblebee.
+    pub fn offer(&self, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
+        let offer = offer(&self.store, paths)?;
+        self.announce(Event::Offered {
+            what: offer.to_string(),
+        });
+        Ok(offer)
+    }
+
+    /// Stops offering files. Running downloads go on.
+    pub fn withdraw(&self, offer: &Offer) {
+        // Someone may have removed it on the page already, which was announced then.
+        if self.remove_transfer(&offer.id).is_ok() {
+            self.announce(Event::Withdrawn {
+                what: offer.to_string(),
+            });
+        }
+    }
+
+    /// Whether a device is downloading, or in the middle of sending something.
+    pub fn is_busy(&self) -> bool {
+        if Arc::strong_count(&self.open_downloads) > 1 {
+            return true;
+        }
+        // That its sender was seen says nothing: an open page always asks for news.
+        let is_arriving = |id: &str| {
+            let last = lock(&self.last_received).get(id).copied();
+            last.is_some_and(|at| at.elapsed() < QUIET)
+        };
+        let transfers = self.store.transfers().unwrap_or_default();
+        transfers.iter().any(|t| !t.complete && is_arriving(&t.id))
+    }
+
+    /// Everything this computer offers right now.
+    pub fn offered(&self) -> bumblebee_core::Result<Vec<String>> {
+        let transfers = self.store.transfers()?.into_iter();
+        let ours = transfers.filter(|transfer| transfer.sender.is_none());
+        Ok(ours
+            .map(|t| format!("{} ({})", t.label, count(t.files)))
+            .collect())
+    }
+
+    fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
+        self.store.remove_transfer(id)?;
+        self.forget_progress(id);
+        Ok(())
+    }
+
+    fn forget_progress(&self, id: &str) {
+        lock(&self.zips).remove(id);
+        lock(&self.last_received).remove(id);
+    }
+
+    /// Announces a transfer when all of it is there.
+    fn announce_arrival(&self, sender: &Device, id: &str) -> Result<()> {
+        let transfer = self.store.transfer(id)?;
+        if !transfer.complete || !lock(&self.arrived).insert(id.to_string()) {
+            return Ok(());
+        }
+        let to = match &transfer.recipient {
+            Recipient::Computer => None,
+            Recipient::Everyone => Some("every device".to_string()),
+            Recipient::Device(id) => {
+                let devices = self.computer.devices()?;
+                let device = devices.into_iter().find(|device| device.id == *id);
+                Some(device.map_or("another device".to_string(), |device| device.name))
+            }
+        };
+        let saved_as = transfer.saved_as.filter(|name| *name != transfer.label);
+        let size = event::size(transfer.size);
+        let amount = match transfer.files {
+            1 => size,
+            files => format!("{}, {size}", count(files)),
+        };
+        self.announce(Event::Sent {
+            by: sender.name.clone(),
+            what: format!("{} ({amount})", transfer.label),
+            to,
+            saved_as,
+            problems: transfer.problems,
+        });
+        Ok(())
+    }
+
+    /// Notes which bytes of a download were sent, and announces it when it was all of them.
+    fn note_download(&self, key: &DownloadKey, size: u64, sent: Range<u64>, by: &str, what: &str) {
+        let mut downloads = lock(&self.downloads);
+        let coverage = downloads.entry(key.clone()).or_default();
+        coverage.add(sent);
+        if !coverage.is_all_of(size) {
+            return;
+        }
+        downloads.remove(key);
+        drop(downloads);
+        self.announce(Event::Downloaded {
+            transfer: key.transfer.clone(),
+            by: by.to_string(),
+            what: what.to_string(),
+        });
+    }
+
+    /// The answer to a request for `download`, which gets announced when the device has it.
+    fn send<R: Read + Send + 'static>(
+        self: &Arc<Self>,
+        device: Device,
+        transfer: String,
+        download: Download,
+        what: String,
+        request: &HeaderMap,
+        open: impl FnOnce(u64) -> io::Result<R>,
+    ) -> Result<Response> {
+        let key = DownloadKey {
+            transfer,
+            device: device.id,
+            etag: download.etag.clone(),
+        };
+        let (server, size) = (self.clone(), download.size);
+        let running = self.open_downloads.clone();
+        Ok(download.respond(request, open, move |sent| {
+            let _ = &running;
+            server.note_download(&key, size, sent, &device.name, &what);
+        })?)
     }
 
     /// Links for other devices, the most likely to work first. Falls back to this computer only.
-    pub fn join_links(&self) -> Vec<String> {
+    fn join_links(&self) -> Vec<String> {
         let mut addresses: Vec<IpAddr> = network::local_addresses()
             .into_iter()
             .map(IpAddr::V4)
@@ -234,7 +444,7 @@ impl Server {
     /// Runs blocking work, such as anything with the store, off the async threads.
     async fn run<T: Send + 'static>(
         self: &Arc<Self>,
-        work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&Arc<Self>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let server = self.clone();
         tokio::task::spawn_blocking(move || work(&server))
@@ -325,13 +535,22 @@ impl Server {
     }
 }
 
-async fn keep_forgetting(server: Weak<Server>) {
+/// Notices what another bumblebee on this computer changed: devices it removed, and the PIN.
+async fn follow_others(server: Weak<Server>) {
+    let mut before = None;
     loop {
-        tokio::time::sleep(LOOK_FOR_REMOVED).await;
         let Some(server) = server.upgrade() else {
             return;
         };
         let _ = server.run(|s| Ok(s.forget_removed()?)).await;
+        if let Ok(pin) = server.run(|s| Ok(s.pin()?)).await {
+            if before.as_ref().is_some_and(|before| *before != pin) {
+                server.announce(Event::InvitationChanged);
+            }
+            before = Some(pin);
+        }
+        drop(server);
+        tokio::time::sleep(LOOK_AT_OTHERS).await;
     }
 }
 
@@ -365,10 +584,10 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
     let introduce = async move |ConnectInfo(from): ConnectInfo<SocketAddr>,
                                 headers: HeaderMap,
                                 upgrade: WebSocketUpgrade| {
-        let address = trust_proxy
-            .then(|| forwarded_for(&headers))
-            .flatten()
-            .unwrap_or(from.ip());
+        let address = match trust_proxy {
+            true => forwarded_for(&headers),
+            false => Some(from.ip()),
+        };
         introductions.connect(upgrade, address, None)
     };
     let info = async || Json(info("introducer", "bumblebee", false, None));
@@ -382,7 +601,11 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
 /// The last address in the list is the one our own proxy added; visitors can make up the rest.
 fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     let list = headers.get_all("x-forwarded-for").iter().next_back()?;
-    list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+    let address = list.to_str().ok()?.rsplit(',').next()?.trim();
+    // Some proxies add the port.
+    let with_port = || Some(address.parse::<SocketAddr>().ok()?.ip());
+    let bare = address.trim_start_matches('[').trim_end_matches(']');
+    bare.parse().ok().or_else(with_port)
 }
 
 fn with_web_app(api: Router) -> Router {
@@ -572,6 +795,9 @@ async fn pair(
         })
         .await?;
     lock(&server.last_seen).insert(device.id.clone(), Instant::now());
+    server.announce(Event::Connected {
+        device: device.name.clone(),
+    });
     let name = server.session_cookies.last().expect("there is one");
     let cookie = auth::session_cookie(name, &session, server.options.tls);
     let body = Json(json!({"device": server.describe(device)}));
@@ -646,6 +872,10 @@ async fn begin(
             }
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
+            lock(&s.last_received).insert(transfer.id.clone(), Instant::now());
+            if transfer.complete {
+                let _ = s.announce_arrival(&me, &transfer.id);
+            }
             Ok(Json(json!({
                 "transfer": transfer,
                 "chunkSize": CHUNK_SIZE,
@@ -682,6 +912,11 @@ async fn receive(
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
             }
             s.store.receive(&id, &chunk::decode(&body.0)?)?;
+            lock(&s.last_received).insert(id.clone(), Instant::now());
+            if !transfer.complete {
+                // It has been stored, whatever goes wrong with telling about it.
+                let _ = s.announce_arrival(&me, &id);
+            }
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -711,10 +946,16 @@ async fn remove_transfer(
                 // Nothing is left to stop or to delete, so each side only tidies its own list.
                 let sender = is_sender(&me, &transfer);
                 s.store.take_off_list(&id, sender, me.owner)?;
+                s.forget_progress(&id);
                 return Ok(StatusCode::NO_CONTENT);
             }
-            s.store.remove_transfer(&id)?;
-            lock(&s.zips).remove(&id);
+            s.remove_transfer(&id)?;
+            if transfer.sender.is_none() {
+                s.announce(Event::Removed {
+                    transfer: id,
+                    what: transfer.label,
+                });
+            }
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -757,18 +998,19 @@ async fn file(
             let changed = metadata.modified()?.duration_since(UNIX_EPOCH);
             let changed = changed.map_or(0, |d| d.as_nanos());
             let name = FilePath::new(&found.path).file_name().unwrap_or_default();
+            let name = name.to_string_lossy().into_owned();
             let download = Download {
-                name: name.to_string_lossy().into_owned(),
+                name: name.clone(),
                 content_type: mime_guess::from_path(&found.path)
                     .first_or_octet_stream()
                     .to_string(),
                 size: metadata.len(),
                 etag: format!("{id}-{index}-{:x}-{changed:x}", metadata.len()),
             };
-            Ok(download.respond(&headers, move |start| {
+            s.send(me, id, download, name, &headers, move |start| {
                 file.seek(SeekFrom::Start(start))?;
                 Ok(file)
-            })?)
+            })
         })
         .await
 }
@@ -787,7 +1029,7 @@ async fn zip(
             }
             let mut zip = Arc::new(Zip::new(s.store.downloads(&id, None)?).map_err(missing_file)?);
             // Keep the one we had, with its checksums, as long as no file changed.
-            match lock(&s.zips).entry(id) {
+            match lock(&s.zips).entry(id.clone()) {
                 Entry::Occupied(mut known) => {
                     if known.get().etag() == zip.etag() {
                         zip = known.get().clone();
@@ -805,7 +1047,8 @@ async fn zip(
                 size: zip.size(),
                 etag: zip.etag().to_string(),
             };
-            Ok(download.respond(&headers, |start| Ok(ZipReader::new(zip, start)))?)
+            let open = |start| Ok(ZipReader::new(zip, start));
+            s.send(me, id, download, transfer.label, &headers, open)
         })
         .await
 }
@@ -833,6 +1076,7 @@ async fn change_settings(
                 .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
             *lock(&s.access) = Access::new(PinChoice::Kept);
             s.leave_out_those_without_pin()?;
+            s.announce(Event::InvitationChanged);
             s.settings().map(Json)
         })
         .await
@@ -847,6 +1091,7 @@ async fn remove_device(
         .run(move |s| {
             s.computer.remove_device(&id)?;
             lock(&s.last_seen).remove(&id);
+            lock(&s.downloads).retain(|key, _| key.device != id);
             // Its open connection ends even if the store has trouble.
             s.introductions.remove_device(&id);
             s.store.forget_device(&id)?;
@@ -864,7 +1109,7 @@ async fn introduce_paired(
     server
         .introductions
         .clone()
-        .connect(upgrade, from.ip(), Some(me.id))
+        .connect(upgrade, Some(from.ip()), Some(me.id))
 }
 
 #[cfg(test)]

@@ -13,6 +13,9 @@ One binary, one web app:
 | `bumblebee send <paths>` | `server`              | The same, and offers the given files to every device.                               |
 | `bumblebee introduce`    | `introducer`          | Only serves the web app and introduces devices. Stores nothing; for public hosting. |
 
+`bumblebee send` for a save folder that a running server already uses hands the files to that server instead of starting
+another; see [below](#handing-files-to-a-running-server).
+
 ## Conventions
 
 - JSON fields are camelCase. Times are milliseconds since 1970.
@@ -27,7 +30,8 @@ One binary, one web app:
   that kind is tried, the one for this folder first.
 - A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
-  whole upload or download takes does not matter, and a download may pause.
+  whole upload or download takes does not matter, and a download may pause. An answer with a
+  file or zip ends its connection, and counts as downloaded when the browser has closed it.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -59,7 +63,7 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   PIN is required, its session gets `unauthorized`. When it pairs again with that session, it is the same device as before, with the
   same transfers, and counts from then on. With two servers on one computer, it counts only at the one without a PIN.
   At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
-  random bits, new on every start, and keep working meanwhile.
+  random bits, new on every start, and keep working meanwhile. The join token is made of digits, which keeps the QR code small.
 - `GET /api/state` → `{"me": Device, "computer": "my-laptop", "saveFolder": "Photos", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner. `saveFolder` is only the
@@ -92,7 +96,8 @@ Owner only:
 - `DELETE /api/devices/{id}` → 204. Also ends its session with other servers of the computer. Its transfers there go within 10 seconds, or at their
   next start.
 
-The web app reads `#join=`, `#owner=` and `#pair=` from the address, then clears the address bar.
+The web app reads `#join=`, `#owner=`, `#pair=` and `#name=` from the address, then clears the address bar. `#name=` is what this device is called on the
+computer it came from; the page suggests that name and never takes it over by itself.
 
 ## Frame
 
@@ -112,22 +117,25 @@ the 65th from one address; the page tries again by itself.
 
 Client → server:
 
-- `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 characters.
+- `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 bytes
+  without control characters.
 - `{"type": "createCode"}` → server answers `{"type": "code", "code": "482913", "room": "<new room>"}`. Valid for 5 minutes, one use.
 - `{"type": "useCode", "code"}` → `{"type": "codeAccepted", "room"}` or `{"type": "error", "code": "wrong_code"|"too_many_attempts", "message"}`.
 - `{"type": "signal", "to": peerId, "data": any}`: delivered only when both share a room.
 
 Server → client:
 
-- `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"}`
-- `{"type": "peers", "peers": [{"id", "name", "device": deviceId|null, "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes. Every open
-  tab is a peer. In server mode, those with the same `device` are one device to people, and the one that said `hello` last comes first; use that one.
-  In introducer mode `device` is null. `rooms` lists only the
+- `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"|null}`. `null` when a proxy did not say.
+- `{"type": "peers", "peers": [{"id", "name", "device": deviceId|null, "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes; a
+  device that reads slowly gets only the latest. Every open tab is a peer. In server mode, those with the same `device` are one device to
+  people, and the one that said `hello` last comes first; use that one. In introducer mode `device` is null. `rooms` lists only the
   rooms both are in. `nearby` means the server put them together: in server mode everyone, in introducer mode peers with the same
-  public address (IPv6: same /64). `address` is only given in server mode and only when it is a private, non-loopback address.
+  public address (IPv6: same /64); a device whose address is unknown is nearby to nobody. `address` is only given in server mode and only when it is a private, non-loopback address.
 - `{"type": "signal", "from": peerId, "data"}`
 
 A code and the QR link `#pair=<room>` do the same: they put two devices in a room. Both remember the room, and so find each other next time.
+
+Every browser is also in a room that only its own tabs know. A peer in there is another tab of the same browser.
 
 Because Chrome hides local addresses behind `.local` names that some routers do not pass on, the receiver of an ICE candidate also adds a
 copy of it with the peer's `address`, when given.
@@ -136,7 +144,13 @@ copy of it with the peer's `address`, when given.
 
 One ordered, reliable data channel `control` (JSON text) and one `data` (binary). The sending device makes the offer. No STUN or TURN: files never leave the local network.
 
-`data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver.
+A link is two WebRTC connections, lane 0 and lane 1. Each has its own `data` channel; `control` is on lane 0. All channels are negotiated: on lane 0 `control` is id 0 and `data` is id 1, on lane 1 `data` is id 0.
+
+Signals for it are `{"connection": "<random id>", "lane": 0|1, "confirms": true, "description"|"candidate"}`.
+
+`data` messages are pieces of a stream: frames as above, cut into messages of at most 64 KiB (or the negotiated maximum if smaller) and joined again by the receiver. Every message starts with its place in the stream (u32, little-endian), counted over both lanes.
+
+The receiver answers on the same `data` channel with text: the number of bytes of all messages that arrived on it, after every 128 KiB. The sender keeps at most 512 KiB per lane unconfirmed, because browsers drop their own packets when given more. A number that is lower than the one before, higher than what was sent, or not a number ends the connection. Both do so only when the other side's signals say `confirms`; pages of an earlier version don't, and work without it.
 
 `control` messages:
 
@@ -155,3 +169,18 @@ Both sides show the same 6-digit check number, made from both DTLS fingerprints,
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.
+
+## Handing files to a running server
+
+Between two runs of the binary on one computer; the web app has no part in it. While it runs, a server also listens on a free
+port of `127.0.0.1` and keeps `{"address": "127.0.0.1:…", "secret"}` in `running/<hash of the save folder's path>` in the settings folder of
+its user, where others can't read it. It is removed at the end; one that a killed server left behind is recognised because nobody holds `.bumblebee/lock`.
+
+`bumblebee send` connects and writes the secret as a line. The server answers with the line `bumblebee`; without that within 3 seconds,
+the port belongs to another program now. Then `send` writes `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
+files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
+`{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
+wrong secret gets no answer. After that the server sends a line for each thing worth telling: `{"line": "<text>"}` when a device has
+downloaded the files, `{"invitationChanged": {…}}` with the new PIN and links, and `{"removed": "<text>"}`, the last one, when someone
+removed the files on the page. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+it understands says that bumblebee is already running.
