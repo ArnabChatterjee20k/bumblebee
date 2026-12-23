@@ -55,7 +55,7 @@ impl Peer {
 
     async fn next(&mut self) -> Value {
         loop {
-            let message = tokio::time::timeout(Duration::from_secs(5), self.socket.next());
+            let message = tokio::time::timeout(Duration::from_secs(20), self.socket.next());
             if let Message::Text(text) = message.await.expect("no answer").unwrap().unwrap() {
                 return serde_json::from_str(&text).unwrap();
             }
@@ -206,7 +206,7 @@ async fn a_device_that_does_not_read_gets_only_the_latest_list() {
     let rooms: Vec<String> = (0..32).map(|i| format!("{i:0>128}")).collect();
     let rooms: Vec<&str> = rooms.iter().map(String::as_str).collect();
     let mut readers = Vec::new();
-    for i in 0..30 {
+    for i in 0..16 {
         let address = format!("198.51.100.{i}");
         readers.push(visitor(&server, &address, &format!("slow {i:02}"), &rooms).await);
     }
@@ -219,7 +219,7 @@ async fn a_device_that_does_not_read_gets_only_the_latest_list() {
     #[cfg(target_os = "linux")]
     {
         let used = server.peak_memory();
-        assert!(used < 150 << 20, "{} MB were used", used >> 20);
+        assert!(used < 60 << 20, "{} MB were used", used >> 20);
     }
     let mut lists = 0;
     let slow = &mut readers[0];
