@@ -91,3 +91,83 @@ test("two devices meet with a code and send without a computer in between", asyn
   expect(await hashFile(download.path)).toBe(await hashFile(photo));
   await expect(phone.transfer("photo.jpg")).toContainText("Ravi’s laptop has it");
 });
+
+test("a forgotten phone stays away until someone connects it again", async ({
+  server,
+  pc,
+  newDevice,
+}) => {
+  const phone = await newDevice("phone", "Anna’s phone");
+  // The code was scanned a second time while the phone was already connected.
+  for (let i = 0; i < 2; i++) {
+    await phone.leave();
+    await phone.page.goto(server.joinLink);
+    await phone.isReady();
+  }
+  await pc.forgetOther();
+  await expect(phone.page.getByLabel("PIN")).toBeVisible();
+  // Long enough to have connected again by itself.
+  for (let i = 0; i < 3; i++) await pc.page.waitForResponse(/\/api\/state$/);
+  await expect(phone.page.getByLabel("PIN")).toBeVisible();
+  await phone.leave();
+  await phone.page.goto(server.joinLink);
+  await phone.isReady();
+});
+
+test("without a PIN, a forgotten phone asks before it connects again", async ({
+  start,
+  saveDir,
+  newDevice,
+}) => {
+  const args = ["--dir", saveDir, "--port", "0", "--no-pin", "--no-qr", "--no-discovery"];
+  const server = await start("serve", ...args);
+  const pc = await newDevice("computer", COMPUTER);
+  await pc.page.goto(server.ownerLink);
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(server.address);
+  await phone.isReady();
+  await phone.page.reload();
+  await phone.isReady();
+  await pc.forgetOther();
+  const connect = phone.page.getByRole("button", { name: "Connect" });
+  await expect(connect).toBeVisible();
+  for (let i = 0; i < 3; i++) await pc.page.waitForResponse(/\/api\/state$/);
+  await connect.click();
+  await phone.isReady();
+});
+
+test("a damaged link asks for the PIN", async ({ server, newDevice }) => {
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(`${server.address}/#join=%`);
+  await expect(phone.page.getByRole("alert")).toContainText("no longer works");
+  await expect(phone.page.getByLabel("PIN")).toBeVisible();
+});
+
+test("no address is offered that only works on this computer", async ({
+  server,
+  pc,
+  newDevice,
+}) => {
+  const browser = await newDevice("computer", "Second browser");
+  await browser.pair(`http://localhost:${server.port}`, PIN);
+  await browser.page.getByRole("button", { name: "Add device" }).click();
+  const dialog = browser.page.getByRole("dialog", { name: "Add device" });
+  await expect(dialog).toContainText("Look at the window where bumblebee runs");
+  await expect(dialog.getByRole("img")).toHaveCount(0);
+  await expect(dialog).not.toContainText("localhost");
+
+  // The owner's page knows a good one.
+  await pc.page.getByRole("button", { name: "Add device" }).click();
+  await expect(pc.page.getByRole("dialog").getByRole("img")).toBeVisible();
+});
+
+test("a PIN may have letters", async ({ start, saveDir, newDevice }) => {
+  const args = ["--dir", saveDir, "--port", "0", "--pin", "bees", "--no-qr", "--no-discovery"];
+  const server = await start("serve", ...args);
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(server.address);
+  // The number keypad has no letters.
+  await expect(phone.page.getByLabel("PIN")).not.toHaveAttribute("inputmode");
+  await expect(phone.page.getByLabel("PIN")).toHaveAttribute("autocorrect", "off");
+  await phone.pair(server.address, "bees");
+});

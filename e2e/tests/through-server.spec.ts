@@ -1,5 +1,13 @@
 import { join } from "node:path";
-import { contentsOf, hashFile, inFolder, makeFile, makeFiles, unzip } from "../support/files";
+import {
+  CHUNK,
+  contentsOf,
+  hashFile,
+  inFolder,
+  makeFile,
+  makeFiles,
+  unzip,
+} from "../support/files";
 import { COMPUTER, expect, PIN, serveArgs, test } from "../support/test";
 
 const TRIP = {
@@ -137,4 +145,22 @@ test("a phone sends to another phone, and a third one sees nothing of it", async
       expect([403, 404], `${path} answered ${answer.status()}`).toContain(answer.status());
     }
   }
+});
+
+test("an open list of files offers more while they arrive", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const folder = join(scratch, "trip");
+  await makeFiles(folder, { "a.txt": 5, "b.bin": 2 * CHUNK, "c.bin": 8 * CHUNK });
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.slowDown(5_000_000);
+  await phone.chooseFolder(folder);
+  const card = otherPhone.transfer("trip");
+  await card.getByText("Show 3 files").click();
+  const links = card.getByRole("link", { name: /Download trip/ });
+  await expect(links).toHaveCount(1);
+  await expect(links).toHaveCount(2);
+  await expect(card).toContainText("On its way");
 });
