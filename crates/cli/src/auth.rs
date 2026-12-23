@@ -13,6 +13,7 @@ use axum::response::Response;
 use bumblebee_core::secret;
 
 use crate::error::ApiError;
+use crate::http::{PinChoice, SESSION_COOKIE};
 
 const YEAR: u32 = 365 * 24 * 60 * 60;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -79,13 +80,13 @@ pub fn network_of(address: IpAddr) -> IpAddr {
 
 /// What lets a new device in.
 pub struct Access {
-    pub pin: Option<String>,
+    pub pin: PinChoice,
     /// In the QR code.
     pub join: String,
 }
 
 impl Access {
-    pub fn new(pin: Option<String>) -> Self {
+    pub fn new(pin: PinChoice) -> Self {
         Self {
             pin,
             join: link_token(),
@@ -108,14 +109,23 @@ pub fn check_pin(pin: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub fn session_of<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
-    headers
+/// The sessions a browser has with this computer, those with the `first` names in front. Earlier
+/// versions named the cookie after the save folder, so other names count too.
+pub fn sessions_of(headers: &HeaderMap, first: &[String]) -> Vec<String> {
+    let mut found: Vec<(usize, String)> = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|cookie| cookie.trim().split_once('='))
-        .find_map(|(name, value)| (name == cookie_name).then_some(value))
+        .filter(|(name, _)| name.starts_with(SESSION_COOKIE))
+        .map(|(name, value)| {
+            let place = first.iter().position(|known| known == name);
+            (place.unwrap_or(first.len()), value.to_string())
+        })
+        .collect();
+    found.sort_by_key(|(place, _)| *place);
+    found.into_iter().map(|(_, session)| session).collect()
 }
 
 pub fn session_cookie(name: &str, session: &str, secure: bool) -> String {

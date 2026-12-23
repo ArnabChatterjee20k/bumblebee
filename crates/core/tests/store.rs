@@ -201,18 +201,27 @@ fn only_one_process_uses_a_folder() {
 }
 
 #[test]
-fn removing_a_device_removes_its_session_and_transfers() {
+fn forgetting_a_device_removes_only_its_transfers() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let (device, session) = store.add_device("  Pixel\n ", false).unwrap();
-    let found = store.device_by_session(&session).unwrap().unwrap();
-    assert_eq!(found.name, "Pixel");
-    store
-        .begin(&device.id, &Recipient::Everyone, &[meta("a", b"abc")])
-        .unwrap();
-    store.remove_device(&device.id).unwrap();
-    assert!(store.device_by_session(&session).unwrap().is_none());
-    assert!(store.transfers().unwrap().is_empty());
+    let to_phone = Recipient::Device("phone".into());
+    for (sender, recipient) in [
+        ("phone", &Recipient::Everyone),
+        ("tablet", &to_phone),
+        ("tablet", &Recipient::Computer),
+    ] {
+        store
+            .begin(sender, recipient, &[meta("a", b"abc")])
+            .unwrap();
+    }
+    let mut ids: Vec<_> = store.device_ids().unwrap().into_iter().collect();
+    ids.sort();
+    assert_eq!(ids, ["phone", "tablet"]);
+    store.forget_device("phone").unwrap();
+    let left = store.transfers().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].recipient, Recipient::Computer);
+    assert_eq!(state_files(dir.path()), 1);
 }
 
 #[test]
@@ -267,22 +276,6 @@ proptest! {
         prop_assert!(store.transfer(&id).unwrap().complete);
         prop_assert!(fs::read(dir.path().join("dir/file")).unwrap() == content);
     }
-}
-
-#[test]
-fn renames_a_device() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let (device, _) = store.add_device("phone", false).unwrap();
-    assert_eq!(
-        store.rename_device(&device.id, " my\n phone ").unwrap(),
-        "my phone"
-    );
-    assert_eq!(store.devices().unwrap()[0].name, "my phone");
-    assert_eq!(
-        store.rename_device(&device.id, " ").unwrap(),
-        "Unnamed device"
-    );
 }
 
 #[test]

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::bail;
-use bumblebee_core::{Error, Store};
+use bumblebee_core::{Computer, Error, Store};
 use bumblebee_server::discovery::Discovery;
 use bumblebee_server::http::{self, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
@@ -124,6 +124,9 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let store = open_store(&dir)?;
     let save_dir = store.save_dir().to_path_buf();
+    let private_dir = save_dir.join(".bumblebee");
+    let computer = open_computer(&private_dir)?;
+    computer.take_over(&store)?;
     if on_terminal && !sending {
         save_folder::remember(&save_dir)
             .unwrap_or_else(|e| eprintln!("The folder will be asked for again next time: {e}"));
@@ -145,7 +148,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let port = listener.local_addr()?.port();
     let tls = match args.tls {
-        true => Some(network::tls(&save_dir.join(".bumblebee"))?),
+        true => Some(network::tls(&computer, &private_dir)?),
         false => None,
     };
     let name = args.name.unwrap_or_else(network::computer_name);
@@ -162,7 +165,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         tls: args.tls,
         discovery,
     };
-    let server = Server::new(store, options)?;
+    let server = Server::new(store, computer, options)?;
 
     let link = &server.join_links()[0];
     println!("\nbumblebee is ready.\n");
@@ -171,7 +174,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     if !args.no_qr {
         println!("\n{}\n", terminal_qr(link)?);
     }
-    match server.pin() {
+    match server.pin()? {
         Some(pin) => println!("  PIN:                {pin}"),
         None => println!("  PIN:                off, anyone on this network can connect"),
     }
@@ -228,6 +231,28 @@ fn open_store(dir: &Path) -> anyhow::Result<Store> {
         }
         error => anyhow::Error::new(error).context(format!("cannot use {}", dir.display())),
     })
+}
+
+/// The PIN and the connected devices. They stay the same when another save folder is chosen.
+fn open_computer(private_dir: &Path) -> anyhow::Result<Computer> {
+    let opened = match save_folder::config_folder() {
+        Some(folder) => Computer::open(&folder).map_err(|error| (folder, error)),
+        None => return Ok(Computer::open(private_dir)?),
+    };
+    match opened {
+        // A service may only be allowed to write to its save folder.
+        Err((folder, Error::Io(error))) => {
+            eprintln!(
+                "The PIN and connected devices are kept in the save folder, because {} cannot be used: {error}",
+                folder.display()
+            );
+            Ok(Computer::open(private_dir)?)
+        }
+        Err((folder, error)) => {
+            Err(anyhow::Error::new(error).context(format!("cannot use {}", folder.display())))
+        }
+        Ok(computer) => Ok(computer),
+    }
 }
 
 async fn listen(address: SocketAddr) -> anyhow::Result<TcpListener> {

@@ -174,10 +174,9 @@ fn removing_during_an_upload_leaves_nothing() {
     let incoming = dir.path().join(".bumblebee/incoming");
     let content = vec![1; 100_000];
     for round in 0..200 {
-        let (device, _) = store.add_device("phone", false).unwrap();
         let files: Vec<_> = (0..200).map(|i| meta(format!("f{i}"), 100_000)).collect();
         let id = store
-            .begin(&device.id, &Recipient::Everyone, &files)
+            .begin("phone", &Recipient::Everyone, &files)
             .unwrap()
             .id;
         std::thread::scope(|scope| {
@@ -193,7 +192,7 @@ fn removing_during_an_upload_leaves_nothing() {
             std::thread::sleep(Duration::from_millis(5));
             match round % 2 {
                 0 => store.remove_transfer(&id).unwrap(),
-                _ => store.remove_device(&device.id).unwrap(),
+                _ => store.forget_device("phone").unwrap(),
             }
         });
         assert!(names(&incoming).is_empty(), "round {round}");
@@ -294,7 +293,6 @@ const FIRST_VERSION: &str = "
         received_bytes INTEGER NOT NULL DEFAULT 0, destination TEXT NOT NULL,
         reserved TEXT, complete INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (transfer, idx)) WITHOUT ROWID;
-    INSERT INTO settings VALUES ('pin', '123456');
     INSERT INTO transfers VALUES ('t', 'phone', '@computer', 'trip', 'f', 1),
         ('r', 'phone', '@everyone', 'b', 'g', 1);";
 
@@ -361,7 +359,6 @@ fn goes_on_with_a_transfer_of_the_first_version() {
 
     for _ in 0..2 {
         let store = Store::open(dir.path()).unwrap();
-        assert_eq!(store.setting("pin").unwrap().unwrap(), "123456");
         assert_eq!(fs::read(trip.join("named")).unwrap(), b"n");
         assert_eq!(store.missing("t").unwrap(), [(2, vec![1]), (3, vec![0])]);
         let relayed = &store.downloads("r", None).unwrap()[0].location;

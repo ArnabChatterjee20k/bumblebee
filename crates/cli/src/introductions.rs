@@ -141,6 +141,13 @@ impl Introductions {
             .on_upgrade(move |socket| member.talk(socket, messages)))
     }
 
+    /// The paired devices that are connected right now.
+    pub fn devices(&self) -> Vec<String> {
+        let state = self.state();
+        let devices = state.peers.values().filter_map(|peer| peer.device.clone());
+        devices.collect()
+    }
+
     /// Cuts off a device that is no longer paired.
     pub fn remove_device(&self, device: &str) {
         let mut state = self.state();

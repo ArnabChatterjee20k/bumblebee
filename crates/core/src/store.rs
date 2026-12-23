@@ -1,5 +1,6 @@
 mod saving;
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -61,14 +62,6 @@ impl Recipient {
             _ => Recipient::Device(value),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Device {
-    pub id: String,
-    pub name: String,
-    /// Opened with the link printed on this computer, so it may change settings.
-    pub owner: bool,
 }
 
 /// One file as the sender describes it.
@@ -148,7 +141,7 @@ impl Store {
         path_text(&save_dir)?;
         let state_dir = save_dir.join(STATE_DIR);
         fs::create_dir_all(state_dir.join("incoming"))?;
-        // It holds the PIN and device sessions.
+        // It holds files that are for one device only.
         #[cfg(unix)]
         fs::set_permissions(
             &state_dir,
@@ -183,89 +176,35 @@ impl Store {
         &self.save_dir
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave SQLite half-written.
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    // Settings and devices
-
-    pub fn setting(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .db()
-            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
-                r.get(0)
-            })
-            .optional()?)
-    }
-
-    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.db().execute(
-            "INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
-            [key, value],
-        )?;
-        Ok(())
-    }
-
-    /// Adds a device and returns it with its session secret.
-    pub fn add_device(&self, name: &str, owner: bool) -> Result<(Device, String)> {
-        let device = Device {
-            id: secret::id(),
-            name: clean_device_name(name),
-            owner,
-        };
-        let session = secret::token();
-        self.db().execute(
-            "INSERT INTO devices (id, name, owner, session) VALUES (?1, ?2, ?3, ?4)",
-            params![device.id, device.name, owner, secret::hash(&session)],
-        )?;
-        Ok((device, session))
-    }
-
-    pub fn device_by_session(&self, session: &str) -> Result<Option<Device>> {
-        Ok(self
-            .db()
-            .query_row(
-                "SELECT id, name, owner FROM devices WHERE session = ?1",
-                [secret::hash(session)],
-                read_device,
-            )
-            .optional()?)
-    }
-
-    pub fn devices(&self) -> Result<Vec<Device>> {
+    /// Which cookie browsers got for this folder from versions that had one for each folder.
+    pub fn earlier_server_id(&self) -> Result<Option<String>> {
         let db = self.db();
-        let mut query =
-            db.prepare_cached("SELECT id, name, owner FROM devices ORDER BY name, id")?;
-        let devices = query
-            .query_map([], read_device)?
-            .collect::<Result<_, _>>()?;
-        Ok(devices)
+        let mut query = db.prepare("SELECT value FROM settings WHERE key = 'server-id'")?;
+        Ok(query.query_row([], |r| r.get(0)).optional()?)
     }
 
-    /// Returns the name as it was stored.
-    pub fn rename_device(&self, id: &str, name: &str) -> Result<String> {
-        let name = clean_device_name(name);
-        self.db().execute(
-            "UPDATE devices SET name = ?2 WHERE id = ?1",
-            [id, name.as_str()],
+    // Devices
+
+    /// The devices that sent something here or were sent something.
+    pub fn device_ids(&self) -> Result<HashSet<String>> {
+        let db = self.db();
+        let mut query = db.prepare_cached(
+            "SELECT sender FROM transfers WHERE sender IS NOT NULL
+             UNION SELECT recipient FROM transfers WHERE recipient NOT LIKE '@%'",
         )?;
-        Ok(name)
+        let ids = query.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
     }
 
-    pub fn make_owner(&self, id: &str) -> Result<()> {
-        self.db()
-            .execute("UPDATE devices SET owner = 1 WHERE id = ?1", [id])?;
-        Ok(())
-    }
-
-    /// Forgets a device along with everything it sent or was waiting for.
-    pub fn remove_device(&self, id: &str) -> Result<()> {
+    /// Forgets everything a device sent or was waiting for.
+    pub fn forget_device(&self, id: &str) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        if tx.execute("DELETE FROM devices WHERE id = ?1", [id])? == 0 {
-            return Err(Error::NotFound);
-        }
         let removed = forget_transfers(&tx, "sender = ?1 OR recipient = ?1", id)?;
         tx.commit()?;
         drop(db);
@@ -637,7 +576,8 @@ fn update_tables(db: &mut Connection) -> Result<()> {
         ));
     }
     if version < 1 {
-        // The first version did not number itself, so these may be there.
+        // The first version did not number itself, so these may be there. Settings and devices are
+        // in `computer.rs` now; these two tables are only read to move what older versions left.
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS devices (
@@ -706,14 +646,6 @@ fn read_transfer(r: &Row<'_>) -> rusqlite::Result<Transfer> {
         received: r.get(7)?,
         complete: r.get(8)?,
         problems: r.get(9)?,
-    })
-}
-
-fn read_device(r: &Row<'_>) -> rusqlite::Result<Device> {
-    Ok(Device {
-        id: r.get(0)?,
-        name: r.get(1)?,
-        owner: r.get(2)?,
     })
 }
 

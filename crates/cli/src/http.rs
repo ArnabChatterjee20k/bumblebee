@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path as FilePath;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
-use bumblebee_core::{Device, Error, FileMeta, Recipient, Store, Transfer, secret};
+use bumblebee_core::{Computer, Device, Error, FileMeta, Recipient, Store, Transfer, secret};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use serde::de::DeserializeOwned;
@@ -36,6 +36,8 @@ use crate::zip::{Zip, ZipReader};
 use crate::{network, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
+/// How often to look for devices that another bumblebee on this computer removed.
+const LOOK_FOR_REMOVED: Duration = Duration::from_secs(10);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
@@ -43,10 +45,14 @@ const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
 const PIN_SETTING: &str = "pin";
 const SERVER_ID_SETTING: &str = "server-id";
 const PIN_OFF: &str = "off";
+/// The id of this computer follows, because browsers share cookies between everything they reach
+/// under one name.
+pub const SESSION_COOKIE: &str = "bumblebee_session_";
 
 /// How new devices are asked to prove themselves during this run.
+#[derive(Clone)]
 pub enum PinChoice {
-    /// The one from last time, or a new one.
+    /// The one this computer always has.
     Kept,
     Given(String),
     Off,
@@ -61,10 +67,11 @@ pub struct Options {
 }
 
 pub struct Server {
-    /// Named after this save folder, because browsers share cookies between the ports of a computer.
-    session_cookie: String,
+    /// The names this computer's session cookies may have. New ones get the last.
+    session_cookies: Vec<String>,
     options: Options,
     store: Store,
+    computer: Computer,
     access: Mutex<Access>,
     owner_token: String,
     wrong_pins: Attempts,
@@ -81,43 +88,59 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Server {
-    pub fn new(store: Store, mut options: Options) -> anyhow::Result<Arc<Self>> {
-        let pin = match std::mem::replace(&mut options.pin, PinChoice::Kept) {
-            PinChoice::Off => None,
-            PinChoice::Given(pin) => Some(pin),
-            PinChoice::Kept => match store.setting(PIN_SETTING)? {
-                Some(pin) if pin == PIN_OFF => None,
-                Some(pin) => Some(pin),
-                None => {
-                    let pin = secret::pin();
-                    store.set_setting(PIN_SETTING, &pin)?;
-                    Some(pin)
-                }
-            },
-        };
-        let server_id = match store.setting(SERVER_ID_SETTING)? {
-            Some(id) => id,
-            None => {
-                let id = secret::id();
-                store.set_setting(SERVER_ID_SETTING, &id)?;
-                id
-            }
-        };
-        Ok(Arc::new(Self {
-            session_cookie: format!("bumblebee_session_{server_id}"),
+    pub fn new(
+        store: Store,
+        computer: Computer,
+        mut options: Options,
+    ) -> anyhow::Result<Arc<Self>> {
+        let pin = std::mem::replace(&mut options.pin, PinChoice::Kept);
+        computer.setting_or(PIN_SETTING, &secret::pin())?;
+        let server_id = computer.setting_or(SERVER_ID_SETTING, &secret::id())?;
+        // A browser that was connected to several folders has a cookie for each, and its
+        // transfers here belong to the one for this folder.
+        let session_cookies = store.earlier_server_id()?.into_iter().chain([server_id]);
+        let server = Arc::new(Self {
+            session_cookies: session_cookies
+                .map(|id| format!("{SESSION_COOKIE}{id}"))
+                .collect(),
             options,
             store,
+            computer,
             access: Mutex::new(Access::new(pin)),
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
             last_seen: Mutex::default(),
             zips: Mutex::default(),
             introductions: Introductions::new(true),
-        }))
+        });
+        server.forget_removed()?;
+        tokio::spawn(keep_forgetting(Arc::downgrade(&server)));
+        Ok(server)
     }
 
-    pub fn pin(&self) -> Option<String> {
-        lock(&self.access).pin.clone()
+    /// The PIN for new devices. Read each time, because another bumblebee on this computer may
+    /// have changed it.
+    pub fn pin(&self) -> bumblebee_core::Result<Option<String>> {
+        let choice = lock(&self.access).pin.clone();
+        Ok(match choice {
+            PinChoice::Off => None,
+            PinChoice::Given(pin) => Some(pin),
+            PinChoice::Kept => {
+                let kept = self.computer.setting(PIN_SETTING)?;
+                kept.filter(|pin| pin != PIN_OFF)
+            }
+        })
+    }
+
+    /// Lets go of what belongs to devices that were removed, here or by another bumblebee.
+    fn forget_removed(&self) -> bumblebee_core::Result<()> {
+        let mut known = self.store.device_ids()?;
+        known.extend(self.introductions.devices());
+        for id in self.computer.removed(known)? {
+            self.introductions.remove_device(&id);
+            self.store.forget_device(&id)?;
+        }
+        Ok(())
     }
 
     /// Tells other computers this one is going away.
@@ -193,12 +216,16 @@ impl Server {
     }
 
     async fn device(self: &Arc<Self>, headers: &HeaderMap) -> Result<Option<Device>> {
-        let Some(session) = auth::session_of(headers, &self.session_cookie).map(str::to_string)
-        else {
-            return Ok(None);
-        };
+        let sessions = auth::sessions_of(headers, &self.session_cookies);
         let device = self
-            .run(move |server| Ok(server.store.device_by_session(&session)?))
+            .run(move |server| {
+                for session in sessions {
+                    if let Some(device) = server.computer.device_by_session(&session)? {
+                        return Ok(Some(device));
+                    }
+                }
+                Ok(None)
+            })
             .await?;
         if let Some(device) = &device {
             lock(&self.last_seen).insert(device.id.clone(), Instant::now());
@@ -252,11 +279,22 @@ impl Server {
         // Without the XML declaration it can go straight into a page.
         let qr = image.find("<svg").map_or("", |start| &image[start..]);
         Ok(json!({
-            "pin": self.pin(),
+            "pin": self.pin()?,
             "saveDir": self.store.save_dir(),
             "urls": urls,
             "qr": qr,
         }))
+    }
+}
+
+async fn keep_forgetting(server: Weak<Server>) {
+    loop {
+        tokio::time::sleep(LOOK_FOR_REMOVED).await;
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        // Trouble with the disk may be over the next time.
+        let _ = server.run(|s| Ok(s.forget_removed()?)).await;
     }
 }
 
@@ -374,8 +412,9 @@ impl Body {
     }
 }
 
-async fn server_info(State(server): State<Arc<Server>>) -> Json<Value> {
-    Json(info("server", &server.options.name, server.pin().is_some()))
+async fn server_info(State(server): State<Arc<Server>>) -> Result<Json<Value>> {
+    let pin = server.run(|s| Ok(s.pin()?)).await?;
+    Ok(Json(info("server", &server.options.name, pin.is_some())))
 }
 
 #[derive(Deserialize)]
@@ -404,15 +443,13 @@ async fn pair(
         if owner && !device.owner {
             device.owner = true;
             let id = device.id.clone();
-            server.run(move |s| Ok(s.store.make_owner(&id)?)).await?;
+            server.run(move |s| Ok(s.computer.make_owner(&id)?)).await?;
         }
         return Ok(Json(json!({"device": server.describe(device)})).into_response());
     }
 
-    let (pin, join) = {
-        let access = lock(&server.access);
-        (access.pin.clone(), access.join.clone())
-    };
+    let pin = server.run(|s| Ok(s.pin()?)).await?;
+    let join = lock(&server.access).join.clone();
     // Links hold far too much randomness to guess, so only guesses at the PIN are counted, and
     // someone else's guessing never locks out a scanned QR code.
     if let Some(pin) = pin
@@ -431,10 +468,11 @@ async fn pair(
     }
 
     let (device, session) = server
-        .run(move |s| Ok(s.store.add_device(&request.name, owner)?))
+        .run(move |s| Ok(s.computer.add_device(&request.name, owner)?))
         .await?;
     lock(&server.last_seen).insert(device.id.clone(), Instant::now());
-    let cookie = auth::session_cookie(&server.session_cookie, &session, server.options.tls);
+    let name = server.session_cookies.last().expect("there is one");
+    let cookie = auth::session_cookie(name, &session, server.options.tls);
     let body = Json(json!({"device": server.describe(device)}));
     Ok(([(header::SET_COOKIE, cookie)], body).into_response())
 }
@@ -452,7 +490,7 @@ async fn rename(
     let request: RenameRequest = body.json()?;
     let id = device.id.clone();
     device.name = server
-        .run(move |s| Ok(s.store.rename_device(&id, &request.name)?))
+        .run(move |s| Ok(s.computer.rename_device(&id, &request.name)?))
         .await?;
     Ok(Json(server.describe(device)))
 }
@@ -461,7 +499,7 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
     server
         .run(move |s| {
             let devices: Vec<_> = s
-                .store
+                .computer
                 .devices()?
                 .into_iter()
                 .map(|d| s.describe(d))
@@ -500,7 +538,7 @@ async fn begin(
         .run(move |s| {
             let request: BeginRequest = body.json()?;
             if let Recipient::Device(id) = &request.recipient
-                && !s.store.devices()?.iter().any(|device| device.id == *id)
+                && !s.computer.devices()?.iter().any(|device| device.id == *id)
             {
                 return Err(ApiError::NOT_FOUND);
             }
@@ -680,9 +718,9 @@ async fn change_settings(
     };
     server
         .run(move |s| {
-            s.store
+            s.computer
                 .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
-            *lock(&s.access) = Access::new(pin);
+            *lock(&s.access) = Access::new(PinChoice::Kept);
             s.settings().map(Json)
         })
         .await
@@ -695,11 +733,11 @@ async fn remove_device(
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
-            let removed = s.store.remove_device(&id);
-            // Its open connection ends even if the store had trouble.
+            s.computer.remove_device(&id)?;
             lock(&s.last_seen).remove(&id);
+            // Its open connection ends even if the store has trouble.
             s.introductions.remove_device(&id);
-            removed?;
+            s.store.forget_device(&id)?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
