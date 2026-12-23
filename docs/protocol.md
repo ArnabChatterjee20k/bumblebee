@@ -44,8 +44,12 @@ another; see [below](#handing-files-to-a-running-server).
 
 `Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "created"}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "created"}`.
 `sender: null` means this computer offered it.
+`complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
+`GET …/files` says which and why. The other files are saved.
+The server tries those again by itself, and when it worked they no longer count. Asking for the transfer, or beginning with the
+same files, tries at once; nothing is sent again. A page must not call a transfer with `problems` saved.
 
 - `POST /api/pair` `{"name", "pin"?, "join"?, "owner"?}` → `{"device": Device}` and the cookie.
   Accepts any one of: the PIN, the join token (in the QR code), the owner token (in the link printed on
@@ -65,7 +69,8 @@ another; see [below](#handing-files-to-a-running-server).
   A file in `missing` without chunks has arrived but could not be saved under its name; beginning again retries that.
 - `POST /api/transfers/{id}/chunks`, body = one or more frames, at most 9 MiB → 204. Repeats are harmless.
   Only the sender may do this.
-- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete"}]`.
+- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete", "problem"?}]`. `problem` is a sentence that can be
+  shown, and only there when the file could not be saved.
 - `GET /api/transfers/{id}/files/{index}` → the file as an attachment, with `Range`, `If-Range` and a strong `ETag`.
   Files sent to the computer can only be downloaded by an owner.
 - `GET /api/transfers/{id}/zip` → every file as one uncompressed zip, with `Content-Length`, `Range` and `ETag`.

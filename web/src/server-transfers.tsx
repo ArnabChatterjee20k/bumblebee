@@ -15,6 +15,7 @@ import { Icon } from "./icons";
 import type { Session } from "./session";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
+import { latest, RemoveFromList, UnsavedFiles, unsavedText } from "./unsaved-files";
 import type { Upload } from "./upload";
 
 function recipientName(recipient: Recipient, state: ServerState): string {
@@ -48,7 +49,10 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
     case "paused":
       return "Paused";
     case "done":
-      return sentText(upload.recipient, state, saveDir);
+      return (
+        (upload.transfer && unsavedText(latest(upload.transfer, state), state, saveDir)) ??
+        sentText(upload.recipient, state, saveDir)
+      );
     case "cancelled":
       return upload.message ?? "Cancelled";
     case "failed":
@@ -63,7 +67,9 @@ export function UploadCard(props: {
   saveDir: string | null;
 }) {
   const { upload, session, state } = props;
-  const { status, transfer } = upload;
+  const { status } = upload;
+  const transfer = upload.transfer && latest(upload.transfer, state);
+  const unsaved = status === "done" && transfer !== null && transfer.problems > 0;
   const [problem, setProblem] = useState<string | null>(null);
   const remove = async () => {
     await upload.cancel().catch(() => {});
@@ -81,7 +87,7 @@ export function UploadCard(props: {
       size={upload.size}
       reveal
       status={problem ?? uploadStatus(upload, state, props.saveDir)}
-      problem={problem !== null || status === "failed" || status === "waiting"}
+      problem={problem !== null || unsaved || status === "failed" || status === "waiting"}
       progress={
         ended
           ? null
@@ -93,6 +99,7 @@ export function UploadCard(props: {
             }
       }
     >
+      {unsaved && <UnsavedFiles transfer={transfer} session={session} />}
       <div class="actions">
         {(status === "preparing" || status === "sending") && (
           <button type="button" class="button" onClick={() => upload.pause()}>
@@ -144,16 +151,18 @@ export function ServerTransferCard(props: CardProps) {
 
 function SentCard({ transfer, session, state, saveDir }: CardProps) {
   const [problem, setProblem] = useState<string | null>(null);
+  const unsaved = unsavedText(transfer, state, saveDir);
   return (
     <TransferCard
       label={transfer.label}
       who={`To ${recipientName(transfer.recipient, state)}`}
       files={transfer.files}
       size={transfer.size}
-      status={problem ?? sentText(transfer.recipient, state, saveDir)}
-      problem={problem !== null}
+      status={problem ?? unsaved ?? sentText(transfer.recipient, state, saveDir)}
+      problem={(problem ?? unsaved) !== null}
       progress={null}
     >
+      <UnsavedFiles transfer={transfer} session={session} />
       <div class="actions">
         <SentRemoveButton transfer={transfer} session={session} onProblem={setProblem} />
       </div>
@@ -173,11 +182,7 @@ function SentRemoveButton(props: {
       .then(() => session.refresh())
       .catch((error) => onProblem(errorText(error)));
   if (transfer.recipient.kind === "computer") {
-    return (
-      <button type="button" class="button quiet" onClick={remove}>
-        Remove from list
-      </button>
-    );
+    return <RemoveFromList transfer={transfer} onRemove={remove} />;
   }
   return <ConfirmButton label="Remove" question="Delete for everyone?" onConfirm={remove} />;
 }
@@ -359,8 +364,10 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
     deleteTransfer(transfer.id)
       .then(() => session.refresh())
       .catch((error) => setProblem(errorText(error)));
+  const unsaved = unsavedText(transfer, state, saveDir);
   const status = () => {
     if (!transfer.complete) return "On its way…";
+    if (unsaved) return unsaved;
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
     return "Ready to download";
   };
@@ -371,13 +378,14 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
       files={transfer.files}
       size={transfer.size}
       status={problem ?? status()}
-      problem={problem !== null}
+      problem={problem !== null || (transfer.complete && unsaved !== null)}
       progress={
         transfer.complete
           ? null
           : { done: transfer.received, size: transfer.size, speed: 0, moving: true }
       }
     >
+      {transfer.complete && <UnsavedFiles transfer={transfer} session={session} />}
       <div class="actions">
         {transfer.complete && !forComputer && (
           <DownloadLink transfer={transfer} again={downloaded} onDownload={onDownload} />
@@ -386,9 +394,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
           <ConfirmButton label="Cancel" question="Stop receiving?" onConfirm={remove} />
         )}
         {mayRemove && transfer.complete && forComputer && (
-          <button type="button" class="button quiet" onClick={remove}>
-            Remove from list
-          </button>
+          <RemoveFromList transfer={transfer} onRemove={remove} />
         )}
         {mayRemove && transfer.complete && !forComputer && (
           <ConfirmButton label="Remove" question="Delete these files?" onConfirm={remove} />

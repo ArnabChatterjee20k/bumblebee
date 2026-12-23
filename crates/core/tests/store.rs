@@ -142,10 +142,12 @@ fn a_file_whose_last_step_failed_can_still_finish() {
     send(&store, &t.id, 0, 0, b"1").unwrap();
     // A file where the sub-folder must go makes the final move fail.
     fs::write(dir.path().join("f/sub"), "in the way").unwrap();
-    assert!(send(&store, &t.id, 1, 0, b"abc").is_err());
-    fs::remove_file(dir.path().join("f/sub")).unwrap();
-    // Retrying the chunk is enough.
     send(&store, &t.id, 1, 0, b"abc").unwrap();
+    assert_eq!(store.transfer(&t.id).unwrap().problems, 1);
+    fs::remove_file(dir.path().join("f/sub")).unwrap();
+    // Sending the same again is enough, without the data.
+    let again = store.begin("phone", &Recipient::Computer, &files).unwrap();
+    assert_eq!((again.id, again.problems, again.complete), (t.id, 0, true));
     assert_eq!(fs::read(dir.path().join("f/sub/a")).unwrap(), b"abc");
 }
 
