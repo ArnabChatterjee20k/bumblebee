@@ -215,6 +215,7 @@ label {
 
 .top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   max-width: 1120px;
@@ -444,6 +445,7 @@ label {
   }
 }
 
+.away:not(:empty),
 .send-problem:not(:empty) {
   margin-top: 12px;
   padding: 10px 12px;
@@ -669,9 +671,10 @@ summary {
     padding: 12px 4px 12px 12px;
   }
 
+  /* Fonts differ between devices: this leaves room for a wide one. */
   .brand {
     gap: 8px;
-    font-size: 1.1rem;
+    font-size: 1rem;
   }
 
   .top .button {
@@ -804,7 +807,7 @@ code {
     background: color-mix(in srgb, var(--text) 8%, transparent);
   }
 
-  .target:hover {
+  .target:hover:not(:has(:checked)) {
     background: #ffe394;
   }
 
