@@ -377,6 +377,33 @@ test("a phone is told to stay on, and that sending stood still while it was away
   await expect(phone.page.locator("video")).toHaveCount(0);
 });
 
+test("the screen of a phone may turn off when nothing has moved for two minutes", async ({
+  phone,
+  scratch,
+}) => {
+  test.slow();
+  const { page } = phone;
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
+  await isHalfWay(stored);
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  await phone.goOffline();
+  await page.clock.install();
+  await page.clock.fastForward(60_000);
+  await page.waitForTimeout(2000);
+  await expect(video).toHaveCount(1);
+  // More than another minute, because the page's own clock starts anew here.
+  await page.clock.fastForward(120_000);
+  await expect(video).toHaveCount(0);
+  await expect(phone.transfer("film.mp4").getByRole("button", { name: "Cancel" })).toBeVisible();
+
+  await phone.slowDown(SLOW);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Try again" }).click();
+  await expect(video).toHaveCount(1);
+});
+
 test.describe("on a phone that falls asleep", () => {
   // Otherwise a minute.
   test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });

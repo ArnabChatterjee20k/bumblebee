@@ -62,13 +62,11 @@ export function Home(props: {
       (transfer) =>
         directActive(transfer) && !["waiting", "pinNeeded", "paused"].includes(transfer.status),
     );
-  useScreenOn(isRunning ?? false);
-  useStandstill(
-    isRunning ?? false,
-    () =>
-      sum(session?.uploads.map((upload) => upload.transferred) ?? []) +
-      sum(direct.state.transfers.map((transfer) => transfer.transferred)),
-  );
+  const transferred = () =>
+    sum(session?.uploads.map((upload) => upload.transferred) ?? []) +
+    sum(direct.state.transfers.map((transfer) => transfer.transferred));
+  useScreenOn(isRunning ?? false, transferred);
+  useStandstill(isRunning ?? false, transferred);
 
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
   const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
