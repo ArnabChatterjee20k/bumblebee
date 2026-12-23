@@ -275,6 +275,23 @@ fn many_files_with_one_name_are_saved_quickly() {
     );
 }
 
+#[test]
+fn data_that_did_not_reach_the_disk_is_asked_for_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [meta("a", 2 * chunk::CHUNK_SIZE)];
+    let id = {
+        let store = open(dir.path());
+        let id = begin(&store, &files).id;
+        send(&store, &id, &[(0, &vec![1; chunk::CHUNK_SIZE as usize])]).unwrap();
+        assert_eq!(store.missing(&id).unwrap(), [(0, vec![1])]);
+        id
+    };
+    fs::remove_file(dir.path().join(format!(".bumblebee/incoming/{id}/0"))).unwrap();
+    let store = open(dir.path());
+    assert_eq!(begin(&store, &files).received, 0);
+    assert_eq!(store.missing(&id).unwrap(), [(0, vec![0, 1])]);
+}
+
 /// The tables as the first version made them.
 const FIRST_VERSION: &str = "
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

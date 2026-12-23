@@ -1,11 +1,11 @@
 //! From chunks to files. This is the only place that moves received data.
 //!
-//! 1. Chunks are written to a part in `.bumblebee/incoming`, then recorded.
+//! 1. Chunks are written to a part in `.bumblebee/incoming` and synced, then recorded.
 //! 2. When all of a file is there, a free name is chosen and recorded.
-//! 3. The part moves to that name, and the file is recorded as complete.
+//! 3. The part moves to that name, which is synced, and the file is recorded as complete.
 //!
-//! Whatever is cut off at any point is picked up again by `save_waiting`. There is no other way to
-//! finish a file.
+//! What was recorded can so be relied on, even after a power cut, and whatever is cut off at any
+//! point is picked up again by `save_waiting`. There is no other way to finish a file.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{Store, path_text};
 use crate::chunk::{self, CHUNK_SIZE, Frame};
 use crate::{Error, Result, paths};
+
+/// Waiting for a disk one by one is slow; together, many small files share a wait.
+const PARALLEL_SYNCS: usize = 16;
 
 /// What has arrived of a file.
 struct Incoming {
@@ -79,6 +82,12 @@ impl Store {
         for (file, frames) in &new {
             write_part(&self.part_path(transfer, *file), frames)?;
         }
+        let parts = new.keys().map(|file| self.part_path(transfer, *file));
+        sync_files(&parts.collect::<Vec<_>>())?;
+        let new_part = |file: &u32| files[file].received.iter().all(|byte| *byte == 0);
+        if cfg!(target_vendor = "apple") || new.keys().any(new_part) {
+            sync_folders([&*self.incoming_dir(transfer)]);
+        }
 
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -124,8 +133,12 @@ impl Store {
     fn keep_for_devices(&self, transfer: &str) -> Result<()> {
         let mut db = self.db();
         let waiting = waiting(&db, transfer, false)?;
-        for file in waiting.iter().filter(|f| f.size == 0) {
-            File::create(self.part_path(transfer, file.index))?;
+        let mut empty = waiting.iter().filter(|f| f.size == 0).peekable();
+        if empty.peek().is_some() {
+            for file in empty {
+                File::create(self.part_path(transfer, file.index))?;
+            }
+            sync_folders([&*self.incoming_dir(transfer)]);
         }
         let tx = db.transaction()?;
         for file in &waiting {
@@ -174,6 +187,13 @@ impl Store {
                 }
             }
         }
+        let mut changed: HashSet<&Path> = HashSet::new();
+        for (_, path) in &saved {
+            let folders = path.ancestors().skip(1);
+            changed.extend(folders.take_while(|folder| folder.starts_with(&self.save_dir)));
+        }
+        sync_folders(changed);
+
         let tx = db.transaction()?;
         for (index, location) in &saved {
             tx.prepare_cached(
@@ -355,6 +375,32 @@ impl Store {
         }
     }
 
+    /// Asks again for data that was recorded but is not on the disk.
+    pub(super) fn forget_lost_parts(&self, db: &mut Connection, transfer: &str) -> Result<()> {
+        // Fails when it is there, or when the whole save folder is gone.
+        let _ = fs::create_dir(self.incoming_dir(transfer));
+        let started: Vec<(u32, Option<String>)> = db
+            .prepare_cached(
+                "SELECT idx, location FROM files
+                 WHERE transfer = ?1 AND NOT complete AND received_bytes > 0",
+            )?
+            .query_map([transfer], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let tx = db.transaction()?;
+        for (index, location) in started {
+            let moved = location.is_some_and(|path| has_content(Path::new(&path)));
+            if !moved && !self.part_path(transfer, index).exists() {
+                tx.execute(
+                    "UPDATE files SET received = zeroblob(length(received)), received_bytes = 0,
+                     location = NULL, problem = NULL WHERE transfer = ?1 AND idx = ?2",
+                    params![transfer, index],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Tries again to save every file that could not be saved, because the reason may be gone.
     /// Returns how many are left.
     pub fn retry_problems(&self) -> Result<u64> {
@@ -407,8 +453,9 @@ impl Store {
             }
         }
         for transfer in unfinished {
-            // It must be possible to start with a full disk. Going on with the transfer does this
-            // again.
+            // It must be possible to start with a full disk. Going on with the transfer does all
+            // of this again.
+            let _ = self.forget_lost_parts(&mut self.db(), &transfer);
             let _ = self.save_unasked(&transfer);
         }
         Ok(())
@@ -512,4 +559,61 @@ fn write_part(path: &Path, frames: &[&Frame<'_>]) -> io::Result<()> {
         part.write_all(frame.data)?;
     }
     Ok(())
+}
+
+/// Returns when the data is on the disk, not only on its way. Much faster when all files are
+/// written before the first is synced. They are opened again, because a process may not have as
+/// many open as fit in a request.
+fn sync_files(paths: &[PathBuf]) -> io::Result<()> {
+    let sync = |paths: &[PathBuf]| paths.iter().try_for_each(|path| sync_file(path));
+    if let [_] = paths {
+        return sync(paths);
+    }
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = paths
+            .chunks(paths.len().div_ceil(PARALLEL_SYNCS))
+            .map(|paths| scope.spawn(move || sync(paths)))
+            .collect();
+        threads.into_iter().try_for_each(|thread| {
+            let panicked = |_| Err(io::Error::other("the disk could not be synced"));
+            thread.join().unwrap_or_else(panicked)
+        })
+    })
+}
+
+fn sync_file(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    // On a Mac `sync_data` empties the memory of the whole drive, which takes long. This only
+    // hands the data to the drive; `sync_folders` does the rest once for all files.
+    #[cfg(target_vendor = "apple")]
+    let synced = rustix::fs::fsync(&file).map_err(io::Error::from);
+    #[cfg(not(target_vendor = "apple"))]
+    let synced = file.sync_data();
+    match synced {
+        // Some network drives can't do it. Files can still be saved there.
+        Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => Ok(()),
+        synced => synced,
+    }
+}
+
+/// Makes the names in these folders last. Not every system or disk can do this, and it is no
+/// reason to refuse a file.
+fn sync_folders<'a>(folders: impl IntoIterator<Item = &'a Path>) {
+    if !cfg!(unix) {
+        return;
+    }
+    let mut last = None;
+    for folder in folders.into_iter().filter_map(|f| File::open(f).ok()) {
+        #[cfg(target_vendor = "apple")]
+        let _ = rustix::fs::fsync(&folder);
+        #[cfg(not(target_vendor = "apple"))]
+        let _ = folder.sync_all();
+        last = Some(folder);
+    }
+    // On a Mac this empties the memory of the whole drive, which takes long, so only once.
+    if cfg!(target_vendor = "apple")
+        && let Some(folder) = last
+    {
+        let _ = folder.sync_all();
+    }
 }
