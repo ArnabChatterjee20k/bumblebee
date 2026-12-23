@@ -96,9 +96,9 @@ test("a direct transfer continues when the sender chooses the same file after a 
   await phone.page.reload();
   await expect(otherPhone.transfer(FILM)).toContainText("they can choose the same files again");
   await phone.sendTo(otherPhone.name, "Directly");
-  await phone.chooseFiles(film);
-  const download = await otherPhone.accept(FILM);
-  expect(await hashFile(download.path)).toBe(await hashFile(film));
+  const downloading = otherPhone.page.waitForEvent("download");
+  await phone.chooseFiles(film); // no second Accept
+  expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(otherPhone.transfer(FILM)).toHaveCount(1);
   expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
 });
