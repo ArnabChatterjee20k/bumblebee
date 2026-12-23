@@ -220,6 +220,40 @@ test("removing a declined offer also removes what an earlier try stored", async 
   expect(await tablet.store.transfers()).toEqual([]);
 });
 
+test("removing a declined offer leaves alone what another tab is receiving", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 3 * CHUNK_SIZE)];
+  let storeOn = () => {};
+  const held = new Promise<void>((resolve) => {
+    storeOn = resolve;
+  });
+  const { store } = tablet;
+  const putChunks = store.putChunks.bind(store);
+  let stored = 0;
+  store.putChunks = async (...args) => {
+    if (stored++ > 0) await held;
+    await putChunks(...args);
+  };
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  const { id } = tablet.first();
+  await tablet.device.accept(id);
+  await eventually(async () => expect((await store.arrived(id)).chunks.size).toBe(1));
+
+  const secondTab = start("Second tab", store);
+  const inSecondTab = () =>
+    phone.device.state.peers.find(({ name }) => name === "Second tab")?.id ?? "";
+  await eventually(() => expect(inSecondTab()).not.toBe(""));
+  await phone.device.send(inSecondTab(), files);
+  await eventually(() => secondTab.is("waiting"));
+  secondTab.device.decline(id);
+  await secondTab.device.dismiss(id);
+
+  storeOn();
+  await eventually(() => tablet.is("done"));
+  expect(downloads[0]?.content.size).toBe(3 * CHUNK_SIZE);
+});
+
 test("a PIN guards the receiver, with five tries across connections", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   await tablet.device.setReceivePin("2468");

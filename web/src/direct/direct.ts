@@ -12,6 +12,7 @@ import { download } from "./save";
 import { Sending } from "./sending";
 import { prove } from "./session";
 import { Store } from "./store";
+import { Tabs } from "./tabs";
 import { WakeLock } from "./wake-lock";
 
 /** What devices send each other through the introducer. */
@@ -36,6 +37,7 @@ export class DirectMode extends Observable implements Direct {
     onSignal: (from, data) => this.receiveSignal(from, data as Signal),
   });
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
+  private tabs: Tabs | null = null;
   /** Incoming connections that have not become a transfer yet, by peer. */
   private readonly arriving = new Map<string, number>();
   /** While offers of a transfer wait for an earlier try to stop: the last one that came. */
@@ -74,6 +76,9 @@ export class DirectMode extends Observable implements Direct {
   start(): void {
     if (this.look !== undefined) return;
     this.look = setInterval(() => this.lookForLost(), LOOK_EVERY);
+    this.tabs = new Tabs((owner) =>
+      this.transfers.some((t) => t instanceof Receiving && t.owner === owner && !t.ended),
+    );
     addEventListener("online", this.onWake);
     addEventListener("pagehide", this.onPageHide);
     document.addEventListener("visibilitychange", this.onWake);
@@ -89,6 +94,7 @@ export class DirectMode extends Observable implements Direct {
   stop(): void {
     clearInterval(this.look);
     this.look = undefined;
+    this.tabs?.close();
     removeEventListener("online", this.onWake);
     removeEventListener("pagehide", this.onPageHide);
     document.removeEventListener("visibilitychange", this.onWake);
@@ -193,8 +199,13 @@ export class DirectMode extends Observable implements Direct {
     const transfer = this.transfer(id);
     if (!transfer) return;
     this.hide(transfer);
-    if (transfer instanceof Receiving) await transfer.dismiss();
+    if (transfer instanceof Receiving)
+      await transfer.dismiss((owner) => this.isBusyElsewhere(owner));
     else transfer.cancel();
+  }
+
+  private async isBusyElsewhere(owner: string): Promise<boolean> {
+    return (await this.tabs?.isBusyWith(owner)) ?? false;
   }
 
   // Sending

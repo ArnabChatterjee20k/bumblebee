@@ -25,7 +25,7 @@ export class Receiving extends Session {
   private readonly toSave: number[] = [];
   private readonly givenToSave = new Set<number>();
   private readonly savers = new Set<Promise<void>>();
-  private readonly owner = randomId();
+  readonly owner = randomId();
   /** Who worked on it before. Removing a declined offer also removes what that try stored. */
   private earlier: Promise<TransferRecord | null> = Promise.resolve(null);
   private finishing: Promise<void> | null = null;
@@ -101,11 +101,14 @@ export class Receiving extends Session {
     await this.finishing;
   }
 
-  async dismiss(): Promise<void> {
+  /** Pieces that another tab still counts on stay. */
+  async dismiss(isBusyElsewhere: (owner: string) => Promise<boolean>): Promise<void> {
     await this.stop();
     this.releaseDownload();
     const earlier = await this.earlier;
-    if (earlier) await this.store.forget(this.id, earlier.owner);
+    if (earlier && !(await isBusyElsewhere(earlier.owner))) {
+      await this.store.forget(this.id, earlier.owner);
+    }
     await this.store.forget(this.id, this.owner);
   }
 
