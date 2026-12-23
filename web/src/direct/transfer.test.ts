@@ -90,10 +90,13 @@ test("a file arrives, and its chunks go when the transfer is dismissed", async (
   const sending = await makeSending([file("trip/film.mp4", content)]);
   const { receiving } = await connect(sending);
   expect(receiving.snapshot).toMatchObject({ status: "waiting", label: "trip", files: 1 });
+  expect(receiving.snapshot.savedTo).toBe(null);
   await reaches(sending, "waiting");
   await receiving.accept();
   await reaches(sending, "done");
   await reaches(receiving, "done");
+  expect(receiving.snapshot.savedTo).toBe("downloads");
+  expect(sending.snapshot.savedTo).toBe(null);
   expect(downloads[0]?.name).toBe("film.mp4");
   expect(await same(downloads[0]?.content, content)).toBe(true);
   expect(sending.snapshot.transferred).toBe(content.length);
@@ -351,6 +354,7 @@ test("a chosen folder keeps what was in it", async () => {
   const { receiving } = await connect(sending);
   await receiving.accept(folder.handle);
   await reaches(receiving, "done");
+  expect(receiving.snapshot.savedTo).toBe("folder");
   expect(await folder.contents()).toEqual({
     "a.txt": "old",
     "a (1).txt": "new",

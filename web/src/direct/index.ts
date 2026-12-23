@@ -44,6 +44,11 @@ export interface DirectTransfer {
   checkNumber: string | null;
   /** Set when status is "failed", or "pinNeeded" after a wrong PIN. */
   message: string | null;
+  /**
+   * Where accepted files go: into the folder the person chose, or to the browser's downloads. The
+   * browser may ask about a download first, and nobody can see what the person answers.
+   */
+  savedTo: "folder" | "downloads" | null;
 }
 
 export interface OutgoingFile {
@@ -57,6 +62,13 @@ export interface DirectState {
   transfers: DirectTransfer[];
 }
 
+export interface PairingCode {
+  code: string;
+  link: string;
+  /** Devices that used the code or the link and are connected. A link works more than once. */
+  usedBy(): Peer[];
+}
+
 export interface Direct {
   readonly state: DirectState;
   /** Calls back after every change. Returns a function that stops it. */
@@ -68,7 +80,7 @@ export interface Direct {
   setReceivePin(pin: string | null): Promise<void>;
   getReceivePin(): Promise<string | null>;
   /** A code to type, and a link (for a QR code) that pairs the other device. */
-  createCode(): Promise<{ code: string; link: string }>;
+  createCode(): Promise<PairingCode>;
   /** Throws an Error with a message for people when the code is wrong. */
   useCode(code: string): Promise<void>;
   useLink(room: string): Promise<void>;

@@ -4,16 +4,16 @@ use std::io::{ErrorKind, IsTerminal};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use bumblebee_core::{Error, Store};
 use bumblebee_server::discovery::Discovery;
 use bumblebee_server::http::{self, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
-use bumblebee_server::{auth, network};
+use bumblebee_server::screen::{Screen, Start};
+use bumblebee_server::{auth, control, network};
 use clap::{Args, Parser, Subcommand};
-use qrcode::render::unicode::Dense1x2;
 use tokio::net::TcpListener;
 
 const PORT: u16 = 7878;
@@ -30,7 +30,7 @@ struct Cli {
 enum Command {
     /// Receive files on this computer and pass files between devices
     Serve(ServeArgs),
-    /// Offer files or folders to your other devices
+    /// Offer files or folders to your other devices, through a bumblebee that is already running if there is one
     Send {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
@@ -104,25 +104,32 @@ fn main() -> ExitCode {
 }
 
 async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
-    let pin = match args.pin {
-        Some(pin) if auth::check_pin(&pin).is_err() => {
+    let pin = match &args.pin {
+        Some(pin) if auth::check_pin(pin).is_err() => {
             bail!("a PIN has 4 to 12 characters and no spaces")
         }
-        Some(pin) => PinChoice::Given(pin),
+        Some(pin) => PinChoice::Given(pin.clone()),
         None if args.no_pin => PinChoice::Off,
         None => PinChoice::Kept,
     };
     let sending = !offered.is_empty();
     let on_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let chosen_now = args.dir.is_some();
-    let Some(dir) = args.dir.map_or_else(
+    let Some(dir) = args.dir.clone().map_or_else(
         || ask_for_folder(on_terminal && !sending),
         |dir| Ok(Some(dir)),
     )?
     else {
         return Ok(());
     };
-    let store = open_store(&dir)?;
+    let private_dir = dir.join(".bumblebee");
+    let store = match Store::open(&dir) {
+        Err(Error::AlreadyRunning(_)) if sending => match hand_over(&args, &dir, offered).await? {
+            Handed::Finished => return Ok(()),
+            Handed::Free(store) => *store,
+        },
+        opened => opened.map_err(|error| cannot_open(error, &dir))?,
+    };
     let save_dir = store.save_dir().to_path_buf();
     if on_terminal && !sending {
         save_folder::remember(&save_dir)
@@ -130,7 +137,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     }
     let offer = match offered {
         [] => None,
-        paths => Some(store.offer(paths)?),
+        paths => Some(http::offer(&store, paths)?),
     };
 
     let any = |port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
@@ -145,7 +152,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let port = listener.local_addr()?.port();
     let tls = match args.tls {
-        true => Some(network::tls(&save_dir.join(".bumblebee"))?),
+        true => Some(network::tls(&private_dir)?),
         false => None,
     };
     let name = args.name.unwrap_or_else(network::computer_name);
@@ -164,38 +171,81 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let server = Server::new(store, options)?;
 
-    let link = &server.join_links()[0];
-    println!("\nbumblebee is ready.\n");
-    println!("  On this computer:   {}", server.owner_link());
-    println!("  On another device:  {link}");
-    if !args.no_qr {
-        println!("\n{}\n", terminal_qr(link)?);
-    }
-    match server.pin() {
-        Some(pin) => println!("  PIN:                {pin}"),
-        None => println!("  PIN:                off, anyone on this network can connect"),
-    }
+    // Before the first line, so `send` works as soon as this says it is ready.
+    let _control = control::listen(server.clone(), &save_dir)
+        .await
+        .inspect_err(|e| eprintln!("`bumblebee send` cannot use this bumblebee: {e}"));
+
     let hint = if chosen_now {
         ""
     } else {
         "  (change with --dir)"
     };
-    println!("  Files are saved in: {}{hint}", save_dir.display());
-    if let Some((transfer, skipped)) = offer {
-        let files = if transfer.files == 1 { "file" } else { "files" };
-        println!(
-            "  Offering:           {} ({} {files})",
-            transfer.label, transfer.files
-        );
-        for path in skipped {
-            println!("  Skipped:            {path}");
-        }
-    }
-    println!("\nPress Ctrl-C to stop.");
+    let start = Start {
+        title: "bumblebee is ready.".into(),
+        saved_in: Some(format!("{}{hint}", save_dir.display())),
+        offer,
+        unused: Vec::new(),
+        how_to_stop: "Press Ctrl-C to stop.",
+    };
+    Screen::new(!args.no_qr).start(&server.invitation(), &start);
 
     network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
     server.leave_network();
     Ok(())
+}
+
+enum Handed {
+    /// Someone else offered the files until now.
+    Finished,
+    /// The other bumblebee stopped just now, so this one can do it.
+    Free(Box<Store>),
+}
+
+/// Has the bumblebee that already runs for this folder offer the files, until Ctrl-C.
+async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow::Result<Handed> {
+    // It may be starting or stopping right now.
+    let give_up = Instant::now() + Duration::from_secs(4);
+    let handed = loop {
+        if let Some(handed) = control::hand_over(dir, offered, args.tls).await? {
+            break handed;
+        }
+        match Store::open(dir) {
+            Ok(store) => return Ok(Handed::Free(Box::new(store))),
+            Err(Error::AlreadyRunning(_)) if Instant::now() < give_up => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(error) => return Err(cannot_open(error, dir)),
+        }
+    };
+    let unused = [
+        ("--port", args.port.is_some()),
+        ("--pin", args.pin.is_some()),
+        ("--no-pin", args.no_pin),
+        ("--name", args.name.is_some()),
+        ("--no-discovery", args.no_discovery),
+    ];
+    let folder = std::path::absolute(dir)?;
+    let start = Start {
+        title: format!(
+            "bumblebee is already running for {}, and offers your files.",
+            folder.display()
+        ),
+        saved_in: None,
+        offer: Some(handed.offer.clone()),
+        unused: unused
+            .into_iter()
+            .filter_map(|(option, given)| given.then_some(option))
+            .collect(),
+        how_to_stop: "Press Ctrl-C to stop offering them.",
+    };
+    Screen::new(!args.no_qr).start(&handed.invitation, &start);
+    tokio::select! {
+        () = stop_signal() => Ok(Handed::Finished),
+        () = handed.ended() => {
+            bail!("the other bumblebee stopped, so your files are no longer offered")
+        }
+    }
 }
 
 /// The folder from last time, or the answer to a question if someone is there to answer.
@@ -211,23 +261,53 @@ fn ask_for_folder(can_ask: bool) -> anyhow::Result<Option<PathBuf>> {
 
 async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()> {
     let listener = listen(address).await?;
+    let port = listener.local_addr()?.port();
+    println!("\nbumblebee introduces devices to each other, and never sees their files.\n");
+    let everywhere = address.ip().is_unspecified();
+    if everywhere || address.ip().is_loopback() {
+        let here = match everywhere {
+            true => Ipv4Addr::LOCALHOST.into(),
+            false => address.ip(),
+        };
+        println!(
+            "  On this computer:   http://{}",
+            SocketAddr::new(here, port)
+        );
+    }
+    let others = match everywhere {
+        true => network::local_addresses()
+            .into_iter()
+            .map(IpAddr::V4)
+            .collect(),
+        false => vec![address.ip()],
+    };
+    for other in others.into_iter().filter(|other| !other.is_loopback()) {
+        println!(
+            "  On another device:  http://{}",
+            SocketAddr::new(other, port)
+        );
+    }
     println!(
-        "bumblebee introduces devices on http://{}",
-        listener.local_addr()?
+        "\nThese addresses work in your own network. For devices elsewhere, it needs a public address with https."
     );
-    println!("Press Ctrl-C to stop.");
+    println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
+    println!("\nPress Ctrl-C to stop.");
     let routes = http::introducer_routes(trust_proxy);
     network::serve(listener, None, routes, stop_signal()).await;
     Ok(())
 }
 
-fn open_store(dir: &Path) -> anyhow::Result<Store> {
-    Store::open(dir).map_err(|error| match error {
+fn cannot_open(error: Error, dir: &Path) -> anyhow::Error {
+    match error {
         Error::AlreadyRunning(_) => {
             anyhow::anyhow!("{error}.\nStop it first, or use another folder with --dir.")
         }
+        Error::Io(error) => anyhow::anyhow!(
+            "{}. Choose another folder with --dir",
+            save_folder::explain(dir, &error)
+        ),
         error => anyhow::Error::new(error).context(format!("cannot use {}", dir.display())),
-    })
+    }
 }
 
 async fn listen(address: SocketAddr) -> anyhow::Result<TcpListener> {
@@ -243,16 +323,6 @@ fn cannot_listen(error: std::io::Error, port: u16) -> anyhow::Error {
         ),
         _ => anyhow::Error::new(error).context(format!("cannot listen on port {port}")),
     }
-}
-
-fn terminal_qr(link: &str) -> std::io::Result<String> {
-    let code = http::qr_code(link)?;
-    // Terminals are mostly dark, and scanners want dark modules on a light ground.
-    Ok(code
-        .render::<Dense1x2>()
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
-        .build())
 }
 
 /// Ctrl-C, or being told to stop by the system.

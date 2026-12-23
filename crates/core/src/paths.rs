@@ -1,8 +1,7 @@
 //! Turning names sent by another device into safe places on this disk.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::{Error, Result};
@@ -128,39 +127,6 @@ pub fn is_taken(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-/// Creates an empty file under a name that was free, so nothing is ever overwritten.
-pub fn reserve_file(wanted: &Path) -> io::Result<PathBuf> {
-    reserve(wanted, |path| {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map(drop)
-    })
-}
-
-/// Creates a folder under a name that was free.
-pub fn reserve_dir(wanted: &Path) -> io::Result<PathBuf> {
-    reserve(wanted, |path| fs::create_dir(path))
-}
-
-fn reserve(wanted: &Path, create: impl Fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
-    let name = wanted
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    let folder = wanted.parent().unwrap_or(Path::new(""));
-    loop {
-        let path = free_path(folder, name, &HashSet::new());
-        match create(&path) {
-            Ok(()) => return Ok(path),
-            // Something else took the name just now. Windows says "access denied" for a folder.
-            Err(_) if is_taken(&path) => {}
-            Err(e) => return Err(e),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,21 +184,6 @@ mod tests {
     fn shortens_long_names_and_keeps_the_extension() {
         let name = clean(&format!("{}.jpeg", "é".repeat(200)), false).unwrap();
         assert!(name.len() <= MAX_COMPONENT && name.ends_with(".jpeg"));
-    }
-
-    #[test]
-    fn never_overwrites() {
-        let dir = tempfile::tempdir().unwrap();
-        let wanted = dir.path().join("a.tar.gz");
-        assert_eq!(reserve_file(&wanted).unwrap(), wanted);
-        assert_eq!(
-            reserve_file(&wanted).unwrap(),
-            dir.path().join("a.tar (1).gz")
-        );
-        assert_eq!(
-            reserve_dir(&wanted).unwrap(),
-            dir.path().join("a.tar (2).gz")
-        );
     }
 
     #[test]
