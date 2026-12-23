@@ -69,7 +69,8 @@ issues are optional.
 
 ## Working side by side
 
-- One worktree per builder: `git worktree add ../bumblebee-<issue> -b <branch> origin/main`. Each worktree has its own
+- One worktree per builder: `git worktree add ../bumblebee-<issue> -b <branch> origin/main`, or from the branch below in a
+  stack. Each worktree has its own
   `target` and `node_modules`.
 - Every agent picks a free port for its server (`--port`) and a scratch folder for received files (`--dir`), so they don't
   meet on 7878.
