@@ -410,3 +410,14 @@ fn a_transfer_finished_at_the_start_is_not_sent_twice() {
     // Now the sender knows, so one more time is meant that way.
     assert_ne!(begin(&store, &files).id, id);
 }
+
+/// There may be no space left to write anything, and the page must still open to make some.
+#[test]
+fn starting_again_writes_nothing_to_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join(".bumblebee/state.db");
+    drop(Store::open(dir.path()).unwrap());
+    let before = fs::read(&database).unwrap();
+    drop(Store::open(dir.path()).unwrap());
+    assert!(fs::read(&database).unwrap() == before);
+}
