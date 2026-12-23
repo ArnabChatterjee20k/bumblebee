@@ -137,6 +137,9 @@ export class Receiving extends Session {
 
   private async begin(control: ControlStream): Promise<void> {
     await this.chunks?.settled();
+    // The last chunk may have been stored just now, without a connection.
+    if (this.stage === "saving") control.send(await this.acceptance(control, []));
+    if (this.stage === "saving" || this.ended) return;
     // First take over, then look: from now on nobody else deletes what is here.
     await this.remember({ downloaded: false });
     const missing = await this.findMissing();

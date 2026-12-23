@@ -13,13 +13,55 @@ const CONNECT_TIMEOUT = 7000;
 /** Time for the last messages to leave. */
 const LINGER = 2000;
 const MAX_MESSAGE = 64 * 1024;
-const DATA_HIGH = 4 * 1024 * 1024;
-const DATA_LOW = 1024 * 1024;
+/**
+ * The most bytes under way on one lane. Without a limit Chrome sends in such bursts that it drops
+ * packets itself, and then hardly recovers.
+ */
+const IN_FLIGHT = 1024 * 1024;
+const ACKNOWLEDGE_EVERY = 128 * 1024;
 const CONTROL_HIGH = 1024 * 1024;
 const CONTROL_LOW = 256 * 1024;
 
 const UNREACHABLE =
   "The devices could not reach each other. Check that both are on the same Wi-Fi. Some networks, like guest Wi-Fi, stop devices from talking to each other: then use a computer running bumblebee.";
+
+/** One stream of data. The receiver keeps answering with the number of bytes it got, as text. */
+class DataLane {
+  wake = () => {};
+  private sent = 0;
+  private confirmed = 0;
+  private received = 0;
+  private acknowledged = 0;
+
+  constructor(
+    private readonly channel: RTCDataChannel,
+    deliver: (bytes: Uint8Array) => void,
+  ) {
+    channel.onmessage = ({ data }) => {
+      if (typeof data === "string") {
+        this.confirmed = Number(data);
+        if (this.sent - this.confirmed < IN_FLIGHT) this.wake();
+        return;
+      }
+      this.received += data.byteLength;
+      if (this.received - this.acknowledged >= ACKNOWLEDGE_EVERY) {
+        this.acknowledged = this.received;
+        channel.send(String(this.received));
+      }
+      deliver(new Uint8Array(data));
+    };
+  }
+
+  async send(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
+    if (this.channel.readyState !== "open") return;
+    this.channel.send(bytes);
+    this.sent += bytes.length;
+    if (this.sent - this.confirmed < IN_FLIGHT) return;
+    await new Promise<void>((resolve) => {
+      this.wake = resolve;
+    });
+  }
+}
 
 /** A link over WebRTC. The device that sends files makes the offer. */
 export class Connection implements Link {
@@ -35,10 +77,9 @@ export class Connection implements Link {
 
   private readonly connections: Lane[] = [];
   private readonly control: RTCDataChannel;
-  private readonly data: RTCDataChannel[] = [];
+  private readonly data: DataLane[] = [];
   private readonly controlQueue: string[] = [];
   private closed = false;
-  private readonly waiting = new Map<number, () => void>();
   private failOpening: (error: Error) => void = () => {};
 
   constructor(
@@ -61,10 +102,8 @@ export class Connection implements Link {
     this.control.onmessage = ({ data }) => this.onControl(String(data));
     this.control.onbufferedamountlow = () => this.sendQueuedControl();
     for (const [lane, connection] of this.connections.entries()) {
-      const data = connection.openChannel("data", DATA_LOW);
-      data.onmessage = (event) => this.onData(lane, new Uint8Array(event.data));
-      data.onbufferedamountlow = () => this.waiting.get(lane)?.();
-      this.data.push(data);
+      const deliver = (bytes: Uint8Array) => this.onData(lane, bytes);
+      this.data.push(new DataLane(connection.openChannel("data", 0), deliver));
     }
     this.opened = this.open();
     this.opened.catch(() => this.drop());
@@ -85,17 +124,13 @@ export class Connection implements Link {
   }
 
   async sendData(lane: number, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
-    const channel = this.data[lane];
-    if (this.closed || channel?.readyState !== "open") return;
-    channel.send(bytes);
-    if (channel.bufferedAmount < DATA_HIGH) return;
-    await new Promise<void>((resolve) => this.waiting.set(lane, resolve));
+    if (!this.closed) await this.data[lane]?.send(bytes);
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const resume of this.waiting.values()) resume();
+    for (const lane of this.data) lane.wake();
     setTimeout(() => this.drop(), LINGER);
   }
 
@@ -106,7 +141,7 @@ export class Connection implements Link {
     this.failOpening(new Error(UNREACHABLE));
     if (this.closed) return;
     this.closed = true;
-    for (const resume of this.waiting.values()) resume();
+    for (const lane of this.data) lane.wake();
     this.onClose();
   }
 
