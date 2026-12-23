@@ -82,6 +82,51 @@ fn a_save_folder_that_went_away_is_named() {
 }
 
 #[test]
+fn removing_during_an_upload_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let incoming = dir.path().join(".bumblebee/incoming");
+    let content = vec![1; 100_000];
+    for round in 0..200 {
+        let (device, _) = store.add_device("phone", false).unwrap();
+        let files: Vec<_> = (0..200).map(|i| meta(format!("f{i}"), 100_000)).collect();
+        let id = store
+            .begin(&device.id, &Recipient::Everyone, &files)
+            .unwrap()
+            .id;
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let (store, id, content) = (&store, &id, &content);
+                scope.spawn(move || {
+                    (thread..200)
+                        .step_by(4)
+                        .take_while(|file| send(store, id, &[(*file, content)]).is_ok())
+                        .count()
+                });
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            match round % 2 {
+                0 => store.remove_transfer(&id).unwrap(),
+                _ => store.remove_device(&device.id).unwrap(),
+            }
+        });
+        assert!(names(&incoming).is_empty(), "round {round}");
+        assert!(store.transfers().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn starting_clears_data_that_belongs_to_no_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::open(dir.path()).unwrap());
+    let left = dir.path().join(".bumblebee/incoming/left");
+    fs::create_dir(&left).unwrap();
+    fs::write(left.join("0"), "data").unwrap();
+    Store::open(dir.path()).unwrap();
+    assert!(!left.exists());
+}
+
+#[test]
 fn beginning_twice_at_once_gives_one_transfer() {
     let files: Vec<_> = (0..500).map(|i| meta(format!("trip/{i}"), 5)).collect();
     for _ in 0..50 {

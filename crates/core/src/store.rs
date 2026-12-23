@@ -1,9 +1,9 @@
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -24,6 +24,9 @@ pub struct Store {
     db: Mutex<Connection>,
     save_dir: PathBuf,
     state_dir: PathBuf,
+    /// Shared by those who write parts of files, exclusive for whoever deletes them.
+    /// Always taken before `db`.
+    parts: RwLock<()>,
     _lock: File,
 }
 
@@ -183,12 +186,15 @@ impl Store {
              -- Files offered with `bumblebee send` belong to the run that offered them.
              DELETE FROM transfers WHERE sender IS NULL;",
         )?;
-        Ok(Self {
+        let store = Self {
             db: Mutex::new(db),
+            parts: RwLock::new(()),
             save_dir,
             state_dir,
             _lock: lock,
-        })
+        };
+        store.clean_up()?;
+        Ok(store)
     }
 
     pub fn save_dir(&self) -> &Path {
@@ -273,20 +279,15 @@ impl Store {
 
     /// Forgets a device along with everything it sent or was waiting for.
     pub fn remove_device(&self, id: &str) -> Result<()> {
-        if self
-            .db()
-            .execute("DELETE FROM devices WHERE id = ?1", [id])?
-            == 0
-        {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if tx.execute("DELETE FROM devices WHERE id = ?1", [id])? == 0 {
             return Err(Error::NotFound);
         }
-        for transfer in self.transfers()? {
-            let involved = transfer.sender.as_deref() == Some(id)
-                || transfer.recipient == Recipient::Device(id.to_string());
-            if involved {
-                self.remove_transfer(&transfer.id)?;
-            }
-        }
+        let removed = forget_transfers(&tx, "sender = ?1 OR recipient = ?1", id)?;
+        tx.commit()?;
+        drop(db);
+        self.delete_data(&removed);
         Ok(())
     }
 
@@ -601,6 +602,7 @@ impl Store {
         if !frames.iter().all(Frame::is_intact) {
             return Err(Error::ChecksumMismatch);
         }
+        let _writing = self.parts.read();
         // Small files arrive many to a request; read them together and mark them together.
         let mut files: HashMap<u32, Incoming> = HashMap::new();
         {
@@ -756,17 +758,52 @@ impl Store {
     /// Forgets a transfer and deletes the copies bumblebee made for it. Files already saved on
     /// this computer, and files offered from it, are left alone.
     pub fn remove_transfer(&self, id: &str) -> Result<()> {
-        if self
-            .db()
-            .execute("DELETE FROM transfers WHERE id = ?1", [id])?
-            == 0
-        {
+        let removed = {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            let removed = forget_transfers(&tx, "id = ?1", id)?;
+            tx.commit()?;
+            removed
+        };
+        if removed.is_empty() {
             return Err(Error::NotFound);
         }
-        match fs::remove_dir_all(self.incoming_dir(id)) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+        self.delete_data(&removed);
+        Ok(())
+    }
+
+    /// The transfers are gone from the records by now, so an error here is not worth reporting:
+    /// the next start deletes what is left.
+    fn delete_data(&self, removed: &[String]) {
+        // Whoever is still writing for them finishes first, and nobody starts again.
+        drop(self.parts.write());
+        for id in removed {
+            let _ = fs::remove_dir_all(self.incoming_dir(id));
         }
+    }
+
+    /// Deletes data the last run left behind, of transfers that are gone or done.
+    fn clean_up(&self) -> Result<()> {
+        let needed: HashSet<String> = {
+            let db = self.db();
+            let mut query = db.prepare(
+                "SELECT id FROM transfers WHERE recipient <> '@computer'
+                 UNION SELECT transfer FROM files WHERE NOT complete",
+            )?;
+            let ids = query.query_map([], |r| r.get(0))?;
+            ids.collect::<Result<_, _>>()?
+        };
+        for folder in fs::read_dir(self.state_dir.join("incoming"))? {
+            let folder = folder?;
+            if !folder
+                .file_name()
+                .to_str()
+                .is_some_and(|id| needed.contains(id))
+            {
+                let _ = fs::remove_dir_all(folder.path());
+            }
+        }
+        Ok(())
     }
 
     fn incoming_dir(&self, transfer: &str) -> PathBuf {
@@ -776,6 +813,13 @@ impl Store {
     fn part_path(&self, transfer: &str, index: u32) -> PathBuf {
         self.incoming_dir(transfer).join(index.to_string())
     }
+}
+
+/// Returns the ids of the transfers it deleted from the database.
+fn forget_transfers(tx: &Connection, which: &str, id: &str) -> Result<Vec<String>> {
+    let mut query = tx.prepare(&format!("DELETE FROM transfers WHERE {which} RETURNING id"))?;
+    let ids = query.query_map([id], |r| r.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
 }
 
 const SELECT_TRANSFER: &str = "SELECT t.id, t.sender, t.recipient, t.label, t.created,
