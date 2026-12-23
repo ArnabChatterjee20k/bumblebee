@@ -643,6 +643,30 @@ test("a browser without WebRTC", async () => {
   expect(phone.first().message).toMatch(/Use another browser/);
 });
 
+test("a transfer cancelled while its key is stored is not offered", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const keep = phone.store.keepSendingKey.bind(phone.store);
+  phone.store.keepSendingKey = async (...args) => {
+    phone.device.cancel(phone.first().id);
+    await keep(...args);
+  };
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => phone.is("cancelled"));
+  await pause(20);
+  phone.is("cancelled");
+  expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test("keys of old tries go when the page starts", async () => {
+  const store = new Store(`direct${++databases}`);
+  await store.keepSendingKey("a".repeat(64), { tag: "1".repeat(32), secret: "2".repeat(32) });
+  const DAY = 24 * 60 * 60 * 1000;
+  await store.cleanUp(Date.now() + 6 * DAY);
+  expect(await store.sendingKeys("a".repeat(64))).toHaveLength(1);
+  await store.cleanUp(Date.now() + 8 * DAY);
+  expect(await store.sendingKeys("a".repeat(64))).toEqual([]);
+});
+
 test("old transfers and unused rooms are cleaned up", async () => {
   const day = 24 * 60 * 60 * 1000;
   const now = Date.now();

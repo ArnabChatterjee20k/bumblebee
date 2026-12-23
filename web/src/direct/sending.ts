@@ -66,6 +66,10 @@ export class Sending extends Session {
     const reconnect = control === this.first ? this.reconnectKey : undefined;
     // Kept before it is told, so the other device never knows a key that is lost here.
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
+    if (this.ended) {
+      control.close();
+      return;
+    }
     control.send({ type: "offer", device, transfer, label, files, reconnect, proof });
     this.setStage("waiting");
     await this.converse(control);
