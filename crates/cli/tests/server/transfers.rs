@@ -241,3 +241,53 @@ async fn a_file_that_cannot_be_saved_is_reported_and_the_rest_arrives() {
     assert_eq!(listed[2]["problem"], Value::Null);
     assert_eq!(fs::read(dir.path().join("d/z")).unwrap(), b"3");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_save_folder_that_refuses_files_is_explained_to_sender_and_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder();
+    let allow = |folder: &str, mode| {
+        let path = dir.path().join(folder);
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let owner = server.owner().await;
+    let place = dir.path().to_str().unwrap();
+    for (round, folder) in [".", ".bumblebee/incoming"].into_iter().enumerate() {
+        let name = format!("trip/{round}");
+        let begun = phone.begin(computer(), &[(&name, b"hello")]).await;
+        let id = begun["transfer"]["id"].as_str().unwrap();
+        let part = dir.path().join(format!(".bumblebee/incoming/{id}"));
+        allow(folder, 0o555);
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(dir.path().join(folder).join("try"), "").is_ok() {
+            eprintln!("skipped: this user may write anywhere");
+            return;
+        }
+        // It would also answer like this to a second try, or when asked how far it is.
+        for _ in 0..2 {
+            let answer = phone.send_chunk(id, 0, 0, b"hello").await;
+            assert_eq!(answer.status(), 503);
+            let answer: Value = answer.json().await.unwrap();
+            assert_eq!(answer["code"], "save_folder_locked");
+            let message = answer["message"].as_str().unwrap();
+            assert!(message.contains("can’t save into its folder"), "{message}");
+            assert!(!message.contains(place) && !message.contains("os error"));
+        }
+        let state = phone.state().await;
+        assert_eq!(state["transfers"][0]["complete"], false);
+        assert_eq!(state["saveProblem"], Value::Null);
+        let told = owner.state().await["saveProblem"].clone();
+        assert!(told.as_str().is_some_and(|t| t.contains(place)), "{told}");
+
+        allow(folder, 0o755);
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(phone.send_chunk(id, 0, 0, b"hello").await.status(), 204);
+        assert_eq!(owner.state().await["saveProblem"], Value::Null);
+        assert_eq!(phone.state().await["transfers"][0]["problems"], 0);
+    }
+    assert_eq!(fs::read(dir.path().join("trip/0")).unwrap(), b"hello");
+    assert_eq!(fs::read(dir.path().join("trip (1)/1")).unwrap(), b"hello");
+}

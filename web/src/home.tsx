@@ -70,6 +70,11 @@ export function Home(props: {
           Can’t reach {session.state?.computer}. Trying again…
         </p>
       )}
+      {session?.reachable && session.state?.saveProblem && (
+        <p class="banner" role="alert">
+          {session.state.saveProblem}
+        </p>
+      )}
       <main class="home">
         <div>
           <SendPanel session={session} direct={direct} />
