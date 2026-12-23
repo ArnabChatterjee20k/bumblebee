@@ -16,9 +16,11 @@ use bumblebee_core::secret;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::timeout;
 
+use crate::event::Event;
 use crate::http::{Invitation, Offer, Server};
 
 /// In the private folder of the server.
@@ -46,6 +48,17 @@ struct Request {
 enum Answer {
     Offered(Invitation, Offer),
     Refused(String),
+}
+
+/// What the server says afterwards.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum News {
+    /// A line for the terminal about these files.
+    Line(String),
+    InvitationChanged(Invitation),
+    /// Someone removed the files on the page.
+    Removed(String),
 }
 
 /// Accepts files until dropped.
@@ -106,6 +119,7 @@ async fn take_over(stream: TcpStream, secret: Arc<str>, server: Arc<Server>) {
         let _ = write_line(&mut stream, &Answer::Refused(why.into())).await;
         return;
     }
+    let events = server.events();
     let offering = {
         let server = server.clone();
         spawn_blocking(move || server.offer(&paths)).await
@@ -118,14 +132,44 @@ async fn take_over(stream: TcpStream, secret: Arc<str>, server: Arc<Server>) {
         }
         Err(_) => return,
     };
-    let (id, label) = (offer.id.clone(), offer.to_string());
-    say(&format!("Also offering:      {label}"));
-    let answer = Answer::Offered(server.invitation(), offer);
+    let answer = Answer::Offered(server.invitation(), offer.clone());
     if write_line(&mut stream, &answer).await.is_ok() {
-        wait_for_end(&mut stream).await;
+        pass_on_news(&mut stream, events, &server, &offer.id).await;
     }
-    let _ = spawn_blocking(move || server.withdraw(&id)).await;
-    say(&format!("No longer offering: {label}"));
+    let _ = spawn_blocking(move || server.withdraw(&offer)).await;
+}
+
+/// Until `send` is gone or has nothing more to offer.
+async fn pass_on_news(
+    stream: &mut BufReader<TcpStream>,
+    mut events: broadcast::Receiver<Event>,
+    server: &Server,
+    offer: &str,
+) {
+    loop {
+        let event = tokio::select! {
+            // It says nothing more, so anything but silence is the end.
+            _ = stream.read_u8() => return,
+            event = events.recv() => event,
+        };
+        let news = match &event {
+            Ok(event @ Event::Downloaded { transfer, .. }) if transfer == offer => {
+                News::Line(event.to_string())
+            }
+            Ok(event @ Event::Removed { transfer, .. }) if transfer == offer => {
+                News::Removed(event.to_string())
+            }
+            Ok(Event::InvitationChanged) | Err(RecvError::Lagged(_)) => {
+                News::InvitationChanged(server.invitation())
+            }
+            Ok(_) => continue,
+            Err(RecvError::Closed) => return,
+        };
+        let removed = matches!(news, News::Removed(_));
+        if write_line(stream, &news).await.is_err() || removed {
+            return;
+        }
+    }
 }
 
 /// `None` unless it starts with the secret.
@@ -137,11 +181,6 @@ async fn read_request(stream: &mut BufReader<TcpStream>, secret: &str) -> Option
     serde_json::from_str(&read_line(stream, MAX_REQUEST).await?).ok()
 }
 
-/// Unlike `println!`, goes on when nobody can read it any more.
-fn say(line: &str) {
-    let _ = writeln!(io::stdout(), "  {line}");
-}
-
 /// Files that a running server offers for us.
 pub struct HandedOver {
     pub invitation: Invitation,
@@ -150,9 +189,10 @@ pub struct HandedOver {
 }
 
 impl HandedOver {
-    /// Resolves when the server stops. Dropping this before takes the files back.
-    pub async fn ended(mut self) {
-        wait_for_end(&mut self.connection).await;
+    /// `None` when the server has stopped. Dropping this takes the files back.
+    pub async fn news(&mut self) -> Option<News> {
+        let line = read_line(&mut self.connection, u64::MAX).await?;
+        serde_json::from_str(&line).ok()
     }
 }
 
@@ -199,12 +239,7 @@ async fn read_line(stream: &mut (impl AsyncBufRead + Unpin), limit: u64) -> Opti
     line.strip_suffix('\n').map(str::to_string)
 }
 
-async fn write_line(stream: &mut BufReader<TcpStream>, answer: &Answer) -> io::Result<()> {
+async fn write_line(stream: &mut BufReader<TcpStream>, answer: &impl Serialize) -> io::Result<()> {
     let line = serde_json::to_string(answer)? + "\n";
     stream.write_all(line.as_bytes()).await
-}
-
-/// Nothing more is said on either side, so anything but silence is the end.
-async fn wait_for_end(stream: &mut BufReader<TcpStream>) {
-    let _ = stream.read_u8().await;
 }

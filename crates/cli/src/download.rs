@@ -1,12 +1,14 @@
 //! Sending a file, or something that reads like one, with support for going on where it stopped.
 
 use std::io::{self, ErrorKind, Read};
+use std::ops::Range;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::mpsc;
+use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 const BLOCK: u64 = 1024 * 1024;
@@ -26,23 +28,24 @@ pub struct Download {
 }
 
 impl Download {
-    /// `open` gives a reader that starts at the given position.
+    /// `open` gives a reader that starts at the given position. `sent` hears which bytes went out.
     pub fn respond<R: Read + Send + 'static>(
         self,
         request: &HeaderMap,
         open: impl FnOnce(u64) -> io::Result<R>,
+        sent: impl Fn(Range<u64>) + Send + 'static,
     ) -> io::Result<Response> {
         let etag = format!("\"{}\"", self.etag);
         let text = |name| request.get(name).and_then(|v| v.to_str().ok());
         let unchanged = text(header::IF_RANGE).is_none_or(|known| known == etag);
         let range = match text(header::RANGE) {
             Some(range) if unchanged => parse_range(range, self.size),
-            _ => Range::Whole,
+            _ => Wanted::Whole,
         };
         let (status, start, length) = match range {
-            Range::Whole => (StatusCode::OK, 0, self.size),
-            Range::Part { start, end } => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
-            Range::Outside => {
+            Wanted::Whole => (StatusCode::OK, 0, self.size),
+            Wanted::Part { start, end } => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
+            Wanted::Outside => {
                 let headers = [(header::CONTENT_RANGE, format!("bytes */{}", self.size))];
                 return Ok((StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response());
             }
@@ -57,7 +60,7 @@ impl Download {
                 (header::ETAG, etag),
                 (header::CACHE_CONTROL, "private, no-cache".to_string()),
             ],
-            stream(open(start)?, length),
+            stream(open(start)?, start, length, sent),
         )
             .into_response();
         if status == StatusCode::PARTIAL_CONTENT {
@@ -86,7 +89,7 @@ fn attachment(name: &str) -> String {
 }
 
 #[derive(Debug, PartialEq)]
-enum Range {
+enum Wanted {
     Whole,
     /// Both ends included.
     Part {
@@ -97,7 +100,7 @@ enum Range {
 }
 
 /// A header that makes no sense, or asks for several ranges, may be ignored (RFC 9110).
-fn parse_range(header: &str, size: u64) -> Range {
+fn parse_range(header: &str, size: u64) -> Wanted {
     let parse = || {
         let (first, last) = header.strip_prefix("bytes=")?.trim().split_once('-')?;
         if first.is_empty() {
@@ -113,14 +116,22 @@ fn parse_range(header: &str, size: u64) -> Range {
         (start <= end).then_some((start, end.min(size.saturating_sub(1)), true))
     };
     match parse() {
-        None => Range::Whole,
-        Some((start, end, true)) if start < size => Range::Part { start, end },
-        Some(_) => Range::Outside,
+        None => Wanted::Whole,
+        Some((start, end, true)) if start < size => Wanted::Part { start, end },
+        Some(_) => Wanted::Outside,
     }
 }
 
 /// Reads ahead a little, off the async threads, and never holds more than a few blocks.
-fn stream(mut reader: impl Read + Send + 'static, mut left: u64) -> Body {
+fn stream(
+    mut reader: impl Read + Send + 'static,
+    mut start: u64,
+    mut left: u64,
+    sent: impl Fn(Range<u64>) + Send + 'static,
+) -> Body {
+    if left == 0 {
+        sent(start..start);
+    }
     let (sender, blocks) = mpsc::channel(2);
     tokio::spawn(async move {
         while left > 0 {
@@ -146,7 +157,36 @@ fn stream(mut reader: impl Read + Send + 'static, mut left: u64) -> Body {
             }
         }
     });
-    Body::from_stream(ReceiverStream::new(blocks))
+    // The next block is asked for when the connection can take it, so this is close to what arrived.
+    Body::from_stream(ReceiverStream::new(blocks).map(move |block| {
+        if let Ok(block) = &block {
+            let end = start + block.len() as u64;
+            sent(start..end);
+            start = end;
+        }
+        block
+    }))
+}
+
+/// Which parts of a file have been sent. Browsers ask for large files in parts, in any order.
+#[derive(Default)]
+pub struct Coverage(Vec<Range<u64>>);
+
+impl Coverage {
+    pub fn add(&mut self, mut new: Range<u64>) {
+        self.0.retain(|part| {
+            let apart = part.end < new.start || new.end < part.start;
+            if !apart {
+                new = new.start.min(part.start)..new.end.max(part.end);
+            }
+            apart
+        });
+        self.0.push(new);
+    }
+
+    pub fn is_all_of(&self, size: u64) -> bool {
+        self.0.contains(&(0..size))
+    }
 }
 
 #[cfg(test)]
@@ -155,23 +195,35 @@ mod tests {
 
     #[test]
     fn reads_ranges() {
-        let part = |start, end| Range::Part { start, end };
+        let part = |start, end| Wanted::Part { start, end };
         for (header, expected) in [
             ("bytes=0-", part(0, 9)),
             ("bytes=2-4", part(2, 4)),
             ("bytes=2-400", part(2, 9)),
             ("bytes=-3", part(7, 9)),
             ("bytes=-30", part(0, 9)),
-            ("bytes=-0", Range::Outside),
-            ("bytes=10-", Range::Outside),
-            ("bytes=4-2", Range::Whole),
-            ("bytes=0-1,3-4", Range::Whole),
-            ("lines=0-1", Range::Whole),
-            ("bytes=a-b", Range::Whole),
+            ("bytes=-0", Wanted::Outside),
+            ("bytes=10-", Wanted::Outside),
+            ("bytes=4-2", Wanted::Whole),
+            ("bytes=0-1,3-4", Wanted::Whole),
+            ("lines=0-1", Wanted::Whole),
+            ("bytes=a-b", Wanted::Whole),
         ] {
             assert_eq!(parse_range(header, 10), expected, "{header}");
         }
-        assert_eq!(parse_range("bytes=0-", 0), Range::Outside);
+        assert_eq!(parse_range("bytes=0-", 0), Wanted::Outside);
+    }
+
+    #[test]
+    fn parts_are_joined() {
+        let mut parts = Coverage::default();
+        for (part, whole) in [(6..10, false), (0..2, false), (4..6, false), (1..5, true)] {
+            parts.add(part);
+            assert_eq!(parts.is_all_of(10), whole);
+        }
+        let mut empty = Coverage::default();
+        empty.add(0..0);
+        assert!(empty.is_all_of(0));
     }
 
     #[test]

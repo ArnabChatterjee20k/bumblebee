@@ -48,7 +48,7 @@ another; see [below](#handing-files-to-a-running-server).
   this computer), or nothing when the PIN is off. With a valid session already, a correct owner
   token upgrades that device; otherwise the existing device is returned.
   At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
-  random bits, new on every start, and keep working meanwhile.
+  random bits, new on every start, and keep working meanwhile. The join token is made of digits, which keeps the QR code small.
 - `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}]}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner.
@@ -144,5 +144,7 @@ that file. It is removed at the end; one that a killed server left behind is rec
 `bumblebee send` connects and writes two lines: the secret, and `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
 files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
 `{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
-wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+wrong secret gets no answer. After that the server sends a line for each thing worth telling: `{"line": "<text>"}` when a device has
+downloaded the files, `{"invitationChanged": {…}}` with the new PIN and links, and `{"removed": "<text>"}`, the last one, when someone
+removed the files on the page. Both sides are the same program, so this may change with any version; a `send` that gets no answer
 it understands says that bumblebee is already running.

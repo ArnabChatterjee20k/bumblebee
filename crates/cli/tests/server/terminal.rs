@@ -1,0 +1,234 @@
+//! What people read in the terminal, attached to one and not.
+
+use std::fs;
+
+use reqwest::Method;
+use serde_json::json;
+
+use crate::support::{Device, Server, body, computer, everyone, folder, only};
+
+async fn download(device: &Device, path: &str, range: Option<&str>) {
+    let mut request = device.request(Method::GET, path);
+    if let Some(range) = range {
+        request = request.header("range", range);
+    }
+    let answer = request.send().await.unwrap();
+    assert!(answer.status().is_success());
+    answer.bytes().await.unwrap();
+}
+
+#[tokio::test]
+async fn it_says_what_devices_send_and_download() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("Riya's\u{202e} phone").await;
+    assert_eq!(server.next_line(), "Riya's phone connected");
+    let tablet = server.device("tablet").await;
+    assert_eq!(server.next_line(), "tablet connected");
+
+    let trip: &[(&str, &[u8])] = &[("trip/a", b"12345"), ("trip/b", b"67890"), ("trip/c", b"")];
+    phone.send(computer(), trip).await;
+    assert_eq!(server.next_line(), "Riya's phone sent trip (3 files, 10 B)");
+    phone.send(computer(), trip).await;
+    assert_eq!(
+        server.next_line(),
+        "Riya's phone sent trip (3 files, 10 B), saved as trip (1)"
+    );
+    phone.send(only(&tablet), &[("song", b"la")]).await;
+    assert_eq!(
+        server.next_line(),
+        "Riya's phone sent song (2 B) for tablet"
+    );
+    let film = vec![1; 2_500_000];
+    let id = phone
+        .send(everyone(), &[("film", &film), ("note", b"hi")])
+        .await;
+    assert_eq!(
+        server.next_line(),
+        "Riya's phone sent film and 1 more (2 files, 2.5 MB) for every device"
+    );
+
+    // Browsers get large files in parts, in any order, and go on after a lost connection.
+    let path = format!("/api/transfers/{id}/files/0");
+    download(&tablet, &path, Some("bytes=1000000-")).await;
+    download(&tablet, &path, Some("bytes=0-500000")).await;
+    download(&tablet, &path, Some("bytes=400000-1100000")).await;
+    assert_eq!(server.next_line(), "tablet downloaded film");
+    download(&tablet, &format!("/api/transfers/{id}/zip"), None).await;
+    assert_eq!(server.next_line(), "tablet downloaded film and 1 more");
+}
+
+#[tokio::test]
+async fn it_says_that_the_pin_changed_but_not_what_it_is() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let owner = server.owner().await;
+    assert_eq!(server.next_line(), "desk connected");
+    body(owner.put("/api/settings", json!({"pin": "honey"})).await).await;
+    assert_eq!(
+        server.next_line(),
+        "The PIN and the link for new devices have changed. The settings on the page show them"
+    );
+}
+
+#[tokio::test]
+async fn send_says_who_downloaded_and_ends_when_the_offer_is_removed() {
+    let (dir, source) = (folder(), folder());
+    let letter = source.path().join("letter");
+    fs::write(&letter, "dear").unwrap();
+    let (letter, dir) = (letter.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut host = Server::run(&["send", letter, "--dir", dir]);
+    let mut guest = Server::run(&["send", letter, "--dir", dir]);
+    assert_eq!(host.next_line(), "Also offering letter (1 file)");
+    let owner = host.owner().await;
+    assert_eq!(host.next_line(), "desk connected");
+
+    let transfers = owner.state().await["transfers"].clone();
+    // The newest comes first.
+    let offers = [&transfers[0]["id"], &transfers[1]["id"]].map(|id| id.as_str().unwrap());
+    let get_and_remove = async |id: &str| {
+        download(&owner, &format!("/api/transfers/{id}/files/0"), None).await;
+        let removed = owner.delete(&format!("/api/transfers/{id}")).await;
+        assert_eq!(removed.status(), 204);
+    };
+    let downloaded = "desk downloaded letter";
+    let removed = "letter was removed on the page and is no longer offered";
+
+    get_and_remove(offers[0]).await;
+    assert_eq!(
+        [guest.next_line(), guest.next_line()],
+        [downloaded, removed]
+    );
+    assert!(guest.wait().success());
+    assert_eq!([host.next_line(), host.next_line()], [downloaded, removed]);
+    assert_eq!(host.next_line(), "Still offered: letter (1 file)");
+
+    get_and_remove(offers[1]).await;
+    assert_eq!([host.next_line(), host.next_line()], [downloaded, removed]);
+    assert_eq!(
+        host.next_line(),
+        "Nothing is offered any more, so bumblebee stops"
+    );
+    assert!(host.wait().success());
+}
+
+#[test]
+fn with_tls_it_says_that_the_browser_will_warn() {
+    let dir = folder();
+    let path = dir.path().to_str().unwrap();
+    let shown = Server::run(&["serve", "--tls", "--dir", path])
+        .output
+        .join("\n");
+    assert!(shown.contains("Your browser will warn"), "{shown}");
+    let shown = Server::start(dir.path()).output.join("\n");
+    assert!(!shown.contains("will warn"), "{shown}");
+}
+
+/// Runs it in a pseudo-terminal, types `typed`, calls `meanwhile` with what it shows once it runs, and
+/// presses Ctrl-C when `last` is there.
+#[cfg(target_os = "linux")]
+fn in_a_terminal(
+    config: &std::path::Path,
+    typed: &str,
+    last: &str,
+    meanwhile: impl FnOnce(&str),
+) -> String {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    let program = env!("CARGO_BIN_EXE_bumblebee");
+    let line = format!("timeout --foreground 20 {program} serve --port 0 --no-discovery");
+    let mut child = Command::new("script")
+        .args(["-qec", &line, "/dev/null"])
+        .env("BUMBLEBEE_CONFIG_DIR", config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut keyboard = child.stdin.take().unwrap();
+    keyboard.write_all(typed.as_bytes()).unwrap();
+    let mut screen = child.stdout.take().unwrap();
+    let mut shown = Vec::new();
+    let mut byte = [0];
+    let mut meanwhile = Some(meanwhile);
+    let mut stopped = false;
+    while screen.read(&mut byte).unwrap() == 1 {
+        shown.push(byte[0]);
+        if byte[0] != b'\n' || stopped {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&shown);
+        if text.contains("Files are saved in:")
+            && let Some(meanwhile) = meanwhile.take()
+        {
+            meanwhile(&text);
+        }
+        if meanwhile.is_none() && text.contains(last) {
+            stopped = true;
+            keyboard.write_all(b"\x03").unwrap();
+        }
+    }
+    child.wait().unwrap();
+    String::from_utf8(shown).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn in_a_terminal_serve_asks_once_where_to_save() {
+    let (dir, config) = (folder(), folder());
+    let chosen = dir.path().join("from phone");
+    let typed = format!("{}\n", chosen.display());
+    let first = in_a_terminal(config.path(), &typed, "Files are saved in:", |_| {});
+    assert!(
+        first.contains("Where should received files be saved?"),
+        "{first}"
+    );
+    assert!(chosen.join(".bumblebee").is_dir());
+    let second = in_a_terminal(config.path(), "", "Files are saved in:", |_| {});
+    assert!(!second.contains("Where should"), "{second}");
+    let saved = format!("saved in: {}  (change with --dir)", chosen.display());
+    assert!(second.contains(&saved), "{second}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminal_shows_the_new_pin_and_code_last() {
+    let (dir, config) = (folder(), folder());
+    let folder = dir.path().to_str().unwrap();
+    fs::write(config.path().join("save-folder"), folder).unwrap();
+    let shown = in_a_terminal(config.path(), "", "PIN: honey", |start| {
+        assert!(
+            start.contains("Scan this with your phone's camera"),
+            "{start}"
+        );
+        let link = start.split_once("On this computer: ").unwrap().1;
+        let link = link.split_whitespace().next().unwrap();
+        let (url, token) = link.split_once("/#owner=").unwrap();
+        let change = async {
+            let http = reqwest::Client::builder()
+                .cookie_store(true)
+                .build()
+                .unwrap();
+            let pairing = json!({"name": "desk", "owner": token});
+            for request in [
+                http.post(format!("{url}/api/pair")).json(&pairing),
+                http.put(format!("{url}/api/settings"))
+                    .json(&json!({"pin": "honey"})),
+            ] {
+                assert!(request.send().await.unwrap().status().is_success());
+            }
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(change);
+    });
+    let (before, after) = shown.split_once("The PIN was changed").unwrap();
+    assert!(
+        before.contains("PIN: ") && !before.contains("honey"),
+        "{shown}"
+    );
+    assert!(
+        after.contains("Scan this with your phone's camera"),
+        "{shown}"
+    );
+    assert!(after.contains("▀"), "{shown}");
+}
