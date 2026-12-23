@@ -91,7 +91,9 @@ for (const [from, to] of [
     await sender.chooseFiles(files);
     const several = await receiver.accept("movie.mp4 and 1 more");
     expect(await unzip(several.path, scratch)).toEqual(await contentsOf(join(scratch, "files")));
-    await expect(sender.transfer("movie.mp4 and 1 more")).toContainText(`${receiver.name} has it`);
+    await expect(sender.transfer("movie.mp4 and 1 more")).toContainText(
+      `Everything arrived at ${receiver.name}`,
+    );
 
     const [movie = ""] = files;
     await sender.chooseFiles(movie);
