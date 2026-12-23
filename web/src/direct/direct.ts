@@ -16,7 +16,7 @@ import { Sending } from "./sending";
 import { prove } from "./session";
 import { Store } from "./store";
 import { Tabs } from "./tabs";
-import { FORGET_AFTER, REFUSE_AFTER, TryGuard } from "./try-guard";
+import { FORGET_AFTER, REFUSE_AFTER, type Try, TryGuard } from "./try-guard";
 import { WakeLock } from "./wake-lock";
 import { within } from "./within";
 
@@ -418,18 +418,20 @@ export class DirectMode extends Observable implements Direct {
       return;
     }
     const cameBack = known !== null && !offer.reconnect;
-    if (!cameBack && this.takesNoMore) {
+    const earlier = known && this.receiving(known.id);
+    const goesOn = earlier?.accepted && (cameBack || !earlier.ended || earlier.status === "done");
+    // Others can't keep an accepted transfer from going on: it counts its own new tries.
+    if (!cameBack && (goesOn ? earlier.tries.isFull : this.takesNoMore)) {
       control.send({ type: "cancel", reason: "tries" });
       control.close();
       return;
     }
-    // Also when nobody is asked now: the number is shown if this page is reloaded and asks again.
-    const attempt = cameBack ? null : this.countTry();
+    let attempt: Try | null = null;
+    if (!cameBack) attempt = goesOn ? earlier.tries.count() : this.countTry();
     control.checkNumber = cameBack
       ? known.checkNumber
       : await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
-    const earlier = known && this.receiving(known.id);
-    if (earlier?.accepted && (cameBack || !earlier.ended || earlier.status === "done")) {
+    if (goesOn) {
       earlier.peer = { id: peer.id, name: peer.name };
       earlier.continue(control, offer.reconnect).catch((error) => earlier.fail(error));
       return;

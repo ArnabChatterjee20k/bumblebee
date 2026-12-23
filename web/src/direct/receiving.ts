@@ -8,6 +8,7 @@ import { randomId } from "./random";
 import { cleanPath, FolderSaver, FreeNames, removeUnfinished, whileSaving } from "./save";
 import { prove, Session } from "./session";
 import type { SavedFile, Store, TransferRecord } from "./store";
+import { TryGuard } from "./try-guard";
 
 const PARALLEL_SAVES = 4;
 
@@ -18,6 +19,8 @@ export class Receiving extends Session {
   reconnectKey: ReconnectKey;
   /** The person said yes since this page was opened. */
   accepted = false;
+  /** New tries after that. The number of the last one is shown if this page reloads and asks again. */
+  readonly tries = new TryGuard();
   private chunks: ChunkReceiver | null = null;
   private folder: FolderSaver | null = null;
   /** Chunks still to come, by file. */
