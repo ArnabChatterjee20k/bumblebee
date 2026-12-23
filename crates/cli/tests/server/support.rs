@@ -94,6 +94,21 @@ impl Server {
         self.child.wait().unwrap()
     }
 
+    /// Waits until it ends by itself.
+    #[cfg(unix)]
+    pub fn wait(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+
+    /// In bytes, since it started.
+    #[cfg(target_os = "linux")]
+    pub fn peak_memory(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+        let peak = peak.unwrap().trim().trim_end_matches(" kB");
+        peak.parse::<u64>().unwrap() * 1024
+    }
+
     pub fn stranger(&self) -> Device {
         Device {
             http: reqwest::Client::builder()

@@ -1,5 +1,6 @@
 import { useId, useState } from "preact/hooks";
 import type { Credentials } from "./api";
+import { MAX_NAME } from "./device-name";
 import { errorText } from "./ui";
 
 /** Shown when this device is not known to the computer yet. */
@@ -39,7 +40,7 @@ export function Pairing(props: {
           id={`${id}-name`}
           value={name}
           required
-          maxLength={60}
+          maxLength={MAX_NAME}
           autocomplete="off"
           onInput={(event) => setName(event.currentTarget.value)}
         />

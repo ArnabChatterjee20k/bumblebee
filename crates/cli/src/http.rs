@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::fmt;
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path as FilePath;
+use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -72,6 +73,43 @@ pub struct Options {
     pub discovery: Option<Discovery>,
 }
 
+/// How other devices, and the browser on this computer, get in.
+#[derive(Serialize, Deserialize)]
+pub struct Invitation {
+    /// Whoever opens this may change settings.
+    pub owner_link: String,
+    pub join_link: String,
+    pub pin: Option<String>,
+}
+
+/// Files this computer offers to every device.
+#[derive(Serialize, Deserialize)]
+pub struct Offer {
+    pub id: String,
+    pub label: String,
+    pub files: u64,
+    /// Paths that cannot be offered, and why.
+    pub skipped: Vec<String>,
+}
+
+impl fmt::Display for Offer {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let files = if self.files == 1 { "file" } else { "files" };
+        write!(f, "{} ({} {files})", self.label, self.files)
+    }
+}
+
+/// Offers files or folders from this computer until the store is opened again.
+pub fn offer(store: &Store, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
+    let (transfer, skipped) = store.offer(paths)?;
+    Ok(Offer {
+        id: transfer.id,
+        label: transfer.label,
+        files: transfer.files,
+        skipped,
+    })
+}
+
 pub struct Server {
     session_cookie: String,
     options: Options,
@@ -129,7 +167,7 @@ impl Server {
         Ok(server)
     }
 
-    pub fn pin(&self) -> Option<String> {
+    fn pin(&self) -> Option<String> {
         lock(&self.access).pin.clone()
     }
 
@@ -145,14 +183,37 @@ impl Server {
         format!("{scheme}://{address}:{}", self.options.port)
     }
 
-    /// Whoever opens this may change settings.
-    pub fn owner_link(&self) -> String {
+    pub fn is_encrypted(&self) -> bool {
+        self.options.tls
+    }
+
+    pub fn invitation(&self) -> Invitation {
         let origin = self.origin([127, 0, 0, 1].into());
-        format!("{origin}/#owner={}", self.owner_token)
+        Invitation {
+            owner_link: format!("{origin}/#owner={}", self.owner_token),
+            join_link: self.join_links().swap_remove(0),
+            pin: self.pin(),
+        }
+    }
+
+    pub fn offer(&self, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
+        offer(&self.store, paths)
+    }
+
+    /// Stops offering files. Running downloads go on.
+    pub fn withdraw(&self, offer: &str) {
+        // Its owner may have removed it already.
+        let _ = self.remove_transfer(offer);
+    }
+
+    fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
+        self.store.remove_transfer(id)?;
+        lock(&self.zips).remove(id);
+        Ok(())
     }
 
     /// Links for other devices, the most likely to work first. Falls back to this computer only.
-    pub fn join_links(&self) -> Vec<String> {
+    fn join_links(&self) -> Vec<String> {
         let mut addresses: Vec<IpAddr> = network::local_addresses()
             .into_iter()
             .map(IpAddr::V4)
@@ -303,10 +364,10 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
     let introduce = async move |ConnectInfo(from): ConnectInfo<SocketAddr>,
                                 headers: HeaderMap,
                                 upgrade: WebSocketUpgrade| {
-        let address = trust_proxy
-            .then(|| forwarded_for(&headers))
-            .flatten()
-            .unwrap_or(from.ip());
+        let address = match trust_proxy {
+            true => forwarded_for(&headers),
+            false => Some(from.ip()),
+        };
         introductions.connect(upgrade, address, None)
     };
     let info = async || Json(info("introducer", "bumblebee", false));
@@ -320,7 +381,11 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
 /// The last address in the list is the one our own proxy added; visitors can make up the rest.
 fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     let list = headers.get_all("x-forwarded-for").iter().next_back()?;
-    list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+    let address = list.to_str().ok()?.rsplit(',').next()?.trim();
+    // Some proxies add the port.
+    let with_port = || Some(address.parse::<SocketAddr>().ok()?.ip());
+    let bare = address.trim_start_matches('[').trim_end_matches(']');
+    bare.parse().ok().or_else(with_port)
 }
 
 fn with_web_app(api: Router) -> Router {
@@ -612,8 +677,7 @@ async fn remove_transfer(
                     false => ApiError::NOT_FOUND,
                 });
             }
-            s.store.remove_transfer(&id)?;
-            lock(&s.zips).remove(&id);
+            s.remove_transfer(&id)?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -762,7 +826,7 @@ async fn introduce_paired(
     server
         .introductions
         .clone()
-        .connect(upgrade, from.ip(), Some(me.id))
+        .connect(upgrade, Some(from.ip()), Some(me.id))
 }
 
 #[cfg(test)]
