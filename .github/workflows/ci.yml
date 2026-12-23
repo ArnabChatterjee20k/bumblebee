@@ -133,15 +133,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           sudo env "PATH=$PATH" CI=true "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY"
-          HOME=/root WIFI_PHONE=firefox npm run e2e:wifi -- transfers guest interrupted --output test-results-firefox
+          HOME=/root WIFI_PHONE=firefox npm run e2e:wifi -- transfers guest interrupted
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
           name: wifi-report
           path: |
-            e2e/playwright-report
-            e2e/test-results
-            e2e/test-results-firefox
+            e2e/wifi*-report
+            e2e/wifi*-results
           retention-days: 7
 
   speed:

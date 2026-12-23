@@ -44,25 +44,43 @@ test("an upload goes on by itself after the phone lost the Wi-Fi", async ({
   expect(await contentsOf(saveDir)).toEqual({ [FILM]: await hashFile(film) });
 });
 
-test("a download goes on after the phone lost the Wi-Fi", async ({ wifi, pc, phone, scratch }) => {
+test("Resume in the browser fetches only the rest of a download", async ({
+  wifi,
+  pc,
+  otherPhone,
+  downloads,
+  scratch,
+}) => {
   const film = await makeFile(scratch, FILM, SIZE);
-  await pc.sendTo(phone.name, "Through a computer");
+  await pc.sendTo(otherPhone.name, "Through a computer");
   await pc.chooseFiles(film);
-  const link = wifi.device(phone.name, "phone");
+  const link = wifi.device(otherPhone.name, "phone");
   const start = link.traffic().received;
-  const downloading = phone.page.waitForEvent("download");
-  await phone.transfer(FILM).getByRole("link", { name: "Download", exact: true }).click();
+  const { page } = otherPhone;
+  const downloading = page.waitForEvent("download");
+  await otherPhone.transfer(FILM).getByRole("link", { name: "Download", exact: true }).click();
   const download = await downloading;
   await expect
     .poll(() => link.traffic().received - start, { intervals: [20] })
     .toBeGreaterThan(SIZE / 3);
-  await loseWifi(link, phone.page);
+  link.disconnect();
+  link.endConnections();
+  // Playwright's word for every download that stops. It doesn't follow it from here on.
+  expect(await download.failure()).toBe("canceled");
   const { received } = link.traffic();
   const left = SIZE - (received - start);
   expect(left).toBeGreaterThan(CHUNK);
   link.connect();
-  expect(await download.failure()).toBeNull();
-  expect(await hashFile(await download.path())).toBe(await hashFile(film));
+
+  // Chrome doesn't go on by itself, so the person does it in its list of downloads.
+  const list = await page.context().newPage();
+  await list.goto("chrome://downloads");
+  await list.getByRole("button", { name: "More actions" }).click();
+  await list.getByRole("menuitem", { name: "Resume" }).click();
+  const hash = await hashFile(film);
+  await expect
+    .poll(async () => Object.values(await contentsOf(downloads)), { timeout: 60_000 })
+    .toEqual([hash]);
   expect(link.traffic().received - received).toBeLessThan(left + OVERHEAD);
 });
 

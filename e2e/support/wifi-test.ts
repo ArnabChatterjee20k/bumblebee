@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { type Browser, chromium, firefox } from "@playwright/test";
 import { thisComputer } from "./bumblebee";
 import { test as base, COMPUTER, expect } from "./test";
@@ -14,6 +16,8 @@ interface WifiOptions {
 
 interface WifiFixtures {
   wifi: Wifi;
+  /** Where the browsers put what they download. */
+  downloads: string;
 }
 
 const missing = whyNoWifi();
@@ -29,6 +33,8 @@ export const test = base.extend<WifiOptions & WifiFixtures>({
   phoneScreen: { width: 412, height: 839 },
 
   wifi: async ({ megabits, guestWifi, scratch }, use) => {
+    // In CI, skipped tests would look like passed ones.
+    if (missing && process.env.CI) throw new Error(`No simulated Wi-Fi: ${missing}`);
     test.skip(missing !== null, missing ?? "");
     const wifi = new Wifi(megabits, guestWifi, scratch);
     try {
@@ -36,6 +42,12 @@ export const test = base.extend<WifiOptions & WifiFixtures>({
     } finally {
       wifi.remove();
     }
+  },
+
+  downloads: async ({ scratch }, use) => {
+    const folder = join(scratch, "downloads");
+    await mkdir(folder);
+    await use(folder);
   },
 
   host: async ({ wifi }, use) => {
@@ -46,7 +58,7 @@ export const test = base.extend<WifiOptions & WifiFixtures>({
     });
   },
 
-  browserOf: async ({ wifi }, use) => {
+  browserOf: async ({ wifi, downloads }, use) => {
     const browsers: Browser[] = [];
     await use(async (name) => {
       const device = wifi.device(name, name === COMPUTER ? "computer" : "phone");
@@ -55,6 +67,7 @@ export const test = base.extend<WifiOptions & WifiFixtures>({
       const browser = await kind.launch({
         executablePath: device.startScript(kind.executablePath()),
         env: browserEnv(),
+        downloadsPath: downloads,
       });
       browsers.push(browser);
       return browser;

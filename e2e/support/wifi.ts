@@ -151,6 +151,11 @@ export class WifiDevice {
     this.ip("addr", "flush", "dev", CARD);
   }
 
+  /** As Android does when the Wi-Fi is gone. Left alone, a connection survives a short loss. */
+  endConnections(): void {
+    run("ip", "netns", "exec", this.network, "ss", "-K", "-tn");
+  }
+
   connect(): void {
     this.ip("addr", "add", `${this.address}/24`, "dev", CARD);
     this.ip("link", "set", CARD, "up");
