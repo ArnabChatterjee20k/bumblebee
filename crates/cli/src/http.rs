@@ -8,7 +8,7 @@ use std::io::{Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -42,6 +42,10 @@ const ONLINE: Duration = Duration::from_secs(10);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
+/// How long to wait before trying to save files again that could not be saved. It doubles each
+/// time that nothing changed.
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const LAST_RETRY: Duration = Duration::from_secs(5 * 60);
 /// A device that sends nothing for this long in the middle of a request is gone.
 static MAX_PAUSE: LazyLock<Duration> = LazyLock::new(|| {
     // Only for tests, which can't wait that long.
@@ -148,7 +152,7 @@ impl Server {
                 id
             }
         };
-        Ok(Arc::new(Self {
+        let server = Arc::new(Self {
             session_cookie: auth::cookie_name(&server_id, options.tls),
             options,
             store,
@@ -158,7 +162,9 @@ impl Server {
             last_seen: Mutex::default(),
             zips: Mutex::default(),
             introductions: Introductions::new(true),
-        }))
+        });
+        tokio::spawn(retry_problems(Arc::downgrade(&server)));
+        Ok(server)
     }
 
     fn pin(&self) -> Option<String> {
@@ -312,6 +318,24 @@ impl Server {
             "urls": urls,
             "qr": qr,
         }))
+    }
+}
+
+/// The reason why a file could not be saved may be gone after a moment.
+async fn retry_problems(server: Weak<Server>) {
+    let (mut wait, mut before) = (FIRST_RETRY, 0);
+    loop {
+        tokio::time::sleep(wait).await;
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        let left = server.run(|s| Ok(s.store.retry_problems()?)).await;
+        let left = left.unwrap_or(before);
+        wait = match left == 0 || left != before {
+            true => FIRST_RETRY,
+            false => LAST_RETRY.min(wait * 2),
+        };
+        before = left;
     }
 }
 
@@ -792,8 +816,8 @@ mod tests {
     use super::*;
 
     /// Browsers do not let a page on http replace a cookie that was set over https.
-    #[test]
-    fn http_and_https_use_different_cookies() {
+    #[tokio::test]
+    async fn http_and_https_use_different_cookies() {
         let folder = tempfile::tempdir().unwrap();
         let cookie = |tls| {
             let options = Options {
