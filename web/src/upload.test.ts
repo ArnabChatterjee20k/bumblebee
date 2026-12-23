@@ -16,8 +16,12 @@ class FakeServer {
   deleted: string[] = [];
   /** Errors to answer the next requests with. */
   errors: ApiError[] = [];
+  /** The computer has all data but can't save the file under its name. */
+  cannotSave = false;
+  asked = 0;
   /** Holds every request after this many until it is aborted. */
   hangAfter = Number.POSITIVE_INFINITY;
+  private saved = true;
   private files: FileInfo[] = [];
 
   readonly calls: typeof uploadCalls = {
@@ -25,9 +29,16 @@ class FakeServer {
     beginTransfer: async (_recipient, files) => {
       this.begun++;
       this.files = files;
+      const { transfer, missing } = this.progress();
+      const unsaved = !transfer.complete && missing.every(([, chunks]) => chunks.length === 0);
+      if (unsaved && this.cannotSave) throw cannotSave();
+      this.saved = !this.cannotSave;
       return this.progress();
     },
-    getTransfer: async () => this.progress(),
+    getTransfer: async () => {
+      if (++this.asked > 100) throw new ApiError(400, "", "asked again and again");
+      return this.progress();
+    },
     deleteTransfer: async (id) => {
       this.deleted.push(id);
     },
@@ -45,6 +56,8 @@ class FakeServer {
         if (error) throw error;
         this.requests.push(keys);
         for (const key of keys) this.received.add(key);
+        this.saved = !this.cannotSave;
+        if (this.cannotSave) throw cannotSave();
       } finally {
         this.running--;
       }
@@ -56,7 +69,7 @@ class FakeServer {
     this.files.forEach(({ size }, file) => {
       const chunks = Array.from({ length: Math.ceil(size / CHUNK_SIZE) }, (_, chunk) => chunk);
       const left = chunks.filter((chunk) => !this.received.has(`${file}:${chunk}`));
-      if (left.length > 0) missing.push([file, left]);
+      if (left.length > 0 || !this.saved) missing.push([file, left]);
     });
     const transfer = { id: "t1", complete: missing.length === 0 } as Transfer;
     return { transfer, missing };
@@ -84,6 +97,7 @@ function setup(files: OutgoingFile[]) {
   return { server, upload, signedOut };
 }
 
+const cannotSave = () => new ApiError(500, "internal", "can’t save");
 const lost = () => new ApiError(0, "unreachable", "lost");
 
 test("small files share a request, large files go one chunk at a time", () => {
@@ -195,4 +209,73 @@ test("a file that can no longer be read says which one", async () => {
   await upload.start();
   expect(upload.status).toBe("failed");
   expect(upload.message).toContain("gone.txt");
+});
+
+test("a file that could not be saved is tried again with pauses, until it works", async () => {
+  vi.useFakeTimers();
+  try {
+    const { server, upload } = setup([file("a", 10)]);
+    server.cannotSave = true;
+    const running = upload.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(upload.status).toBe("waiting");
+    expect(upload.message).toBe("can’t save");
+    expect(server.asked).toBeLessThan(10);
+
+    server.cannotSave = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(upload.status).toBe("done");
+    await running;
+    expect(server.requests).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(["cancel", "pause, cancel", "pause, answer, cancel"])(
+  "a transfer whose id arrives late is deleted: %s",
+  async (steps) => {
+    const { server, upload } = setup([file("a", 10)]);
+    const { beginTransfer } = server.calls;
+    let answer = () => {};
+    server.calls.beginTransfer = async (...args) => {
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return beginTransfer(...args);
+    };
+    const running = upload.start();
+    if (steps.includes("pause")) upload.pause();
+    if (steps.includes("answer")) {
+      answer();
+      await running;
+    }
+    const cancelling = upload.cancel();
+    answer();
+    await Promise.all([running, cancelling]);
+    expect(upload.status).toBe("cancelled");
+    expect(server.deleted).toEqual(["t1"]);
+    expect(server.requests).toEqual([]);
+  },
+);
+
+test("works in browsers without AbortSignal.any", async () => {
+  vi.stubGlobal("AbortSignal", class {});
+  try {
+    const { upload } = setup([file("a", CHUNK_SIZE * 2)]);
+    await upload.start();
+    expect(upload.status).toBe("done");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a recipient this computer does not know is not called a stop", async () => {
+  const { server, upload } = setup([file("a", 10)]);
+  server.calls.beginTransfer = async () => {
+    throw new ApiError(404, "not_found", "no");
+  };
+  await upload.start();
+  expect(upload.status).toBe("failed");
+  expect(upload.message).toContain("Choose who to send to");
 });

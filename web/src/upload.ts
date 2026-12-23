@@ -7,6 +7,7 @@ import {
   type Recipient,
   sendFrames,
   type Transfer,
+  type TransferProgress,
 } from "./api";
 import { CHUNK_SIZE, chunkLength, encodeFrame } from "./chunk";
 import type { OutgoingFile } from "./direct";
@@ -55,6 +56,8 @@ export function* batches(missing: Missing, sizes: number[]): Generator<Piece[]> 
   if (batch.length > 0) yield batch;
 }
 
+const hasChunks = (missing: Missing) => missing.some(([, chunks]) => chunks.length > 0);
+
 const totalLength = (pieces: Piece[]) => pieces.reduce((sum, piece) => sum + piece.length, 0);
 
 class UnreadableFile extends Error {
@@ -87,6 +90,8 @@ export class Upload extends Observable {
   status: UploadStatus = "preparing";
   message: string | null = null;
   transfer: Transfer | null = null;
+  /** Stopped because the session ended, not by the person, so it goes on after pairing again. */
+  waitsForSession = false;
 
   private readonly sizes: number[];
   private stored = 0;
@@ -94,6 +99,8 @@ export class Upload extends Observable {
   private inFlight = new Map<Piece[], number>();
   private meter = new SpeedMeter();
   private stopper: AbortController | null = null;
+  /** Not stopped by a pause or cancel, because the server may already have begun. */
+  private beginning: Promise<TransferProgress> | null = null;
 
   constructor(
     readonly recipient: Recipient,
@@ -126,23 +133,33 @@ export class Upload extends Observable {
     this.stop();
     const stopper = new AbortController();
     this.stopper = stopper;
+    this.waitsForSession = false;
     const { signal } = stopper;
     this.set("preparing");
     let failures = 0;
     while (!signal.aborted) {
       const storedBefore = this.stored;
       try {
-        const { transfer, missing } = await this.whatIsMissing(signal);
+        let { transfer, missing } = this.transfer
+          ? await this.calls.getTransfer(this.transfer.id, signal)
+          : await this.begin();
         if (signal.aborted) return;
-        this.transfer = transfer;
         this.stored = this.size - this.bytesIn(missing);
+        if (!transfer.complete && !hasChunks(missing)) {
+          // Saving a file under its name failed. Beginning again makes the server retry that.
+          ({ transfer, missing } = await this.begin());
+          if (signal.aborted) return;
+          if (!transfer.complete && !hasChunks(missing)) {
+            throw new ApiError(500, "internal", "The computer could not save the files yet.");
+          }
+        }
+        this.transfer = transfer;
         if (transfer.complete) {
           this.finishedAt = Date.now();
           return this.set("done");
         }
         this.set("sending");
-        if (missing.length === 0) await sleep(500, signal);
-        else await this.sendAll(missing, signal);
+        await this.sendAll(missing, signal);
       } catch (error) {
         if (signal.aborted) return;
         if (!this.canRetry(error)) return;
@@ -160,9 +177,22 @@ export class Upload extends Observable {
   }
 
   async cancel(): Promise<void> {
+    const begun = this.beginning?.catch(() => null);
     this.stop();
     this.set("cancelled");
-    if (this.transfer) await this.calls.deleteTransfer(this.transfer.id);
+    const transfer = this.transfer ?? (await begun)?.transfer;
+    if (transfer) await this.calls.deleteTransfer(transfer.id);
+  }
+
+  /** Pairing again may give this device a new id, so begin anew; the server finds the rest. */
+  sessionEnded(): void {
+    if (this.status === "done" || this.status === "cancelled") return;
+    this.transfer = null;
+    this.beginning = null;
+    if (!this.active) return;
+    this.stop();
+    this.waitsForSession = true;
+    this.set("paused");
   }
 
   /** Stops without telling the server, because another upload takes over the same transfer. */
@@ -171,14 +201,26 @@ export class Upload extends Observable {
     this.set("cancelled");
   }
 
-  private whatIsMissing(signal: AbortSignal) {
-    if (this.transfer) return this.calls.getTransfer(this.transfer.id, signal);
+  private begin(): Promise<TransferProgress> {
+    if (this.beginning) return this.beginning;
     const files = this.files.map(({ path, file }) => ({
       path,
       size: file.size,
       modified: file.lastModified,
     }));
-    return this.calls.beginTransfer(this.recipient, files, signal);
+    const beginning = this.calls.beginTransfer(this.recipient, files);
+    beginning.then(
+      ({ transfer }) => {
+        if (this.beginning !== beginning) return;
+        this.beginning = null;
+        this.transfer = transfer;
+      },
+      () => {
+        if (this.beginning === beginning) this.beginning = null;
+      },
+    );
+    this.beginning = beginning;
+    return beginning;
   }
 
   private bytesIn(missing: Missing): number {
@@ -191,13 +233,14 @@ export class Upload extends Observable {
 
   private async sendAll(missing: Missing, signal: AbortSignal): Promise<void> {
     const round = new AbortController();
-    const either = AbortSignal.any([signal, round.signal]);
+    const stop = () => round.abort();
+    signal.addEventListener("abort", stop);
     const queue = batches(missing, this.sizes);
     // Not for…of, because leaving it early would end the queue for the other workers.
     const sendNext = async (): Promise<boolean> => {
       const { value: batch } = queue.next();
-      if (!batch || either.aborted) return false;
-      await this.sendBatch(batch, either);
+      if (!batch || round.signal.aborted) return false;
+      await this.sendBatch(batch, round.signal);
       return true;
     };
     const work = async () => {
@@ -211,7 +254,8 @@ export class Upload extends Observable {
       for (let i = 0; i < (slow ? 1 : PARALLEL_REQUESTS); i++) workers.push(work());
       await Promise.all(workers);
     } finally {
-      round.abort();
+      signal.removeEventListener("abort", stop);
+      stop();
       await Promise.allSettled(workers);
     }
   }
@@ -269,10 +313,12 @@ export class Upload extends Observable {
     const { status, message } = error;
     if (status === 0 || status === 429 || (status >= 500 && status !== 507)) return true;
     if (status === 401) {
-      // Pairing again may give this device a new id, so begin anew; the server finds the rest.
-      this.transfer = null;
-      this.set("paused");
+      this.sessionEnded();
       this.onSignedOut();
+    } else if (status === 404 && !this.transfer) {
+      const text =
+        "The computer doesn’t know the other device any more. Choose who to send to again.";
+      this.set("failed", text);
     } else if (status === 404) {
       this.set("cancelled", "Stopped by the other device.");
     } else if (status === 507) {
