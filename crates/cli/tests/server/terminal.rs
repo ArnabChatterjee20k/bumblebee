@@ -1,6 +1,9 @@
 //! What people read in the terminal, attached to one and not.
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
 
 use reqwest::Method;
 use serde_json::json;
@@ -56,6 +59,41 @@ async fn it_says_what_devices_send_and_download() {
     assert_eq!(server.next_line(), "tablet downloaded film");
     download(&tablet, &format!("/api/transfers/{id}/zip"), None).await;
     assert_eq!(server.next_line(), "tablet downloaded film and 1 more");
+}
+
+/// Only then is it safe to press Ctrl-C.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_says_downloaded_only_when_the_browser_has_all_of_it() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let tablet = server.stranger();
+    let pairing = json!({"name": "tablet", "join": server.join_token});
+    let answer = tablet.post("/api/pair", pairing).await;
+    let cookie = answer.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    assert_eq!(server.next_line(), "tablet connected");
+    let photo = vec![1; 2_000_000];
+    let id = tablet.send(everyone(), &[("photo", &photo)]).await;
+    assert!(server.next_line().starts_with("tablet sent photo"));
+    let begin = || {
+        let mut stream = TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
+        let request = format!(
+            "GET /api/transfers/{id}/files/0 HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.read_exact(&mut [0; 700]).unwrap();
+        stream
+    };
+    // One leaves early, the other has yet to read what is on its way.
+    drop(begin());
+    let mut slow = begin();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Anything about the photo would come before this.
+    server.device("phone").await;
+    assert_eq!(server.next_line(), "phone connected");
+    slow.read_to_end(&mut Vec::new()).unwrap();
+    drop(slow);
+    assert_eq!(server.next_line(), "tablet downloaded photo");
 }
 
 #[tokio::test]
@@ -246,4 +284,6 @@ fn introduce_shows_addresses_that_can_be_opened() {
         .output
         .join("\n");
     assert!(!shown.contains("On another device"), "{shown}");
+    assert!(!shown.contains("in your own network"), "{shown}");
+    assert!(shown.contains("only on this computer"), "{shown}");
 }
