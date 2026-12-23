@@ -100,9 +100,10 @@ export function ownName({ me, devices }: ServerState): string {
   return named(devices, me.name).length > 1 ? `${me.name} ${mark(me.id)}` : me.name;
 }
 
-/** Who files go to and which way. It stays as it is while the device is away. */
+/** Who files go to. It stays as it is while the device is away. */
 export interface Choice {
   target: Target;
+  /** The person picked the direct way, or a device that was only there directly. */
   direct: boolean;
   /** Its place in the list. */
   position: number;
@@ -120,7 +121,10 @@ export interface CurrentChoice {
   removed: boolean;
 }
 
-export const choose = (target: Target, direct = target.recipient === null): Choice => ({
+/** Only when the person wants it, or when no computer can pass the files on. */
+export const goesDirectly = ({ target, direct }: Choice) => direct || target.recipient === null;
+
+export const choose = (target: Target, direct = false): Choice => ({
   target,
   direct,
   position: 0,
@@ -152,7 +156,7 @@ export function follow(
   return {
     choice: { ...choice, target, position: targets.indexOf(target) },
     targets,
-    ready: (choice.direct ? target.peerId : target.recipient) !== null,
+    ready: (goesDirectly({ ...choice, target }) ? target.peerId : target.recipient) !== null,
     removed: false,
   };
 }
@@ -180,9 +184,31 @@ function findTarget(targets: Target[], chosen: Target): Target | undefined {
   );
 }
 
-/** Phones usually send to the computer; the computer itself sends to a phone. */
-export function defaultTarget(targets: Target[], onComputer: boolean): Target | undefined {
-  if (!onComputer) return targets[0];
-  const devices = targets.filter((target) => target.kind === "device");
-  return devices.find((device) => device.online) ?? devices[0];
+/** Files go to the computer unless the person chose someone. Another person is never a default. */
+export const defaultTarget = (targets: Target[]): Target | undefined =>
+  targets.find(({ key }) => key === COMPUTER);
+
+const CHOICE_KEY = "bumblebee.recipient";
+
+/** Who was chosen in this tab before it was reloaded. */
+export interface EarlierChoice {
+  /** Missing when it can't be found again for certain. */
+  key?: string;
+  name: string;
+  direct: boolean;
+}
+
+export function rememberChoice({ target, direct }: Choice): void {
+  const { name, recipient } = target;
+  // Peer ids change with every connection, and a name can belong to someone else by then.
+  const key = recipient ? target.key : undefined;
+  sessionStorage.setItem(CHOICE_KEY, JSON.stringify({ key, name, direct } satisfies EarlierChoice));
+}
+
+export const earlierChoice = (): EarlierChoice | null =>
+  JSON.parse(sessionStorage.getItem(CHOICE_KEY) ?? "null");
+
+export function findEarlier(earlier: EarlierChoice, targets: Target[]): Choice | undefined {
+  const target = targets.find(({ key }) => key === earlier.key);
+  return target && choose(target, earlier.direct);
 }

@@ -1,6 +1,6 @@
 import type { Device } from "../support/device";
 import { contentsOf, hashFile, makeFile } from "../support/files";
-import { COMPUTER, expect, test } from "../support/test";
+import { COMPUTER, expect, PIN, test } from "../support/test";
 
 test.use({ connectionLossExpected: true });
 
@@ -126,4 +126,99 @@ test("the chosen row looks the same with the mouse on it", async ({ pc, phone })
   const without = await background();
   await row.hover();
   expect(await background()).toBe(without);
+});
+
+test("the choice is still there after a reload, and nobody is chosen on the computer before", async ({
+  pc,
+  phone,
+  otherPhone,
+}) => {
+  await expect(pc.page.getByRole("radio", { name: phone.name })).toBeVisible();
+  await expect(pc.page.getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(pc.page.getByText("First choose who gets the files.")).toBeVisible();
+  await expect(chooseFiles(pc)).toBeDisabled();
+
+  await pc.sendTo(otherPhone.name, "Directly");
+  await expect(chooseFiles(pc)).toHaveAccessibleDescription(`To ${otherPhone.name}, directly`);
+  await pc.page.reload();
+  await expect(pc.page.getByRole("radio", { name: otherPhone.name })).toBeChecked();
+  await expect(pc.page.getByRole("radio", { name: "Directly" })).toBeChecked();
+});
+
+test("a device chosen before the computer listed it is still chosen after a reload", async ({
+  pc,
+  server,
+  newDevice,
+}) => {
+  // The introduction is faster than the next question to the computer. Here it surely is.
+  await pc.page.route("**/api/state", (route) => route.abort());
+  const guest = await newDevice("phone", "Guest");
+  await guest.pair(server.address, PIN);
+  const radio = pc.page.getByRole("radio", { name: "Guest" });
+  await radio.check();
+  await expect(pc.page.getByRole("radio", { name: "Directly" })).toHaveCount(0);
+  await pc.page.unroute("**/api/state");
+  await expect(pc.page.getByRole("radio", { name: "Through a computer" })).toBeChecked();
+  await pc.page.reload();
+  await expect(radio).toBeChecked();
+});
+
+test("after a reload a choice that can't be found again never becomes the computer", async ({
+  pc,
+  phone,
+  server,
+  newDevice,
+}) => {
+  const nobody = async (before: string) => {
+    await phone.page.reload();
+    await expect(
+      phone.page.getByText(`First choose who gets the files. It was ${before}`),
+    ).toBeVisible();
+    await expect(phone.page.getByRole("radio", { checked: true })).toHaveCount(0);
+    await expect(chooseFiles(phone)).toBeDisabled();
+  };
+  const guest = await newDevice("phone", "Guest");
+  await guest.pair(server.address, PIN);
+  await phone.sendTo("Guest");
+  const row = (await pc.openSettings()).getByRole("listitem", { name: "Guest" });
+  await row.getByRole("button", { name: "Forget" }).click();
+  await row.getByRole("button", { name: "Forget it?" }).click();
+  await expect(phone.page.getByText("Guest was removed from the list.")).toBeVisible();
+  await nobody("Guest");
+
+  // Two devices with one name: the direct entries can't be told apart after a reload.
+  for (let i = 0; i < 2; i++) await (await newDevice("phone", "Maria")).pair(server.address, PIN);
+  await phone.page.locator(".target", { hasText: "Online, direct" }).first().click();
+  await expect(chooseFiles(phone)).toBeEnabled();
+  await nobody("Maria");
+  await phone.sendTo(COMPUTER);
+  await expect(chooseFiles(phone)).toBeEnabled();
+});
+
+test("a device that was only there directly stays direct when the computer's entry fits it", async ({
+  phone,
+  otherPhone,
+  server,
+}) => {
+  // With two tabs, nobody can tell which one the computer means.
+  const tab = await otherPhone.page.context().newPage();
+  const tabId = new Promise<string>((resolve) => {
+    tab.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        const { type, id } = JSON.parse(String(payload));
+        if (type === "welcome") resolve(id);
+      }),
+    );
+  });
+  await tab.goto(server.address);
+  const direct = phone.page.locator(".target").filter({ hasText: "Online, direct" });
+  await expect(direct).toHaveCount(2);
+  const mark = `#${(await tabId).slice(0, 4).toUpperCase()}`;
+  await direct.filter({ hasNotText: mark }).click();
+  await expect(chooseFiles(phone)).toBeEnabled();
+  await tab.close();
+  await expect(direct).toHaveCount(0);
+  await expect(phone.page.getByRole("radio", { name: otherPhone.name })).toBeChecked();
+  await expect(phone.page.getByRole("radio", { name: "Directly" })).toBeChecked();
+  await expect(chooseFiles(phone)).toHaveAccessibleDescription(`To ${otherPhone.name}, directly`);
 });
