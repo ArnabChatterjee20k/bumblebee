@@ -94,18 +94,18 @@ fn prepare(folder: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn remembered() -> Option<PathBuf> {
-    let folder = fs::read_to_string(config_folder()?.join(MEMORY)).ok()?;
+    let folder = fs::read_to_string(settings()?.join(MEMORY)).ok()?;
     Some(folder.trim_end_matches('\n').into()).filter(|folder: &PathBuf| folder.is_absolute())
 }
 
 pub fn remember(folder: &Path) -> io::Result<()> {
-    let config = config_folder().ok_or(io::ErrorKind::NotFound)?;
+    let config = settings().ok_or(io::ErrorKind::NotFound)?;
     fs::create_dir_all(&config)?;
     fs::write(config.join(MEMORY), format!("{}\n", folder.display()))
 }
 
-/// Where this computer's own things are kept, whatever the save folder is.
-pub fn config_folder() -> Option<PathBuf> {
+/// Where bumblebee keeps what belongs to the person and not to one save folder.
+pub fn settings() -> Option<PathBuf> {
     let from = |name| {
         env::var_os(name)
             .filter(|v| !v.is_empty())

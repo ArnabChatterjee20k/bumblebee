@@ -54,8 +54,11 @@ To send something from the terminal:
 bumblebee send holiday/ report.pdf
 ```
 
-Open the address on the phone and download single files, or everything as one zip. If `bumblebee serve` is already running, stop it
-first or give `send` another folder with `--dir`.
+Open the address on the phone and download single files, or everything as one zip. The files are offered until you press Ctrl-C.
+
+If bumblebee is already running, just run `send` in a second terminal: the running one offers the files too, at the same address
+and with the same PIN, and devices that are already connected see them right away. That is the case when both use the same folder
+for received files; with another `--dir`, `send` starts a second bumblebee next to the first.
 
 Other phones can join too, and send to each other through the PC.
 
@@ -102,6 +105,9 @@ bumblebee introduce [--port <port>] [--bind <address>] [--trust-proxy]
 - `--tls`: encrypt, with a certificate made on this computer.
 - `--no-discovery`: don't announce this computer on the network.
 - `--no-qr`: don't print the QR code.
+
+When `send` uses a bumblebee that is already running, that one keeps its own port, PIN and name. `--tls` then only works if it was
+started with `--tls` too.
 
 `bumblebee help serve` has the rest.
 
