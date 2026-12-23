@@ -15,7 +15,6 @@ fn meta(path: impl Into<String>, size: u64) -> FileMeta {
 }
 
 /// Sends the first chunk of each file in one request.
-#[cfg_attr(windows, allow(dead_code))]
 fn send(store: &Store, id: &str, files: &[(u32, &[u8])]) -> Result<(), Error> {
     let mut body = Vec::new();
     for (file, data) in files {
