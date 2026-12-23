@@ -47,9 +47,12 @@ test("nothing waits on the computer that is there already", () => {
   expect(texts([], state(transfers, true), {})).toEqual([]);
 });
 
-test("an offer waits until it is answered", () => {
+test("an offer keeps its place after it was accepted, but no longer asks", () => {
   const offer = (status: string, direction = "receive") =>
     ({ id: status, status, direction, label: "a.txt", peer: { name: "Anna" } }) as DirectTransfer;
-  const offers = [offer("waiting"), offer("active"), offer("waiting", "send")];
-  expect(texts(offers, null, {})).toEqual(["Anna wants to send you a.txt"]);
+  const offers = [offer("waiting"), offer("active"), offer("declined"), offer("waiting", "send")];
+  expect(waitingFiles(offers, null, {})).toMatchObject([
+    { asks: true, text: "Anna wants to send you a.txt" },
+    { asks: false, text: "a.txt: Receiving. Keep this page open on both devices." },
+  ]);
 });

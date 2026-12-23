@@ -1,11 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ServerState, Transfer } from "./api";
 import type { DirectTransfer } from "./direct";
+import { directActive, directStatus } from "./direct-transfers";
 import type { Handled } from "./handled";
 import { senderName } from "./server-transfers";
 
-/** Files that wait for the person: to accept them, or to download them. */
-export type Waiting = { key: string; text: string } & (
+/**
+ * Files that wait for the person, to accept them or to download them. Once accepted they stay in
+ * their place and no longer ask for anything.
+ */
+export type Waiting = { key: string; text: string; asks: boolean } & (
   | { direct: DirectTransfer }
   | { ready: Transfer }
 );
@@ -19,10 +23,14 @@ export function waitingFiles(
   handled: Handled,
 ): Waiting[] {
   const offers = direct
-    .filter(({ direction, status }) => direction === "receive" && status === "waiting")
+    .filter(({ direction, status }) => direction === "receive" && status !== "declined")
     .map((transfer) => ({
       key: transfer.id,
-      text: `${transfer.peer.name} wants to send you ${transfer.label}`,
+      asks: transfer.status === "waiting",
+      text:
+        transfer.status === "waiting"
+          ? `${transfer.peer.name} wants to send you ${transfer.label}`
+          : `${transfer.label}: ${directStatus(transfer)}`,
       direct: transfer,
     }));
   if (!state) return offers;
@@ -31,6 +39,7 @@ export function waitingFiles(
     .sort((a, b) => b.created - a.created)
     .map((transfer) => ({
       key: transfer.id,
+      asks: true,
       text: sentYou(transfer, state),
       ready: transfer,
     }));
@@ -41,6 +50,18 @@ function isForPerson({ sender, recipient, complete }: Transfer, { me }: ServerSt
   // What the computer offers is already on it.
   const isOwn = sender === me.id || (sender === null && me.owner);
   return complete && !isOwn && recipient.kind !== "computer";
+}
+
+/** What has ended keeps its place until something new arrives, and then it does not come back. */
+export function useWithoutEnded(all: Waiting[]): Waiting[] {
+  const [moved, setMoved] = useState(new Set<string>());
+  const isNew = all.some(({ asks }) => asks);
+  const ended = all.filter((item) => "direct" in item && !directActive(item.direct));
+  const leaving = isNew ? ended.map(({ key }) => key).filter((key) => !moved.has(key)) : [];
+  useLayoutEffect(() => {
+    if (leaving.length > 0) setMoved(new Set([...moved, ...leaving]));
+  }, [leaving.join()]);
+  return all.filter(({ key }) => !moved.has(key));
 }
 
 /** How long nobody must have touched anything before the page may move. */
@@ -121,7 +142,8 @@ export function useIncoming(waiting: Waiting[]) {
     if (isNew && navigator.userActivation?.hasBeenActive) navigator.vibrate?.(200);
   }, [keys]);
 
-  const needsBar = waiting.length > 0 && (shown.length < waiting.length || !inView);
+  const asking = waiting.filter(({ asks }) => asks);
+  const needsBar = asking.length > 0 && (asking.some(({ key }) => !placed.has(key)) || !inView);
   const show = () => {
     place();
     // The new cards are there after the next drawing.

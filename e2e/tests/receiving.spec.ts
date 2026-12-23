@@ -1,5 +1,5 @@
 import type { Device } from "../support/device";
-import { makeFile, makeFiles } from "../support/files";
+import { CHUNK, makeFile, makeFiles } from "../support/files";
 import { expect, test } from "../support/test";
 
 const forYou = ({ page }: Device) => page.getByRole("region", { name: "For you" });
@@ -114,4 +114,50 @@ test("the keyboard stays where it was after Not now", async ({ phone, otherPhone
   await expect(forYou(otherPhone)).toBeFocused();
   await forYou(otherPhone).getByRole("button", { name: "Not now" }).press("Enter");
   await expect(otherPhone.page.getByRole("region", { name: "Transfers" })).toBeFocused();
+});
+
+test("after Accept the progress and the end are where the button was", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const { page } = otherPhone;
+  await page.setViewportSize({ width: 360, height: 640 });
+  await phone.stallDirectAfter(CHUNK * 3.5);
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "beach.mp4", CHUNK * 6));
+  const top = forYou(otherPhone);
+  const downloading = page.waitForEvent("download");
+  await top.getByRole("button", { name: "Accept" }).click();
+  await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
+  await expect(top.getByText("Keep this page open")).toBeInViewport({ ratio: 1 });
+  // It no longer waits for the person.
+  await expect(page).toHaveTitle("bumblebee");
+  await expect(otherPhone.transfer("beach.mp4")).toHaveCount(1);
+  await phone.letDirectGoOn();
+  await downloading;
+  await expect(top.getByText("In this phone’s Downloads")).toBeInViewport({ ratio: 1 });
+
+  // Something new takes its place, and it does not come back afterwards.
+  await phone.chooseFiles(await makeFile(scratch, "sunset.mp4", 1000));
+  await expect(top.getByRole("listitem")).toHaveCount(1);
+  await expect(top).toContainText("wants to send you sunset.mp4");
+  await top.getByRole("button", { name: "Decline" }).click();
+  await expect(top).toHaveCount(0);
+  await expect(otherPhone.transfer("beach.mp4")).toContainText("In this phone’s Downloads");
+});
+
+test("what was received stays at the top until it is removed", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
+  await otherPhone.accept("beach.mp4");
+  const top = forYou(otherPhone);
+  await expect(top).toContainText("In this phone’s Downloads");
+  await top.getByRole("button", { name: "Remove from list" }).click();
+  await expect(otherPhone.transfer("beach.mp4")).toHaveCount(0);
+  await expect(top).toHaveCount(0);
 });

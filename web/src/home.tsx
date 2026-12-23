@@ -6,7 +6,7 @@ import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus, UnfinishedSendCard } from "./direct-transfers";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
-import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
+import { sentYou, useIncoming, useWithoutEnded, type Waiting, waitingFiles } from "./incoming";
 import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
@@ -54,10 +54,13 @@ export function Home(props: {
   }, [isSending]);
 
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
-  const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
+  const waiting = useWithoutEnded(
+    waitingFiles(direct.state.transfers, session?.state ?? null, handled),
+  );
+  const asking = waiting.filter(({ asks }) => asks);
   const incoming = useIncoming(waiting);
   const directSends = useDirectSends(direct, session?.state ?? null);
-  const title = waiting[0] ? `(${waiting.length}) ${waiting[0].text}` : "bumblebee";
+  const title = asking[0] ? `(${asking.length}) ${asking[0].text}` : "bumblebee";
   useEffect(() => {
     document.title = title;
     return () => {
@@ -68,9 +71,9 @@ export function Home(props: {
   const close = () => setOpen(null);
   return (
     <>
-      {incoming.bar && waiting[0] && (
+      {incoming.bar && asking[0] && (
         <button type="button" class="waiting-bar" onClick={incoming.bar}>
-          <span class="untrusted">{waiting[0].text}</span>
+          <span class="untrusted">{asking[0].text}</span>
           <strong>Show</strong>
         </button>
       )}
