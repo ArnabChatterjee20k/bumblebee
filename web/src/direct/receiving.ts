@@ -54,7 +54,8 @@ export class Receiving extends Session {
 
   /** Shows the offer and what of it is already here. */
   async ask(control: ControlStream): Promise<void> {
-    this.numberMissing = control.checkNumber === null;
+    this.checkNumber = control.checkNumber;
+    this.numberMissing = this.checkNumber === null;
     this.earlier = this.store.transfer(this.id).catch(() => null);
     this.background(
       this.findMissing().then((missing) => {
@@ -68,13 +69,14 @@ export class Receiving extends Session {
 
   /** The same sender is back, after the offer was accepted earlier. A new try has a new key. */
   async continue(control: ControlStream, newKey?: ReconnectKey): Promise<void> {
+    this.checkNumber = control.checkNumber;
     if (newKey) {
       this.control?.send({ type: "cancel" }); // to the earlier try, if it is on another tab
       this.reconnectKey = newKey;
     }
     if (this.stage === "saving" || this.stage === "done") {
       // The sender forgets the earlier key once it hears the answer. Saving goes on without this.
-      await this.store.changeKey(this.id, this.reconnectKey, this.owner).catch(() => {});
+      await this.store.changeKey(this.id, this.keyRecord, this.owner).catch(() => {});
       control.send(await this.acceptance(control, []));
       if (this.status === "saving") {
         await this.converse(control);
@@ -154,7 +156,7 @@ export class Receiving extends Session {
     // First take over, then look: from now on nobody else deletes what is here.
     await this.store.putTransfer({
       id: this.id,
-      reconnect: this.reconnectKey,
+      ...this.keyRecord,
       owner: this.owner,
       updated: Date.now(),
       downloaded: false,
@@ -188,6 +190,10 @@ export class Receiving extends Session {
     if (this.paused) control.send({ type: "pause" });
     if (this.folder) for (const file of this.files.keys()) this.saveIfComplete(file);
     if (this.remaining.size === 0) this.allStored();
+  }
+
+  private get keyRecord() {
+    return { reconnect: this.reconnectKey, checkNumber: this.checkNumber };
   }
 
   private async acceptance(control: ControlStream, missing: Missing): Promise<Control> {

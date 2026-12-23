@@ -88,7 +88,8 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
       {numberMissing && directActive(transfer) && (
         <p class="check-number">
           No check number: {peer.name} did not take part in making one. Its page may be from an
-          earlier version, or someone may be in between. Reload the page on both devices to compare.
+          earlier version, or someone may be in between. Reload the page on both devices and send
+          again. If it is still missing then, don’t accept.
         </p>
       )}
       {sending && status === "pinNeeded" && (
