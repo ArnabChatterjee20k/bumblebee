@@ -40,6 +40,8 @@ export class DirectMode extends Observable implements Direct {
     onSignal: (from, data) => this.receiveSignal(from, data as Signal),
   });
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
+  /** Cancelled and no longer in the list, but the other device doesn't know yet. */
+  private readonly removed: Sending[] = [];
   /** Those who wait to hear that a device knows a key. */
   private readonly asked = new Set<(tag: string, from: string) => void>();
   private tabs: Tabs | null = null;
@@ -207,7 +209,10 @@ export class DirectMode extends Observable implements Direct {
     this.hide(transfer);
     if (transfer instanceof Receiving)
       await transfer.dismiss((owner) => this.isBusyElsewhere(owner));
-    else transfer.cancel();
+    else {
+      transfer.cancel();
+      if (transfer.searchTag) this.removed.push(transfer);
+    }
   }
 
   private async isBusyElsewhere(owner: string): Promise<boolean> {
@@ -268,10 +273,13 @@ export class DirectMode extends Observable implements Direct {
     }
   }
 
+  private get sendings(): Sending[] {
+    return [...this.transfers.filter((t) => t instanceof Sending), ...this.removed];
+  }
+
   private lookForLost(): void {
-    for (const transfer of this.transfers) {
-      if (!(transfer instanceof Sending) || !transfer.searchTag) continue;
-      if (this.seeking.has(transfer)) continue;
+    for (const transfer of this.sendings) {
+      if (!transfer.searchTag || this.seeking.has(transfer)) continue;
       for (const { id } of this.introducer.peers) {
         this.sendSignal(id, { looking: transfer.searchTag });
       }
@@ -280,8 +288,8 @@ export class DirectMode extends Observable implements Direct {
 
   private found(tag: string, peer: IntroducedPeer): void {
     for (const answered of this.asked) answered(tag, peer.id);
-    const sending = this.transfers.find((t) => t instanceof Sending && t.searchTag === tag);
-    if (!(sending instanceof Sending) || this.seeking.has(sending)) return;
+    const sending = this.sendings.find(({ searchTag }) => searchTag === tag);
+    if (!sending || this.seeking.has(sending)) return;
     this.seeking.add(sending);
     this.connect(sending, peer);
   }

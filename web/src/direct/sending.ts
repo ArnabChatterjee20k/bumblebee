@@ -24,6 +24,8 @@ export class Sending extends Session {
   /** From an earlier try. It proves that this is the same device. */
   private earlierKey: ReconnectKey | null = null;
   private accepted = false;
+  /** Ended while the connection was lost, so the other device still waits. */
+  private untold = false;
   private givingUp: ReturnType<typeof setTimeout> | undefined;
   private chunks: ChunkSender | null = null;
   /** What the receiver already had when this connection opened. */
@@ -44,7 +46,7 @@ export class Sending extends Session {
 
   /** Set while the other device should be looked for. */
   get searchTag(): string | null {
-    return this.stage === "reconnecting" ? this.reconnectKey.tag : null;
+    return this.stage === "reconnecting" || this.untold ? this.reconnectKey.tag : null;
   }
 
   /** The other device knows this key from an earlier try at the same files. */
@@ -53,8 +55,7 @@ export class Sending extends Session {
   }
 
   async attach(control: ControlStream): Promise<void> {
-    if (this.ended) {
-      control.send({ type: "cancel" });
+    if (this.ended && !this.untold) {
       control.close();
       return;
     }
@@ -67,6 +68,12 @@ export class Sending extends Session {
     // Kept before it is told, so the other device never knows a key that is lost here.
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
     control.send({ type: "offer", device, transfer, label, files, reconnect, proof });
+    if (this.ended) {
+      control.send({ type: "cancel" });
+      control.close();
+      this.untold = false;
+      return;
+    }
     this.setStage("waiting");
     await this.converse(control);
   }
@@ -130,6 +137,7 @@ export class Sending extends Session {
   protected override end(stage: End, message?: string): void {
     // Otherwise it can go on later, from what the other device has.
     if (stage === "done") this.forget(this.reconnectKey, this.earlierKey);
+    this.untold = this.stage === "reconnecting" && this.accepted;
     super.end(stage, message);
   }
 
