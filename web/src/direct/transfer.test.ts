@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { beforeEach, expect, test, vi } from "vitest";
 import { CHUNK_SIZE, encodeFrame, fileListHash } from "../chunk";
+import { zip } from "../zip";
 import { WINDOW } from "./chunk-sender";
 import { ControlStream } from "./link";
 import type { Offer, ReconnectKey } from "./messages";
@@ -581,6 +582,17 @@ test.each(Array.from({ length: Number(process.env.SEEDS ?? 10) }, (_, i) => i))(
           true,
         );
       }
-    } else expect(downloads).toHaveLength(1);
+      return;
+    }
+    expect(downloads).toHaveLength(1);
+    const whole = files.map(({ path, file }) => ({
+      path,
+      modified: file.lastModified,
+      content: file,
+    }));
+    const expected = files.length === 1 ? (files[0]?.file as File) : await zip(whole);
+    expect(await same(downloads[0]?.content, new Uint8Array(await expected.arrayBuffer()))).toBe(
+      true,
+    );
   },
 );
