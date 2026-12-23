@@ -38,15 +38,16 @@ bumblebee serve
 The first time, it asks where received files should be saved:
 
 ```
-Where should received files be saved? [~/Downloads/bumblebee]
+Where should received files be saved?
+Press Enter to use ~/Downloads/bumblebee, or type another folder:
 ```
 
-Press Enter, or type another folder. It remembers your answer and shows it on every later start; `bumblebee serve --dir <folder>`
+It remembers your answer and shows it on every later start; `bumblebee serve --dir <folder>`
 changes it. The phone is never asked: what it sends to the computer goes into this folder.
 
 Scan the QR code with the phone, or open the address and type the PIN; both are in the terminal. Choose files or a folder and
 send them to the computer. The terminal also prints a link for the PC's own browser, where you can send to the phone,
-change the PIN and see what arrived.
+change the PIN and see what arrived. If the QR code is missing, the window is too small for it.
 
 To send something from the terminal:
 
