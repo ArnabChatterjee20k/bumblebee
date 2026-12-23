@@ -130,7 +130,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     let store = match Store::open(&dir) {
         Err(Error::AlreadyRunning(_)) if sending => match hand_over(&args, &dir, offered).await? {
             Handed::Finished => return Ok(()),
-            Handed::Free(store) => store,
+            Handed::Free(store) => *store,
         },
         opened => opened.map_err(|error| cannot_open(error, &dir))?,
     };
@@ -221,7 +221,7 @@ enum Handed {
     /// Someone else offered the files until now.
     Finished,
     /// The other bumblebee stopped just now, so this one can do it.
-    Free(Store),
+    Free(Box<Store>),
 }
 
 /// Has the bumblebee that already runs for this folder offer the files, until Ctrl-C.
@@ -233,7 +233,7 @@ async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow:
             break handed;
         }
         match Store::open(dir) {
-            Ok(store) => return Ok(Handed::Free(store)),
+            Ok(store) => return Ok(Handed::Free(Box::new(store))),
             Err(Error::AlreadyRunning(_)) if Instant::now() < give_up => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
