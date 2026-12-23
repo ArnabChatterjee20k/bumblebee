@@ -20,7 +20,7 @@ const listed = () =>
 /** Why this computer can't pretend to be a Wi-Fi, or null when it can. */
 export function whyNoWifi(): string | null {
   if (process.platform !== "linux") return "it needs Linux";
-  if (process.getuid?.() !== 0) return "it needs root, for example with sudo -E";
+  if (process.getuid?.() !== 0) return "it needs root; AGENTS.md has the command";
   const name = `${PREFIX}-${process.pid}-try`;
   try {
     run("ip", "netns", "add", name);
