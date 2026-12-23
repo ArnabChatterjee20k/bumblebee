@@ -36,9 +36,13 @@ export class Bumblebee {
   }
 
   /** Starts it and waits until it is ready. `configDir` keeps it away from the person's own settings. */
-  static async start(args: string[], configDir: string): Promise<Bumblebee> {
+  static async start(
+    args: string[],
+    configDir: string,
+    settings: Record<string, string> = {},
+  ): Promise<Bumblebee> {
     const child = spawn(findBinary(), args, {
-      env: { ...process.env, BUMBLEBEE_CONFIG_DIR: configDir },
+      env: { ...process.env, ...settings, BUMBLEBEE_CONFIG_DIR: configDir },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const bumblebee = new Bumblebee(child);
