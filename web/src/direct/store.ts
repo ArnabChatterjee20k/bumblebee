@@ -28,6 +28,14 @@ export interface TransferRecord {
   folder?: FileSystemDirectoryHandle;
 }
 
+/** Where a file is in the chosen folder. */
+interface Place {
+  file: number;
+  path: string;
+  /** Its name was taken, but it is not written yet. */
+  unfinished?: boolean;
+}
+
 /** What has arrived: whole files with their place in the folder, and chunks by file. */
 export interface Arrived {
   saved: Map<number, string>;
@@ -97,9 +105,7 @@ export class Store {
   }
 
   async arrived(id: string): Promise<Arrived> {
-    const places = await this.read<{ file: number; path: string }[]>("saved", (s) =>
-      s.getAll(within(id)),
-    );
+    const places = await this.places(id);
     const keys = await this.read("chunks", (s) => s.getAllKeys(within(id)));
     const chunks = new Map<number, Set<number>>();
     for (const [, file, chunk] of keys as [string, number, number][]) {
@@ -108,7 +114,8 @@ export class Store {
       else chunks.set(file, new Set([chunk]));
     }
     // An earlier version stored only `true`. Without a place those files are fetched again.
-    const saved = new Map(places.filter(({ path }) => path).map(({ file, path }) => [file, path]));
+    const finished = places.filter(({ path, unfinished }) => path && !unfinished);
+    const saved = new Map(finished.map(({ file, path }) => [file, path]));
     return { saved, chunks };
   }
 
@@ -123,6 +130,21 @@ export class Store {
   /** Refers to the stored chunks without loading them. */
   async file(id: string, file: number): Promise<Blob> {
     return new Blob(await this.read<Blob[]>("chunks", (s) => s.getAll(within(id, file))));
+  }
+
+  /** Files whose name was taken in the folder, but which nobody finished. */
+  async unfinished(id: string): Promise<Place[]> {
+    return (await this.places(id)).filter(({ unfinished }) => unfinished);
+  }
+
+  markUnfinished(id: string, file: number, path: string, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store) => {
+      store("saved").put({ file, path, unfinished: true }, [id, file]);
+    });
+  }
+
+  forgetPlace(id: string, file: number): Promise<void> {
+    return this.write(["saved"], (store) => store("saved").delete([id, file]));
   }
 
   /** The file is safe in the chosen folder, so its chunks can go. */
@@ -156,6 +178,10 @@ export class Store {
       (r) => !r.used && now - r.created > UNUSED_ROOM_AFTER,
     );
     await this.deleteRooms(unused.map((r) => r.room));
+  }
+
+  private places(id: string): Promise<Place[]> {
+    return this.read("saved", (s) => s.getAll(within(id)));
   }
 
   private open(): Promise<IDBDatabase> {

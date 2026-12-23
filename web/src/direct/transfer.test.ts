@@ -6,10 +6,11 @@ import { WINDOW } from "./chunk-sender";
 import { ControlStream } from "./link";
 import type { Offer, ReconnectKey } from "./messages";
 import { Receiving } from "./receiving";
+import { removeUnfinished, whileSaving } from "./save";
 import { Sending } from "./sending";
 import type { Session } from "./session";
 import { Store, type TransferRecord } from "./store";
-import { FakeFolder, FakeLink, pause } from "./testing";
+import { FakeFolder, FakeLink, FakeLocks, pause } from "./testing";
 
 const DEVICE = "d".repeat(32);
 const peer = { id: "p", name: "Pixel" };
@@ -24,6 +25,7 @@ let databases = 0;
 beforeEach(() => {
   store = new Store(`test${++databases}`);
   downloads = [];
+  vi.stubGlobal("navigator", { locks: new FakeLocks() });
 });
 
 const file = (path: string, content: BlobPart) => ({
@@ -426,6 +428,41 @@ test("two tabs that save into different folders both end up with everything", as
   await reaches(first.receiving, "done");
   expect([...folders[0].files.keys()].sort()).toEqual(["big", "small"]);
   expect(folders[0].files.get("big")?.size).toBe(3 * CHUNK_SIZE);
+});
+
+test("a page closed while saving leaves no empty file once the folder is chosen again", async () => {
+  const files = [file("one", "1"), file("two", "22")];
+  const folder = new FakeFolder();
+  folder.closeWhileWriting = "two";
+  const old = await connect(await makeSending(files));
+  await old.receiving.accept(folder.handle);
+  await until(() => folder.files.has("two"));
+  await until(() => folder.files.get("one")?.size === 1);
+  expect(await folder.contents()).toEqual({ one: "1", two: "" });
+  old.links[0].cut();
+
+  vi.stubGlobal("navigator", { locks: new FakeLocks() });
+  folder.closeWhileWriting = null;
+  const again = await connect(await makeSending(files));
+  await again.receiving.accept(folder.handle);
+  await reaches(again.receiving, "done");
+  expect(await folder.contents()).toEqual({ one: "1", two: "22" });
+});
+
+test("a file that is still being saved is never taken for unfinished", async () => {
+  const folder = new FakeFolder();
+  const record = { reconnect: { tag: "", secret: "" }, updated: 0, downloaded: false };
+  await store.takeOver({ ...record, id: "t", owner: "me" }, null);
+  await store.markUnfinished("t", 0, "empty", "me");
+  await store.markUnfinished("t", 1, "written", "me");
+  folder.files.set("empty", new Blob([]));
+  folder.files.set("written", new Blob(["text"]));
+
+  await whileSaving("t", () => removeUnfinished(store, "t", folder.handle));
+  expect([...folder.files.keys()]).toEqual(["empty", "written"]);
+  await removeUnfinished(store, "t", folder.handle);
+  expect([...folder.files.keys()]).toEqual(["written"]);
+  expect(await store.unfinished("t")).toEqual([]);
 });
 
 // As in two tabs: the page of the first try does not know of the second.

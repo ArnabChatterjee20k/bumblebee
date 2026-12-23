@@ -5,7 +5,7 @@ import type { ControlStream } from "./link";
 import type { ReconnectKey } from "./messages";
 import { type Control, type Missing, missingBytes, type Offer, ProtocolError } from "./messages";
 import { randomId } from "./random";
-import { cleanPath, FolderSaver, FreeNames } from "./save";
+import { cleanPath, FolderSaver, FreeNames, removeUnfinished, whileSaving } from "./save";
 import { prove, Session } from "./session";
 import type { Store, TransferRecord } from "./store";
 
@@ -139,6 +139,10 @@ export class Receiving extends Session {
     const earlier = await this.store.transfer(this.id);
     const root = this.folder?.root;
     const sameFolder = !root || (earlier?.folder && (await root.isSameEntry(earlier.folder)));
+    if (earlier?.folder) {
+      const allowed = root && sameFolder ? root : earlier.folder;
+      await removeUnfinished(this.store, this.id, allowed);
+    }
     // First take over, then look: from now on nobody else deletes what is here.
     const record = {
       id: this.id,
@@ -288,9 +292,15 @@ export class Receiving extends Session {
       while (!this.ended) {
         const file = this.toSave.shift();
         const path = file !== undefined && this.files[file]?.path;
-        if (!path) return;
-        const place = (await this.folder?.save(path, await this.arrivedFile(file))) ?? "";
-        await this.store.markSaved(this.id, file, place, this.owner);
+        const { folder } = this;
+        if (!path || !folder) return;
+        const content = await this.arrivedFile(file);
+        await whileSaving(this.id, async () => {
+          const place = await folder.save(path, content, (place) =>
+            this.store.markUnfinished(this.id, file, place, this.owner),
+          );
+          await this.store.markSaved(this.id, file, place, this.owner);
+        });
       }
     } catch (error) {
       this.fail(error);

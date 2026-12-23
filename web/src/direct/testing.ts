@@ -83,6 +83,8 @@ export class FakeFolder {
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
   writeError: Error | null = null;
+  /** Writing the file of this name never ends, as when the page is closed. */
+  closeWhileWriting: string | null = null;
 
   constructor(private readonly top?: FakeFolder) {}
 
@@ -116,14 +118,18 @@ export class FakeFolder {
     return {
       name,
       getFile: async () => this.files.get(name),
-      createWritable: async () => ({
-        write: async (content: Blob) => {
-          const error = this.writeError ?? this.top?.writeError;
-          if (error) throw error;
-          this.files.set(name, content);
-        },
-        close: async () => {},
-      }),
+      createWritable: async () => {
+        return {
+          write: async (content: Blob) => {
+            const top = this.top ?? this;
+            if (top.writeError) throw top.writeError;
+            if (top.closeWhileWriting === name) await new Promise(() => {});
+            this.files.set(name, content);
+          },
+          close: async () => {},
+          abort: async () => {},
+        };
+      },
     };
   }
 
@@ -314,5 +320,25 @@ class FakeChannel {
     if (other?.readyState !== "open") return;
     other.readyState = "closed";
     setImmediate(() => other.onclose());
+  }
+}
+
+/** Give `{ locks: new FakeLocks() }` to `vi.stubGlobal("navigator", …)`. A new one: all pages closed. */
+export class FakeLocks {
+  private readonly held = new Map<string, number>();
+
+  async request(
+    name: string,
+    options: { mode?: "shared"; ifAvailable?: boolean },
+    work: (lock: object | null) => Promise<void>,
+  ): Promise<void> {
+    const count = this.held.get(name) ?? 0;
+    if (options.ifAvailable && count > 0) return work(null);
+    this.held.set(name, count + 1);
+    try {
+      await work({});
+    } finally {
+      this.held.set(name, (this.held.get(name) ?? 1) - 1);
+    }
   }
 }

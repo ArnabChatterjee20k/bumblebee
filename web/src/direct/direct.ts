@@ -8,7 +8,7 @@ import { MAX_FILES, type Offer, type ReconnectKey } from "./messages";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
 import { type Download, Receiving } from "./receiving";
-import { download } from "./save";
+import { download, removeUnfinished } from "./save";
 import { Sending } from "./sending";
 import { prove } from "./session";
 import { Store } from "./store";
@@ -80,6 +80,7 @@ export class DirectMode extends Observable implements Direct {
     this.store
       .cleanUp()
       .then(() => this.loadRooms())
+      .then(() => void this.tidyFolders().catch(() => {}))
       .catch(() => {}) // without storage, devices nearby still work
       .finally(() => {
         if (this.look !== undefined) this.introducer.connect();
@@ -394,6 +395,13 @@ export class DirectMode extends Observable implements Direct {
       const known = this.connections.get(signal.connection);
       if (known?.peer === from) known.connection.receive(signal);
       else if (!known && "description" in signal) this.answer(peer, signal.connection, signal);
+    }
+  }
+
+  /** After a reload the browser often still allows the folder, so nobody has to find empty files. */
+  private async tidyFolders(): Promise<void> {
+    for (const { id, folder } of await this.store.transfers()) {
+      if (folder) await removeUnfinished(this.store, id, folder);
     }
   }
 

@@ -1,3 +1,5 @@
+import type { Store } from "./store";
+
 /** Leaves room for a " (123)" under the 255-byte limit most file systems have. */
 const MAX_COMPONENT = 240;
 const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³])\s*(\.|$)/i;
@@ -68,41 +70,72 @@ export class FolderSaver {
   /** Whether a file that was saved here earlier is still here, and whole. */
   async has(place: string, size: number): Promise<boolean> {
     try {
-      const names = place.split("/");
-      let folder = this.root;
-      for (const name of names.slice(0, -1)) folder = await folder.getDirectoryHandle(name);
-      const handle = await folder.getFileHandle(names.at(-1) ?? "");
+      const { folder, name } = await this.find(place);
+      const handle = await folder.getFileHandle(name);
       return (await handle.getFile()).size === size;
     } catch {
       return false;
     }
   }
 
-  /** Returns the place in the folder where the file is now. */
-  async save(path: string, content: Blob): Promise<string> {
+  /** Deletes what a page that was closed left behind. False when that is not possible now. */
+  async removeEmpty(place: string): Promise<boolean> {
+    try {
+      const { folder, name } = await this.find(place);
+      const { size } = await (await folder.getFileHandle(name)).getFile();
+      if (size === 0) await folder.removeEntry(name);
+      return true;
+    } catch (error) {
+      return error instanceof DOMException && error.name === "NotFoundError";
+    }
+  }
+
+  /**
+   * Calls `onName` with the place before there is a file, and returns it when the file is whole.
+   * The browser shows an empty file in between.
+   */
+  async save(
+    path: string,
+    content: Blob,
+    onName: (place: string) => Promise<void>,
+  ): Promise<string> {
     const cleaned = cleanPath(path);
     const slash = cleaned.lastIndexOf("/");
     // One at a time, so two files cannot find the same name free.
     const created = this.last.then(async () => {
       const parent = await this.folder(cleaned.slice(0, Math.max(0, slash)));
-      return { place: parent.place, ...(await this.createFile(parent.handle, cleaned)) };
+      const name = await this.freeName(parent.handle, cleaned);
+      const place = parent.place + name;
+      await onName(place);
+      const file = await parent.handle.getFileHandle(name, { create: true });
+      return { folder: parent.handle, place, file };
     });
     this.last = created.catch(() => {});
     const { place, folder, file } = await created;
+    let writable: FileSystemWritableFileStream | undefined;
     try {
-      const writable = await file.createWritable();
+      writable = await file.createWritable();
       await writable.write(content);
       await writable.close();
       const { size } = await file.getFile();
       if (size !== content.size) throw new Error(`“${path}” could not be saved completely.`);
-      return place + file.name;
+      return place;
     } catch (error) {
+      await writable?.abort().catch(() => {}); // or the browser keeps the file locked
       await folder.removeEntry(file.name).catch(() => {});
       throw error;
     }
   }
 
-  private async createFile(folder: FileSystemDirectoryHandle, path: string) {
+  private async find(place: string) {
+    const names = place.split("/");
+    const name = names.pop() ?? "";
+    let folder = this.root;
+    for (const part of names) folder = await folder.getDirectoryHandle(part);
+    return { folder, name };
+  }
+
+  private async freeName(folder: FileSystemDirectoryHandle, path: string): Promise<string> {
     while (true) {
       const free = this.names.take(path);
       let name = free.slice(free.lastIndexOf("/") + 1);
@@ -112,7 +145,7 @@ export class FolderSaver {
         name = `${name}_`;
         taken = await exists(folder, name);
       }
-      if (!taken) return { folder, file: await folder.getFileHandle(name, { create: true }) };
+      if (!taken) return name;
     }
   }
 
@@ -152,6 +185,33 @@ async function exists(
     if (kind === "TypeMismatchError") return true;
     throw error;
   }
+}
+
+/** Every page that can choose a folder has locks. They end when the page is closed. */
+const lockOf = (transfer: string) => `bumblebee-saving-${transfer}`;
+
+/** Keeps other tabs from taking the file for one that nobody finishes. */
+export function whileSaving(transfer: string, save: () => Promise<void>): Promise<void> {
+  if (!navigator.locks) return save();
+  return navigator.locks.request(lockOf(transfer), { mode: "shared" }, save);
+}
+
+/**
+ * Deletes empty files that a page left in the folder when it was closed while saving. Does nothing
+ * while any page still saves this transfer, because its file could be finished in this moment.
+ */
+export async function removeUnfinished(
+  store: Store,
+  id: string,
+  folder: FileSystemDirectoryHandle,
+): Promise<void> {
+  await navigator.locks?.request(lockOf(id), { ifAvailable: true }, async (lock) => {
+    if (!lock) return;
+    const saver = new FolderSaver(folder);
+    for (const { file, path } of await store.unfinished(id)) {
+      if (await saver.removeEmpty(path)) await store.forgetPlace(id, file);
+    }
+  });
 }
 
 /** Hands the content to the browser's downloads. Call the result once it is surely copied. */
