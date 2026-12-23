@@ -8,6 +8,7 @@ import {
   earlierChoice,
   findEarlier,
   follow,
+  goesDirectly,
   listTargets,
   rememberChoice,
 } from "./targets";
@@ -96,7 +97,8 @@ test("a chosen peer that goes away stays chosen, and is found when it is back", 
 
   const back = follow(gone.choice, listTargets(null, [peer("b2", "Bob"), anna, peer("c", "Cem")]));
   expect(back.ready).toBe(true);
-  expect(back.choice).toMatchObject({ target: { peerId: "b2" }, direct: true });
+  expect(back.choice.target.peerId).toBe("b2");
+  expect(goesDirectly(back.choice)).toBe(true);
   expect(back.targets).toHaveLength(3);
 });
 
@@ -115,10 +117,12 @@ test("through the computer needs no open page, and never becomes direct", () => 
   expect(away).toMatchObject({ ready: true, choice: { direct: false } });
 });
 
-test("a device chosen before the server listed it stays direct", () => {
+test("nobody chose the direct way for a device that was tapped before the computer listed it", () => {
   const early = pick(listTargets(state(), [peer("p1", "Ravi")]), "Ravi");
   const listed = follow(early, listTargets(state(device("d1", "Ravi")), [peer("p1", "Ravi")]));
-  expect(listed).toMatchObject({ ready: true, choice: { direct: true, target: { peerId: "p1" } } });
+  expect(goesDirectly(early)).toBe(true);
+  expect(listed).toMatchObject({ ready: true, choice: { target: { peerId: "p1" } } });
+  expect(goesDirectly(listed.choice)).toBe(false);
   expect(listed.targets).toHaveLength(3);
 });
 
@@ -152,7 +156,7 @@ test("a device that left before the computer listed it is removed until it is li
   const early = pick(listTargets(state(), [peer("p1", "Ravi")]), "Ravi");
   expect(follow(early, listTargets(state(), []), true).removed).toBe(true);
   const listed = follow(early, listTargets(state(device("d1", "Ravi", false)), []), true);
-  expect(listed).toMatchObject({ removed: false, ready: false, choice: { direct: true } });
+  expect(listed).toMatchObject({ removed: false, ready: true, choice: { direct: false } });
 });
 
 test("a default that was forgotten makes room for the next default", () => {
