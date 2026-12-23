@@ -298,6 +298,18 @@ export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean
   return names(chosen) === names(stored);
 }
 
+/** What people see of a file that someone else is sending. */
+export function arrivingStatus(transfer: Transfer, state: ServerState): string {
+  const sender = state.devices.find(({ id }) => id === transfer.sender);
+  // All of it is here, and the computer is putting it together.
+  if (transfer.sending || transfer.received === transfer.size) return "On its way…";
+  if (!sender) return "Stopped. The device that sent it was removed.";
+  if (!sender.online) {
+    return `${sender.name} is not here right now. It can go on where it stopped when it’s back.`;
+  }
+  return `Paused. To go on, continue it on ${sender.name}.`;
+}
+
 /** Taps on a link must reach the browser before the link moves elsewhere on the page. */
 const afterTap = (act: () => void) => () => void setTimeout(act);
 
@@ -356,7 +368,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
       .then(() => session.refresh())
       .catch((error) => setProblem(errorText(error)));
   const status = () => {
-    if (!transfer.complete) return "On its way…";
+    if (!transfer.complete) return arrivingStatus(transfer, state);
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
     if (!downloaded) return "Ready to download";
     const place = `In ${downloadsPlace()}`;
@@ -376,7 +388,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
       progress={
         transfer.complete
           ? null
-          : { done: transfer.received, size: transfer.size, speed: 0, moving: true }
+          : { done: transfer.received, size: transfer.size, speed: 0, moving: transfer.sending }
       }
     >
       <div class="actions">

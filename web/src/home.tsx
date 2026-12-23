@@ -11,7 +11,13 @@ import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
 import { SendPanel } from "./send-panel";
-import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
+import {
+  arrivingStatus,
+  ReadyCard,
+  ServerTransferCard,
+  UploadCard,
+  uploadStatus,
+} from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
@@ -243,7 +249,7 @@ function Transfers(props: {
       if (transfer.sender === state.me.id) continue;
       // As it was at the top of the page, so that moving it is no news.
       const arrived = handled[id] ? sentYou(transfer, state) : `${label}: ready`;
-      spoken.set(id, complete ? arrived : `${label}: on its way`);
+      spoken.set(id, complete ? arrived : `${label}: ${arrivingStatus(transfer, state)}`);
     }
   }
 

@@ -28,6 +28,8 @@ export interface Transfer {
   received: number;
   complete: boolean;
   created: number;
+  /** The sender is sending it right now. */
+  sending: boolean;
 }
 
 export interface ServerState {

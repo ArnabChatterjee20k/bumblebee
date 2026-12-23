@@ -331,3 +331,22 @@ test("a phone that was disconnected learns that its files wait", async ({ pc, ph
   await phone.page.getByRole("button", { name: "Connect" }).click();
   await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
 });
+
+test("the computer says when a transfer stands still, and why", async ({ pc, phone, scratch }) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const card = pc.transfer("film.mp4");
+  await expect(card).toContainText("On its way…");
+  await isHalfWay(stored);
+  const sent = phone.transfer("film.mp4");
+  await sent.getByRole("button", { name: "Pause" }).click();
+  await expect(card).toContainText(`Paused. To go on, continue it on ${phone.name}.`);
+  await sent.getByRole("button", { name: "Resume" }).click();
+  await expect(card).toContainText("On its way…");
+  await sent.getByRole("button", { name: "Pause" }).click();
+  await phone.leave();
+  await expect(card).toContainText(`${phone.name} is not here right now.`, { timeout: 40_000 });
+});

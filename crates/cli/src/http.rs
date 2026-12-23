@@ -27,6 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::arriving::{Arriving, Running};
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::Download;
@@ -69,6 +70,7 @@ pub struct Server {
     owner_token: String,
     wrong_pins: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
+    arriving: Arc<Arriving>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     introductions: Arc<Introductions>,
@@ -111,6 +113,7 @@ impl Server {
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
             last_seen: Mutex::default(),
+            arriving: Arc::default(),
             zips: Mutex::default(),
             introductions: Introductions::new(true),
         }))
@@ -213,6 +216,13 @@ impl Server {
         DeviceInfo { device, online }
     }
 
+    fn describe_transfer(&self, transfer: Transfer) -> TransferInfo {
+        let sender = transfer.sender.as_deref();
+        let sending = !transfer.complete
+            && sender.is_some_and(|sender| self.arriving.is_sending(sender, &transfer.id));
+        TransferInfo { transfer, sending }
+    }
+
     /// The transfer, if this device may know about it.
     fn visible(&self, device: &Device, transfer: &str) -> Result<Transfer> {
         let transfer = self.store.transfer(transfer)?;
@@ -302,6 +312,13 @@ struct DeviceInfo {
     online: bool,
 }
 
+#[derive(Serialize)]
+struct TransferInfo {
+    #[serde(flatten)]
+    transfer: Transfer,
+    sending: bool,
+}
+
 fn may_see(device: &Device, transfer: &Transfer) -> bool {
     transfer.sender.as_deref() == Some(&device.id)
         || match &transfer.recipient {
@@ -320,6 +337,30 @@ impl FromRequestParts<Arc<Server>> for Paired {
     async fn from_request_parts(parts: &mut Parts, server: &Arc<Server>) -> Result<Self> {
         let device = server.device(&parts.headers).await?;
         device.map(Paired).ok_or(ApiError::Unauthorized)
+    }
+}
+
+/// A device that sends a part of a transfer. Counts from the start of the request, because a part
+/// can take minutes on slow Wi-Fi.
+struct SendingPart {
+    me: Device,
+    id: String,
+    _running: Running,
+}
+
+impl FromRequestParts<Arc<Server>> for SendingPart {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        server: &Arc<Server>,
+    ) -> std::result::Result<Self, Response> {
+        let paired = Paired::from_request_parts(parts, server).await;
+        let Paired(me) = paired.map_err(IntoResponse::into_response)?;
+        let path = Path::<String>::from_request_parts(parts, server).await;
+        let Path(id) = path.map_err(IntoResponse::into_response)?;
+        let _running = server.arriving.begin(&me.id, &id);
+        Ok(Self { me, id, _running })
     }
 }
 
@@ -455,6 +496,8 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 .collect();
             let mut transfers = s.store.transfers()?;
             transfers.retain(|transfer| may_see(&me, transfer));
+            let transfers = transfers.into_iter().map(|t| s.describe_transfer(t));
+            let transfers: Vec<_> = transfers.collect();
             let nearby = s.options.discovery.as_ref().map(Discovery::nearby);
             Ok(Json(json!({
                 "me": s.describe(me),
@@ -488,8 +531,10 @@ async fn begin(
             }
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
+            // The first part follows in a moment.
+            drop(s.arriving.begin(&me.id, &transfer.id));
             Ok(Json(json!({
-                "transfer": transfer,
+                "transfer": s.describe_transfer(transfer),
                 "chunkSize": CHUNK_SIZE,
                 "missing": missing,
             })))
@@ -506,6 +551,7 @@ async fn progress(
         .run(move |s| {
             let transfer = s.visible(&me, &id)?;
             let missing = s.store.missing(&id)?;
+            let transfer = s.describe_transfer(transfer);
             Ok(Json(json!({"transfer": transfer, "missing": missing})))
         })
         .await
@@ -513,12 +559,12 @@ async fn progress(
 
 async fn receive(
     State(server): State<Arc<Server>>,
-    Paired(me): Paired,
-    Path(id): Path<String>,
+    part: SendingPart,
     body: Body,
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
+            let SendingPart { me, id, _running } = part;
             let transfer = s.visible(&me, &id)?;
             if transfer.sender.as_deref() != Some(&me.id) {
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
