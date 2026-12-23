@@ -22,8 +22,8 @@ cd "$folder"
 
 case "$package" in
   *.zip)
-    cp "$package" bumblebee.zip
-    powershell -NoProfile -Command "Expand-Archive bumblebee.zip ."
+    # The tar of Windows. The one of Git Bash can't read zip files.
+    "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$package")"
     ;;
   *) tar -xzf "$package" ;;
 esac
@@ -31,6 +31,36 @@ esac
 says=$(bumblebee/bumblebee --version)
 echo "$says"
 [ "$says" = "bumblebee $version" ] || { echo "It should be version $version."; exit 1; }
+
+# This machine may have more installed than those of other people, so starting here proves little.
+case "$(uname -s)" in
+  Linux)
+    if readelf -d bumblebee/bumblebee | grep NEEDED; then
+      echo "It needs libraries that some Linux systems don't have."
+      exit 1
+    fi
+    ;;
+  Darwin)
+    otool -L bumblebee/bumblebee
+    if otool -L bumblebee/bumblebee | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib|/System)/'; then
+      echo "It needs libraries that don't come with macOS."
+      exit 1
+    fi
+    oldest=$(otool -l bumblebee/bumblebee | awk '$1 == "minos" || ($1 == "version" && !seen) {seen = 1; print $2; exit}')
+    echo "oldest macOS: $oldest"
+    [ "$oldest" = 11.0 ] || { echo "The README says macOS 11."; exit 1; }
+    ;;
+  *)
+    needed=$(objdump -p bumblebee/bumblebee.exe | sed -n 's/.*DLL Name: //p' | sort -fu)
+    echo "$needed"
+    [ -n "$needed" ] || { echo "Can't see which DLLs it needs."; exit 1; }
+    # Those that every Windows 10 has. VCRUNTIME140.dll is not one of them.
+    if echo "$needed" | grep -viE '^(advapi32|bcrypt|bcryptprimitives|combase|crypt32|iphlpapi|kernel32|ncrypt|ntdll|ole32|oleaut32|secur32|shell32|user32|userenv|ws2_32|api-ms-win-(core|crt)-[a-z0-9-]+)\.dll$'; then
+      echo "It needs DLLs that don't come with Windows."
+      exit 1
+    fi
+    ;;
+esac
 
 # What it prints has the PIN in it, so it isn't shown.
 BUMBLEBEE_CONFIG_DIR=settings bumblebee/bumblebee serve --dir received --port $port --no-discovery >started.txt &
