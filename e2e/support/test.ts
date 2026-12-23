@@ -13,6 +13,8 @@ export const COMPUTER = "office-pc";
 interface Options {
   /** Set it where a test cuts the connection, because browsers then write errors themselves. */
   connectionLossExpected: boolean;
+  /** Environment variables for the computer. */
+  serverSettings: Record<string, string>;
 }
 
 interface Fixtures {
@@ -41,6 +43,7 @@ export const serveArgs = (saveDir: string, port = 0) => [
 
 export const test = base.extend<Options & Fixtures>({
   connectionLossExpected: [false, { option: true }],
+  serverSettings: [{}, { option: true }],
 
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names of the fixtures here.
   scratch: async ({}, use) => {
@@ -55,10 +58,10 @@ export const test = base.extend<Options & Fixtures>({
     await use(folder);
   },
 
-  start: async ({ scratch }, use) => {
+  start: async ({ scratch, serverSettings }, use) => {
     const running: Bumblebee[] = [];
     await use(async (...args) => {
-      const bumblebee = await Bumblebee.start(args, join(scratch, "config"));
+      const bumblebee = await Bumblebee.start(args, join(scratch, "config"), serverSettings);
       running.push(bumblebee);
       return bumblebee;
     });
