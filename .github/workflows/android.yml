@@ -9,6 +9,9 @@ on:
       - e2e/android*
       - e2e/android/**
       - e2e/support/**
+      - e2e/playwright.config.ts
+      - e2e/package.json
+      - package.json
       - Cargo.*
       - package-lock.json
       - .github/workflows/android.yml

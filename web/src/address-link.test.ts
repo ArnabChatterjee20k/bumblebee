@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { takeAddressLink } from "./address-link";
+import { linkWithName, takeAddressLink } from "./address-link";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -16,4 +16,9 @@ test("takes the secret out of a link", () => {
 
 test("a damaged link is a link that does not work, not an error", () => {
   expect(open("#join=%")).toEqual({ kind: "join", secret: "%" });
+});
+
+test("a name goes along to another computer", () => {
+  const { hash } = new URL(linkWithName("http://192.168.1.5:7878", "Zoë’s phone #2"));
+  expect(open(hash)).toEqual({ kind: "name", secret: "Zoë’s phone #2" });
 });

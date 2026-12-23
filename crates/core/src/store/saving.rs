@@ -1,0 +1,446 @@
+//! From chunks to files. This is the only place that moves received data.
+//!
+//! 1. Chunks are written to a part in `.bumblebee/incoming`, then recorded.
+//! 2. When all of a file is there, a free name is chosen and recorded.
+//! 3. The part moves to that name, and the file is recorded as complete.
+//!
+//! Whatever is cut off at any point is picked up again by `save_waiting`. There is no other way to
+//! finish a file.
+
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::{Store, path_text};
+use crate::chunk::{self, CHUNK_SIZE, Frame};
+use crate::{Error, Result, paths};
+
+/// What has arrived of a file.
+struct Incoming {
+    size: u64,
+    received: Vec<u8>,
+}
+
+/// A file that has all its data, but not its name yet.
+struct Waiting {
+    index: u32,
+    path: String,
+    size: u64,
+    modified: i64,
+    /// The name recorded for it, if it got that far before.
+    location: Option<PathBuf>,
+}
+
+pub(super) fn has(bitmap: &[u8], chunk: u32) -> bool {
+    bitmap[chunk as usize / 8] & (1 << (chunk % 8)) != 0
+}
+
+impl Store {
+    /// Stores chunks. Sending a chunk twice is harmless, so senders can simply retry.
+    pub fn receive(&self, transfer: &str, frames: &[Frame<'_>]) -> Result<()> {
+        if !frames.iter().all(Frame::is_intact) {
+            return Err(Error::ChecksumMismatch);
+        }
+        self.write_parts(transfer, frames)
+            .map_err(|e| self.explain(e))?;
+        self.save_waiting(transfer)
+    }
+
+    fn write_parts(&self, transfer: &str, frames: &[Frame<'_>]) -> Result<()> {
+        let _writing = self.parts.read();
+        // Small files arrive many to a request; read them together and mark them together.
+        let mut files: HashMap<u32, Incoming> = HashMap::new();
+        {
+            let db = self.db();
+            for frame in frames {
+                if let Entry::Vacant(entry) = files.entry(frame.file) {
+                    entry.insert(incoming(&db, transfer, frame.file)?);
+                }
+            }
+        }
+        let mut new: HashMap<u32, Vec<&Frame<'_>>> = HashMap::new();
+        for frame in frames {
+            let file = &files[&frame.file];
+            if chunk::len(file.size, frame.chunk) != Some(frame.data.len() as u64) {
+                return Err(Error::Invalid("the chunk does not fit the file".into()));
+            }
+            if !has(&file.received, frame.chunk) {
+                new.entry(frame.file).or_default().push(frame);
+            }
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        for (file, frames) in &new {
+            write_part(&self.part_path(transfer, *file), frames)?;
+        }
+
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        for frame in frames {
+            // Read again: other requests may have added chunks to the same file.
+            let mut received = incoming(&tx, transfer, frame.file)?.received;
+            if has(&received, frame.chunk) {
+                continue;
+            }
+            received[frame.chunk as usize / 8] |= 1 << (frame.chunk % 8);
+            tx.prepare_cached(
+                "UPDATE files SET received = ?3, received_bytes = received_bytes + ?4
+                 WHERE transfer = ?1 AND idx = ?2",
+            )?
+            .execute(params![transfer, frame.file, received, frame.data.len()])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Finishes every file of a transfer that has all its data.
+    pub(super) fn save_waiting(&self, transfer: &str) -> Result<()> {
+        let for_computer: Option<bool> = self
+            .db()
+            .prepare_cached(&format!(
+                "SELECT t.recipient = '@computer' FROM transfers t WHERE t.id = ?1 AND EXISTS
+                 (SELECT 1 FROM files WHERE transfer = ?1 AND {WAITING})"
+            ))?
+            .query_row([transfer], |r| r.get(0))
+            .optional()?;
+        match for_computer {
+            None => Ok(()),
+            Some(true) => self.save_to_computer(transfer),
+            Some(false) => self.keep_for_devices(transfer),
+        }
+        .map_err(|e| self.explain(e))
+    }
+
+    /// Their parts are what other devices download; only empty files have none yet.
+    fn keep_for_devices(&self, transfer: &str) -> Result<()> {
+        let mut db = self.db();
+        let waiting = waiting(&db, transfer)?;
+        for file in waiting.iter().filter(|f| f.size == 0) {
+            File::create(self.part_path(transfer, file.index))?;
+        }
+        let tx = db.transaction()?;
+        for file in &waiting {
+            tx.prepare_cached("UPDATE files SET complete = 1 WHERE transfer = ?1 AND idx = ?2")?
+                .execute(params![transfer, file.index])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn save_to_computer(&self, transfer: &str) -> Result<()> {
+        // Nobody may still be writing to a part when it moves.
+        let _moving = self.parts.write();
+        let mut db = self.db();
+        // Read again: another request may have saved them while this one waited.
+        let mut files = waiting(&db, transfer)?;
+        if files.is_empty() {
+            return Ok(());
+        }
+        if !self.incoming_dir(transfer).is_dir() {
+            return Err(Error::Io(ErrorKind::NotFound.into()));
+        }
+        let folders = self.choose_folders(&mut db, transfer, &files)?;
+        let interrupted: HashSet<u32> = files
+            .iter()
+            .filter(|f| f.location.is_some())
+            .map(|f| f.index)
+            .collect();
+        self.choose_names(&mut db, transfer, &mut files, &folders)?;
+
+        let mut saved: Vec<(u32, PathBuf)> = Vec::new();
+        let mut stopped = None;
+        for file in &files {
+            let (folder, name) = self.wanted(&folders, &file.path);
+            let interrupted = interrupted.contains(&file.index);
+            match self.save_file(&db, transfer, file, &folder, name, interrupted) {
+                Ok(location) => saved.push((file.index, location)),
+                Err(error) => {
+                    stopped = Some(error);
+                    break;
+                }
+            }
+        }
+        let tx = db.transaction()?;
+        for (index, location) in &saved {
+            tx.prepare_cached(
+                "UPDATE files SET complete = 1, location = ?3 WHERE transfer = ?1 AND idx = ?2",
+            )?
+            .execute(params![transfer, index, path_text(location)?])?;
+        }
+        if saved.len() < files.len() {
+            // The others choose a name again next time.
+            tx.execute(
+                "UPDATE files SET location = NULL
+                 WHERE transfer = ?1 AND NOT complete AND location IS NOT NULL",
+                [transfer],
+            )?;
+        }
+        tx.commit()?;
+        if let Some(error) = stopped {
+            return Err(error);
+        }
+        let unfinished: bool = db
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM files WHERE transfer = ?1 AND NOT complete)",
+            )?
+            .query_row([transfer], |r| r.get(0))?;
+        if !unfinished {
+            // Whatever cannot be deleted now is deleted at the next start.
+            let _ = fs::remove_dir_all(self.incoming_dir(transfer));
+        }
+        Ok(())
+    }
+
+    /// Where a file goes if the name is free: the folder and the name.
+    fn wanted<'a>(&self, folders: &HashMap<String, PathBuf>, path: &'a str) -> (PathBuf, &'a str) {
+        let Some((top, rest)) = path.split_once('/') else {
+            return (self.save_dir.clone(), path);
+        };
+        match rest.rsplit_once('/') {
+            Some((deeper, name)) => (folders[top].join(deeper), name),
+            None => (folders[top].clone(), rest),
+        }
+    }
+
+    /// Makes the folders at the top. Each gets a free name once, so its files stay together, and
+    /// only now, so that a transfer that never saves anything leaves nothing behind.
+    fn choose_folders(
+        &self,
+        db: &mut Connection,
+        transfer: &str,
+        files: &[Waiting],
+    ) -> Result<HashMap<String, PathBuf>> {
+        let mut folders: HashMap<String, PathBuf> = HashMap::new();
+        let mut new: Vec<&str> = Vec::new();
+        let mut chosen = HashSet::new();
+        let tx = db.transaction()?;
+        for file in files {
+            let Some((top, _)) = file.path.split_once('/') else {
+                continue;
+            };
+            if folders.contains_key(top) {
+                continue;
+            }
+            let known: Option<String> = tx
+                .prepare_cached("SELECT path FROM folders WHERE transfer = ?1 AND name = ?2")?
+                .query_row([transfer, top], |r| r.get(0))
+                .optional()?;
+            let path = match known {
+                Some(path) => path.into(),
+                None => {
+                    let path = paths::free_path(&self.save_dir, top, &chosen);
+                    tx.prepare_cached("INSERT INTO folders VALUES (?1, ?2, ?3)")?
+                        .execute([transfer, top, path_text(&path)?])?;
+                    chosen.insert(path.clone());
+                    new.push(top);
+                    path
+                }
+            };
+            folders.insert(top.to_string(), path);
+        }
+        tx.commit()?;
+        for top in new {
+            let path = folders.get_mut(top).expect("it was just added");
+            // Any other error comes up again, and is reported, for each file in it.
+            while fs::create_dir(&*path).is_err() && paths::is_taken(path) {
+                *path = paths::free_path(&self.save_dir, top, &HashSet::new());
+                db.execute(
+                    "UPDATE folders SET path = ?3 WHERE transfer = ?1 AND name = ?2",
+                    [transfer, top, path_text(path)?],
+                )?;
+            }
+        }
+        Ok(folders)
+    }
+
+    fn choose_names(
+        &self,
+        db: &mut Connection,
+        transfer: &str,
+        files: &mut [Waiting],
+        folders: &HashMap<String, PathBuf>,
+    ) -> Result<()> {
+        let mut chosen: HashSet<PathBuf> =
+            files.iter().filter_map(|f| f.location.clone()).collect();
+        let tx = db.transaction()?;
+        for file in files.iter_mut().filter(|f| f.location.is_none()) {
+            let (folder, name) = self.wanted(folders, &file.path);
+            let path = paths::free_path(&folder, name, &chosen);
+            record_location(&tx, transfer, file.index, &path)?;
+            chosen.insert(path.clone());
+            file.location = Some(path);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Moves one file to the name chosen for it, or another if that was taken meanwhile, and says
+    /// which. `interrupted` when an earlier try got as far as choosing that name, or further.
+    fn save_file(
+        &self,
+        db: &Connection,
+        transfer: &str,
+        file: &Waiting,
+        folder: &Path,
+        name: &str,
+        interrupted: bool,
+    ) -> Result<PathBuf> {
+        let part = self.part_path(transfer, file.index);
+        let mut target = file.location.clone().expect("a name was chosen");
+        if interrupted && file.size > 0 && !part.exists() && has_content(&target) {
+            return Ok(target);
+        }
+        fs::create_dir_all(folder)?;
+        // An empty file holds the name, because moving would replace whatever is there.
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+            {
+                Ok(_) => break,
+                Err(_) if interrupted && is_empty_file(&target) => break,
+                Err(_) if paths::is_taken(&target) => {
+                    target = paths::free_path(folder, name, &HashSet::new());
+                    record_location(db, transfer, file.index, &target)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let data = if file.size > 0 { &part } else { &target };
+        if file.modified > 0 {
+            let modified = UNIX_EPOCH + Duration::from_millis(file.modified as u64);
+            // Only the date is lost if the file system refuses it.
+            let _ = OpenOptions::new()
+                .write(true)
+                .open(data)
+                .and_then(|f| f.set_modified(modified));
+        }
+        if file.size > 0
+            && let Err(error) = fs::rename(&part, &target)
+        {
+            let _ = fs::remove_file(&target);
+            return Err(error.into());
+        }
+        Ok(target)
+    }
+
+    /// Picks up what the last run left: data of transfers that are gone or done, and files that
+    /// were being saved.
+    pub(super) fn clean_up(&self) -> Result<()> {
+        let list = |sql: &str| -> Result<Vec<String>> {
+            let db = self.db();
+            let mut query = db.prepare(sql)?;
+            let ids = query.query_map([], |r| r.get(0))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        };
+        let unfinished = list("SELECT DISTINCT transfer FROM files WHERE NOT complete")?;
+        let needed: HashSet<String> =
+            list("SELECT id FROM transfers WHERE recipient <> '@computer'")?
+                .into_iter()
+                .chain(unfinished.iter().cloned())
+                .collect();
+        for folder in fs::read_dir(self.state_dir.join("incoming"))? {
+            let folder = folder?;
+            if !folder
+                .file_name()
+                .to_str()
+                .is_some_and(|id| needed.contains(id))
+            {
+                let _ = fs::remove_dir_all(folder.path());
+            }
+        }
+        for transfer in unfinished {
+            // It must be possible to start with a full disk. Going on with the transfer does this
+            // again.
+            let _ = self.save_waiting(&transfer);
+            let _ = self.db().execute(
+                "UPDATE transfers SET sender_unaware = 1 WHERE id = ?1 AND NOT EXISTS
+                 (SELECT 1 FROM files WHERE transfer = ?1 AND NOT complete)",
+                [&transfer],
+            );
+        }
+        Ok(())
+    }
+
+    fn is_reachable(&self) -> bool {
+        self.state_dir.join("incoming").is_dir()
+    }
+
+    /// Without the save folder everything fails in some way; say that instead.
+    pub(super) fn explain(&self, error: Error) -> Error {
+        if matches!(error, Error::Io(_) | Error::Database(_)) && !self.is_reachable() {
+            let name = self
+                .save_dir
+                .file_name()
+                .unwrap_or(self.save_dir.as_os_str());
+            return Error::SaveFolderMissing(name.to_string_lossy().into_owned());
+        }
+        error
+    }
+}
+
+/// The same words as in the index `files_waiting`, so that SQLite uses it.
+const WAITING: &str = "received_bytes = size AND NOT complete AND problem IS NULL";
+
+fn waiting(db: &Connection, transfer: &str) -> Result<Vec<Waiting>> {
+    let mut query = db.prepare_cached(&format!(
+        "SELECT idx, path, size, modified, location FROM files
+         WHERE transfer = ?1 AND {WAITING} ORDER BY idx"
+    ))?;
+    let files = query.query_map([transfer], |r| {
+        Ok(Waiting {
+            index: r.get(0)?,
+            path: r.get(1)?,
+            size: r.get(2)?,
+            modified: r.get(3)?,
+            location: r.get::<_, Option<String>>(4)?.map(Into::into),
+        })
+    })?;
+    Ok(files.collect::<Result<_, _>>()?)
+}
+
+fn incoming(db: &Connection, transfer: &str, index: u32) -> Result<Incoming> {
+    db.prepare_cached("SELECT size, received FROM files WHERE transfer = ?1 AND idx = ?2")?
+        .query_row(params![transfer, index], |r| {
+            Ok(Incoming {
+                size: r.get(0)?,
+                received: r.get(1)?,
+            })
+        })
+        .optional()?
+        .ok_or(Error::NotFound)
+}
+
+fn record_location(db: &Connection, transfer: &str, index: u32, path: &Path) -> Result<()> {
+    db.prepare_cached("UPDATE files SET location = ?3 WHERE transfer = ?1 AND idx = ?2")?
+        .execute(params![transfer, index, path_text(path)?])?;
+    Ok(())
+}
+
+fn has_content(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn is_empty_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
+fn write_part(path: &Path, frames: &[&Frame<'_>]) -> io::Result<()> {
+    let mut part = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    for frame in frames {
+        part.seek(SeekFrom::Start(u64::from(frame.chunk) * CHUNK_SIZE))?;
+        part.write_all(frame.data)?;
+    }
+    Ok(())
+}
