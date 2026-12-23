@@ -201,7 +201,9 @@ async fn a_third_device_cannot_touch_what_is_not_for_it() {
         );
     }
     assert!(dir.path().join("report.txt").exists());
-    assert_eq!(sees(sender.state().await), expect(&[]));
+    // The owner only tidied the computer's own list.
+    assert_eq!(sees(owner.state().await), expect(&[]));
+    assert_eq!(sees(sender.state().await), expect(&[&saved]));
 }
 
 // Windows does not let a folder that is in use be moved.
