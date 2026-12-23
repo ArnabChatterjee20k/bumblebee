@@ -563,19 +563,24 @@ impl Store {
     /// Takes a finished transfer off the lists of one side or both. The other side still has it;
     /// when nobody does, it is removed. Saved files stay.
     pub fn take_off_list(&self, id: &str, sender: bool, owner: bool) -> Result<()> {
-        let nobody: bool = self
-            .db()
-            .query_row(
-                "UPDATE transfers SET off_sender_list = off_sender_list OR ?2,
-                 off_owner_list = off_owner_list OR ?3,
-                 sender_unaware = sender_unaware AND NOT ?2
-                 WHERE id = ?1 RETURNING off_sender_list AND off_owner_list",
-                params![id, sender, owner],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or(Error::NotFound)?;
-        match nobody {
+        let nobody = self.even_on_a_full_disk(id, || {
+            let mut db = self.db();
+            // Without it, an error at the very end of writing would go unnoticed.
+            let tx = db.transaction()?;
+            let nobody: Option<bool> = tx
+                .query_row(
+                    "UPDATE transfers SET off_sender_list = off_sender_list OR ?2,
+                     off_owner_list = off_owner_list OR ?3,
+                     sender_unaware = sender_unaware AND NOT ?2
+                     WHERE id = ?1 RETURNING off_sender_list AND off_owner_list",
+                    params![id, sender, owner],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            tx.commit()?;
+            Ok(nobody)
+        })?;
+        match nobody.ok_or(Error::NotFound)? {
             true => self.remove_transfer(id),
             false => Ok(()),
         }
@@ -584,31 +589,35 @@ impl Store {
     /// Forgets a transfer and deletes the copies bumblebee made for it. Files already saved on
     /// this computer, and files offered from it, are left alone.
     pub fn remove_transfer(&self, id: &str) -> Result<()> {
-        let forget = || {
+        let removed = self.even_on_a_full_disk(id, || {
             let mut db = self.db();
             let tx = db.transaction()?;
             let removed = forget_transfers(&tx, "id = ?1", id)?;
             tx.commit()?;
             Ok(removed)
-        };
-        let removed = match forget() {
-            // Even forgetting has to be written down. If this is cut short, the data is asked for
-            // again, as after any loss.
-            Err(Error::DiskFull) => {
-                let _nobody_writes = self.parts.write();
-                let _ = fs::remove_dir_all(self.incoming_dir(id));
-                let _ = fs::remove_file(self.spare());
-                forget()?
-            }
-            forgotten => forgotten?,
-        };
-        self.keep_spare();
+        })?;
         if removed.ids.is_empty() {
             return Err(Error::NotFound);
         }
         self.delete_data(&removed);
         lock(&self.offered).remove(id);
         Ok(())
+    }
+
+    /// Writes down that a transfer is no longer wanted. That needs space too, so when there is none
+    /// its data goes first. If this is cut short, the data is asked for again, as after any loss.
+    fn even_on_a_full_disk<T>(&self, id: &str, write: impl Fn() -> Result<T>) -> Result<T> {
+        let written = match write() {
+            Err(Error::DiskFull) => {
+                let _nobody_writes = self.parts.write();
+                let _ = fs::remove_dir_all(self.incoming_dir(id));
+                let _ = fs::remove_file(self.spare());
+                write()
+            }
+            written => written,
+        };
+        self.keep_spare();
+        written
     }
 
     /// The transfers are gone from the records by now, so an error here is not worth reporting:

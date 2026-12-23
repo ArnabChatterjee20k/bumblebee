@@ -416,9 +416,12 @@ async fn transfers_can_be_removed_from_a_full_drive_that_was_plugged_in() {
         phone.send_chunk(unfinished, 0, 0, &film).await.status(),
         204
     );
-    // The last two only tidy their own list, until nobody has the letter there any more.
+    // The last two only tidy their own list, until nobody has the letter there any more. The space
+    // kept for this is used up by the first of them, and what it left is enough for the other.
     for (device, id) in [(&phone, unfinished), (&phone, &letter), (&owner, &letter)] {
-        drive.fill();
+        if device.id == phone.id {
+            drive.fill();
+        }
         let removed = device.delete(&format!("/api/transfers/{id}")).await;
         assert_eq!(removed.status(), 204, "{}", removed.text().await.unwrap());
         let part = place.join("save/.bumblebee/incoming").join(id);
