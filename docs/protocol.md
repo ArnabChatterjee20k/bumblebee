@@ -89,7 +89,8 @@ JSON text messages, at most 64 KiB. In server mode it needs a session.
 
 Client → server:
 
-- `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 characters.
+- `{"type": "hello", "name", "rooms": ["secret", …]}` first, and again whenever rooms or the name change. At most 32 rooms, each 16–128 bytes
+  without control characters.
 - `{"type": "createCode"}` → server answers `{"type": "code", "code": "482913", "room": "<new room>"}`. Valid for 5 minutes, one use.
 - `{"type": "useCode", "code"}` → `{"type": "codeAccepted", "room"}` or `{"type": "error", "code": "wrong_code"|"too_many_attempts", "message"}`.
 - `{"type": "signal", "to": peerId, "data": any}`: delivered only when both share a room.
@@ -97,7 +98,8 @@ Client → server:
 Server → client:
 
 - `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"}`
-- `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes. `rooms` lists only the
+- `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes; a device that
+  reads slowly gets only the latest. `rooms` lists only the
   rooms both are in. `nearby` means the server put them together: in server mode everyone, in introducer mode peers with the same
   public address (IPv6: same /64). `address` is only given in server mode and only when it is a private, non-loopback address.
 - `{"type": "signal", "from": peerId, "data"}`
