@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ServerState } from "./api";
 import type { Peer } from "./direct";
-import { defaultTarget, findTarget, listTargets } from "./targets";
+import { choose, defaultTarget, follow, listTargets } from "./targets";
 
 const device = (id: string, name: string, online = true) => ({ id, name, owner: false, online });
 const peer = (id: string, name: string): Peer => ({ id, name, nearby: true, paired: false });
@@ -47,10 +47,75 @@ test("another tab of this device is not a choice", () => {
   expect(summary(listTargets(state(), [peer("p1", "My phone")]))).toEqual([["laptop", true, null]]);
 });
 
-test("a chosen peer is found again after it reconnects", () => {
-  const [chosen] = listTargets(null, [peer("p1", "Phone")]);
-  const later = listTargets(null, [peer("p0", "Other"), peer("p2", "Phone")]);
-  expect(findTarget(later, chosen ?? null)?.peerId).toBe("p2");
+const pick = (targets: ReturnType<typeof listTargets>, name: string, direct?: boolean) => {
+  const target = targets.find((option) => option.name === name);
+  if (!target) throw new Error(`${name} is not in the list`);
+  return choose(target, direct);
+};
+
+test("a chosen peer that goes away stays chosen, and is found when it is back", () => {
+  const anna = peer("a", "Anna");
+  const before = listTargets(null, [anna, peer("b1", "Bob"), peer("c", "Cem")]);
+  const gone = follow(
+    follow(pick(before, "Bob"), before).choice,
+    listTargets(null, [anna, peer("c", "Cem")]),
+  );
+  expect(gone.choice.target.name).toBe("Bob");
+  expect(gone.ready).toBe(false);
+  // Its row stays where it was, so nobody taps the wrong one.
+  expect(gone.targets.map(({ name, online }) => [name, online])).toEqual([
+    ["Anna", true],
+    ["Bob", false],
+    ["Cem", true],
+  ]);
+
+  const back = follow(gone.choice, listTargets(null, [peer("b2", "Bob"), anna, peer("c", "Cem")]));
+  expect(back.ready).toBe(true);
+  expect(back.choice).toMatchObject({ target: { peerId: "b2" }, direct: true });
+  expect(back.targets).toHaveLength(3);
+});
+
+test("the way stays direct while the other page is away", () => {
+  const devices = state(device("d1", "Ravi"));
+  const before = listTargets(devices, [peer("p1", "Ravi")]);
+  const away = follow(pick(before, "Ravi", true), listTargets(devices, []));
+  expect(away).toMatchObject({ ready: false, choice: { direct: true } });
+  const back = follow(away.choice, listTargets(devices, [peer("p2", "Ravi")]));
+  expect(back).toMatchObject({ ready: true, choice: { direct: true, target: { peerId: "p2" } } });
+});
+
+test("through the computer needs no open page, and never becomes direct", () => {
+  const before = listTargets(state(device("d1", "Ravi")), [peer("p1", "Ravi")]);
+  const away = follow(pick(before, "Ravi"), listTargets(state(device("d1", "Ravi", false)), []));
+  expect(away).toMatchObject({ ready: true, choice: { direct: false } });
+});
+
+test("a device chosen before the server listed it stays direct", () => {
+  const early = pick(listTargets(state(), [peer("p1", "Ravi")]), "Ravi");
+  const listed = follow(early, listTargets(state(device("d1", "Ravi")), [peer("p1", "Ravi")]));
+  expect(listed).toMatchObject({ ready: true, choice: { direct: true, target: { peerId: "p1" } } });
+  expect(listed.targets).toHaveLength(3);
+});
+
+test("another device with the same name does not take the place of the chosen one", () => {
+  const first = pick(listTargets(null, [peer("p1", "Phone")]), "Phone");
+  const both = follow(first, listTargets(null, [peer("p1", "Phone"), peer("p2", "Phone")]));
+  const alone = follow(both.choice, listTargets(null, [peer("p2", "Phone")]));
+  expect(alone.ready).toBe(false);
+  expect(alone.choice.target.peerId).toBe("p1");
+});
+
+test("a device never turns into the computer or everyone with its name", () => {
+  for (const name of ["laptop", "Everyone"]) {
+    const chosen = pick(listTargets(null, [peer("p1", name)]), name);
+    const now = listTargets(state(device("d1", "Ravi")), []);
+    expect(follow(chosen, now)).toMatchObject({ ready: false, choice: { target: { name } } });
+  }
+});
+
+test("a device that was forgotten is not here, even through the computer", () => {
+  const chosen = pick(listTargets(state(device("d1", "Ravi")), []), "Ravi");
+  expect(follow(chosen, listTargets(state(), []))).toMatchObject({ ready: false });
 });
 
 test("the computer sends to an online device by default, others to the computer", () => {

@@ -444,6 +444,7 @@ label {
   }
 }
 
+.away:not(:empty),
 .send-problem:not(:empty) {
   margin-top: 12px;
   padding: 10px 12px;

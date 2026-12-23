@@ -100,13 +100,54 @@ export function ownName({ me, devices }: ServerState): string {
   return named(devices, me.name).length > 1 ? `${me.name} ${mark(me.id)}` : me.name;
 }
 
-/** Keeps the choice while it exists. Peer ids change on every connection, so names help. */
-export function findTarget(targets: Target[], chosen: Target | null): Target | undefined {
-  if (!chosen) return undefined;
+/** Who files go to and which way. It stays as it is while the device is away. */
+export interface Choice {
+  target: Target;
+  direct: boolean;
+  /** Its place in the list. */
+  position: number;
+}
+
+export const choose = (target: Target, direct = target.recipient === null): Choice => ({
+  target,
+  direct,
+  position: 0,
+});
+
+/**
+ * Finds the choice in a newer list. When it is gone it keeps its row, and it is not ready: files
+ * must never go to someone else or another way than the one on the screen.
+ */
+export function follow(
+  choice: Choice,
+  targets: Target[],
+): { choice: Choice; targets: Target[]; ready: boolean } {
+  const target = findTarget(targets, choice.target);
+  if (!target) {
+    const gone = { ...choice.target, online: false };
+    const { position } = choice;
+    return {
+      choice: { ...choice, target: gone },
+      targets: [...targets.slice(0, position), gone, ...targets.slice(position)],
+      ready: false,
+    };
+  }
+  return {
+    choice: { ...choice, target, position: targets.indexOf(target) },
+    targets,
+    ready: (choice.direct ? target.peerId : target.recipient) !== null,
+  };
+}
+
+/** Peer ids change on every connection, so a peer is also found by its name. */
+function findTarget(targets: Target[], chosen: Target): Target | undefined {
   const same = targets.find((target) => target.key === chosen.key);
   if (same || chosen.recipient) return same;
-  const matches = named(targets, chosen.name);
-  return matches.length === 1 ? matches[0] : undefined;
+  const matches = named(targets, chosen.name).filter(({ kind }) => kind === "device");
+  return (
+    targets.find((target) => target.peerId === chosen.peerId) ??
+    (matches.length === 1 ? matches[0] : undefined)
+  );
 }
 
 /** Phones usually send to the computer; the computer itself sends to a phone. */
