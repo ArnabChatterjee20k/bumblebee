@@ -42,8 +42,8 @@ use crate::zip::{Zip, ZipReader};
 use crate::{network, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
-/// A device that is quiet for this long won't go on with what it was sending. A locked phone may.
-const AWAY: Duration = Duration::from_secs(60);
+/// An upload that got nothing for this long is not waited for. A locked phone may still go on.
+const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
@@ -125,6 +125,8 @@ pub struct Server {
     owner_token: String,
     wrong_pins: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
+    /// When each upload began or last got something, in this run.
+    last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     /// How much of what each device has downloaded, until it has all of it.
@@ -182,6 +184,7 @@ impl Server {
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
             last_seen: Mutex::default(),
+            last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
             open_downloads: Arc::default(),
@@ -254,14 +257,13 @@ impl Server {
         if Arc::strong_count(&self.open_downloads) > 1 {
             return true;
         }
-        let is_there = |device: &str| {
-            let seen = lock(&self.last_seen).get(device).copied();
-            seen.is_some_and(|at| at.elapsed() < AWAY)
+        // That its sender was seen says nothing: an open page always asks for news.
+        let is_arriving = |id: &str| {
+            let last = lock(&self.last_received).get(id).copied();
+            last.is_some_and(|at| at.elapsed() < QUIET)
         };
         let transfers = self.store.transfers().unwrap_or_default();
-        transfers
-            .iter()
-            .any(|t| !t.complete && t.sender.as_deref().is_some_and(is_there))
+        transfers.iter().any(|t| !t.complete && is_arriving(&t.id))
     }
 
     /// Everything this computer offers right now.
@@ -276,6 +278,7 @@ impl Server {
     fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
         self.store.remove_transfer(id)?;
         lock(&self.zips).remove(id);
+        lock(&self.last_received).remove(id);
         Ok(())
     }
 
@@ -729,6 +732,7 @@ async fn begin(
             }
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
+            lock(&s.last_received).insert(transfer.id.clone(), Instant::now());
             if transfer.complete {
                 let _ = s.announce_arrival(&me, &transfer.id);
             }
@@ -768,6 +772,7 @@ async fn receive(
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
             }
             s.store.receive(&id, &chunk::decode(&body.0)?)?;
+            lock(&s.last_received).insert(id.clone(), Instant::now());
             if !transfer.complete {
                 // It has been stored, whatever goes wrong with telling about it.
                 let _ = s.announce_arrival(&me, &id);
