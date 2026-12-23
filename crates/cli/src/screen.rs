@@ -1,4 +1,4 @@
-//! What `serve` and `send` show: how to connect, and what goes where.
+//! What `serve` and `send` show: how to connect, and then a line for everything that happens.
 
 use std::io::{self, IsTerminal, Write};
 
@@ -60,6 +60,11 @@ impl Screen {
         });
     }
 
+    pub fn line(&self, text: &impl ToString) {
+        let time = chrono::Local::now().format("%H:%M");
+        print(&format!("{time}  {}\n", text.to_string()));
+    }
+
     fn plain(&self, invitation: &Invitation, start: &Start) -> String {
         let mut lines = vec![String::new(), start.title.clone(), String::new()];
         let mut fact = |name: &str, value: &str| lines.push(format!("  {name:<19} {value}"));
@@ -78,7 +83,7 @@ impl Screen {
         if let Some(offer) = &start.offer {
             fact("Offering:", &offer.to_string());
             for path in &offer.skipped {
-                fact("Skipped:", path);
+                fact("Skipped:", &crate::event::tidy(path));
             }
         }
         if let Some(unused) = unused(start) {
@@ -100,7 +105,7 @@ impl Screen {
         if let Some(offer) = &start.offer {
             const MOST: usize = 5;
             let skipped = offer.skipped.iter().take(MOST);
-            above.extend(skipped.map(|path| format!("Skipped: {}", path)));
+            above.extend(skipped.map(|path| format!("Skipped: {}", crate::event::tidy(path))));
             if offer.skipped.len() > MOST {
                 above.push(format!("Skipped: {} more", offer.skipped.len() - MOST));
             }

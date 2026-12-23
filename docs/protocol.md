@@ -144,5 +144,5 @@ that file. It is removed at the end; one that a killed server left behind is rec
 `bumblebee send` connects and writes two lines: the secret, and `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
 files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
 `{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
-wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+wrong secret gets no answer. After that the server sends `{"line": "<text>"}` whenever a device has downloaded the files. Both sides are the same program, so this may change with any version; a `send` that gets no answer
 it understands says that bumblebee is already running.

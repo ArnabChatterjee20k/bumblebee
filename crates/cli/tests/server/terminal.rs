@@ -1,6 +1,83 @@
 //! What people read in the terminal, attached to one and not.
 
-use crate::support::{Server, folder};
+use std::fs;
+
+use reqwest::Method;
+
+use crate::support::{Device, Server, computer, everyone, folder, only};
+
+async fn download(device: &Device, path: &str, range: Option<&str>) {
+    let mut request = device.request(Method::GET, path);
+    if let Some(range) = range {
+        request = request.header("range", range);
+    }
+    let answer = request.send().await.unwrap();
+    assert!(answer.status().is_success());
+    answer.bytes().await.unwrap();
+}
+
+#[tokio::test]
+async fn it_says_what_devices_send_and_download() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("Riya's\u{202e} phone").await;
+    assert_eq!(server.next_line(), "Riya's phone connected");
+    let tablet = server.device("tablet").await;
+    assert_eq!(server.next_line(), "tablet connected");
+
+    let trip: &[(&str, &[u8])] = &[("trip/a", b"12345"), ("trip/b", b"67890"), ("trip/c", b"")];
+    phone.send(computer(), trip).await;
+    assert_eq!(server.next_line(), "Riya's phone sent trip (3 files, 10 B)");
+    phone.send(computer(), trip).await;
+    assert_eq!(
+        server.next_line(),
+        "Riya's phone sent trip (3 files, 10 B), saved as trip (1)"
+    );
+    phone.send(only(&tablet), &[("song", b"la")]).await;
+    assert_eq!(
+        server.next_line(),
+        "Riya's phone sent song (2 B) for tablet"
+    );
+    let film = vec![1; 2_500_000];
+    let id = phone
+        .send(everyone(), &[("film", &film), ("note", b"hi")])
+        .await;
+    assert_eq!(
+        server.next_line(),
+        "Riya's phone sent film and 1 more (2 files, 2.5 MB) for every device"
+    );
+
+    // Browsers get large files in parts, in any order, and go on after a lost connection.
+    let path = format!("/api/transfers/{id}/files/0");
+    download(&tablet, &path, Some("bytes=1000000-")).await;
+    download(&tablet, &path, Some("bytes=0-500000")).await;
+    download(&tablet, &path, Some("bytes=400000-1100000")).await;
+    assert_eq!(server.next_line(), "tablet downloaded film");
+    download(&tablet, &format!("/api/transfers/{id}/zip"), None).await;
+    assert_eq!(server.next_line(), "tablet downloaded film and 1 more");
+}
+
+#[tokio::test]
+async fn send_says_who_downloaded_the_files() {
+    let (dir, source) = (folder(), folder());
+    let letter = source.path().join("letter");
+    fs::write(&letter, "dear").unwrap();
+    let (letter, dir) = (letter.to_str().unwrap(), dir.path().to_str().unwrap());
+    let host = Server::run(&["send", letter, "--dir", dir]);
+    let mut guest = Server::run(&["send", letter, "--dir", dir]);
+    assert_eq!(host.next_line(), "Also offering letter (1 file)");
+    let phone = host.device("phone").await;
+    assert_eq!(host.next_line(), "phone connected");
+
+    let transfers = phone.state().await["transfers"].clone();
+    // The newest comes first.
+    let id = transfers[0]["id"].as_str().unwrap();
+    download(&phone, &format!("/api/transfers/{id}/files/0"), None).await;
+    assert_eq!(guest.next_line(), "phone downloaded letter");
+    assert_eq!(host.next_line(), "phone downloaded letter");
+    guest.kill();
+    assert_eq!(host.next_line(), "No longer offering letter (1 file)");
+}
 
 #[test]
 fn with_tls_it_says_that_the_browser_will_warn() {
