@@ -329,6 +329,60 @@ test.each([1, 2, 3])("the offer still arrives when %i signals get lost", async (
   phone.is("waiting");
 });
 
+/** The phone sends just when the tablet loses the server, and nothing sent to it arrives. */
+async function sendWhileTabletReconnects(paired: boolean, twin?: "stays" | "reconnects") {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const chosen = tabletId();
+  start("Phone", phone.store); // a second tab must not get in the way
+  const devices = [tablet];
+  if (twin) devices.push(start("Tablet"));
+  if (paired) {
+    const { link } = await phone.device.createCode();
+    for (const { device } of devices) await device.useLink(link.split("#pair=")[1] ?? "");
+  }
+  await eventually(() => {
+    const tablets = phone.device.state.peers.filter(({ name }) => name === "Tablet");
+    expect(tablets).toHaveLength(devices.length);
+    for (const peer of tablets) expect(peer.paired).toBe(paired);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  server.signalsToLose = 1000;
+  await phone.device.send(chosen, [file("a", 5)]);
+  const socketOf = (id: string) => [...server.sockets].find((socket) => socket.id === id);
+  const twinId = phone.device.state.peers.find(
+    ({ id, name }) => name === "Tablet" && id !== chosen,
+  )?.id;
+  if (twinId && twin === "stays") tablet.device.stop();
+  else socketOf(chosen)?.close();
+  if (twinId && twin === "reconnects") socketOf(twinId)?.close();
+  server.signalsToLose = 0;
+  for (let i = 0; i < 24; i++) await vi.advanceTimersByTimeAsync(1000);
+  expect(phone.device.state.peers.map(({ id }) => id)).not.toContain(chosen);
+  return { phone, devices };
+}
+
+test("a connected device that reconnects while it is sent to is found again", async () => {
+  const { phone, devices } = await sendWhileTabletReconnects(true);
+  phone.is("waiting");
+  devices[0]?.is("waiting");
+});
+
+test.each([
+  [false, undefined],
+  [false, "stays"],
+  [false, "reconnects"],
+  [true, "stays"],
+  [true, "reconnects"],
+] as const)(
+  "nothing is offered when it could be another device: connected by code %s, one of the same name %s",
+  async (paired, twin) => {
+    const { phone, devices } = await sendWhileTabletReconnects(paired, twin);
+    phone.is("failed");
+    expect(phone.first().message).toMatch(/Choose it again/);
+    for (const { device } of devices) expect(device.state.transfers).toEqual([]);
+  },
+);
+
 test("a browser that cannot start a connection gets another chance, then plain words", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   FakePeerConnection.startsToFail = 2;

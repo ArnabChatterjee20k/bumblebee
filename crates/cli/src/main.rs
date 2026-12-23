@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use anyhow::bail;
 use bumblebee_core::{Error, Store};
 use bumblebee_server::discovery::Discovery;
-use bumblebee_server::http::{self, Invitation, Offer, Options, PinChoice, Server};
+use bumblebee_server::http::{self, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
+use bumblebee_server::screen::{Screen, Start};
 use bumblebee_server::{auth, control, network};
 use clap::{Args, Parser, Subcommand};
-use qrcode::render::unicode::Dense1x2;
 use tokio::net::TcpListener;
 
 const PORT: u16 = 7878;
@@ -176,18 +176,19 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         .await
         .inspect_err(|e| eprintln!("`bumblebee send` cannot use this bumblebee: {e}"));
 
-    println!("\nbumblebee is ready.\n");
-    show_invitation(&server.invitation(), args.no_qr)?;
     let hint = if chosen_now {
         ""
     } else {
         "  (change with --dir)"
     };
-    println!("  Files are saved in: {}{hint}", save_dir.display());
-    if let Some(offer) = offer {
-        show_offer(&offer);
-    }
-    println!("\nPress Ctrl-C to stop.");
+    let start = Start {
+        title: "bumblebee is ready.".into(),
+        saved_in: Some(format!("{}{hint}", save_dir.display())),
+        offer,
+        unused: Vec::new(),
+        how_to_stop: "Press Ctrl-C to stop.",
+    };
+    Screen::new(!args.no_qr).start(&server.invitation(), &start);
 
     network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
     server.leave_network();
@@ -217,52 +218,33 @@ async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow:
             Err(error) => return Err(cannot_open(error, dir)),
         }
     };
-    let folder = std::path::absolute(dir)?;
-    println!(
-        "\nbumblebee is already running for {}, and offers your files.\n",
-        folder.display()
-    );
-    show_invitation(&handed.invitation, args.no_qr)?;
-    show_offer(&handed.offer);
-    let unused: Vec<&str> = [
+    let unused = [
         ("--port", args.port.is_some()),
         ("--pin", args.pin.is_some()),
         ("--no-pin", args.no_pin),
         ("--name", args.name.is_some()),
         ("--no-discovery", args.no_discovery),
-    ]
-    .into_iter()
-    .filter_map(|(flag, given)| given.then_some(flag))
-    .collect();
-    if !unused.is_empty() {
-        let unused = unused.join(" and ");
-        println!("  Not used:           {unused}, because it keeps its own settings");
-    }
-    println!("\nPress Ctrl-C to stop offering them.");
+    ];
+    let folder = std::path::absolute(dir)?;
+    let start = Start {
+        title: format!(
+            "bumblebee is already running for {}, and offers your files.",
+            folder.display()
+        ),
+        saved_in: None,
+        offer: Some(handed.offer.clone()),
+        unused: unused
+            .into_iter()
+            .filter_map(|(option, given)| given.then_some(option))
+            .collect(),
+        how_to_stop: "Press Ctrl-C to stop offering them.",
+    };
+    Screen::new(!args.no_qr).start(&handed.invitation, &start);
     tokio::select! {
         () = stop_signal() => Ok(Handed::Finished),
-        () = handed.ended() => bail!("the other bumblebee stopped, so your files are no longer offered"),
-    }
-}
-
-fn show_invitation(invitation: &Invitation, no_qr: bool) -> anyhow::Result<()> {
-    let link = &invitation.join_link;
-    println!("  On this computer:   {}", invitation.owner_link);
-    println!("  On another device:  {link}");
-    if !no_qr {
-        println!("\n{}\n", terminal_qr(link)?);
-    }
-    match &invitation.pin {
-        Some(pin) => println!("  PIN:                {pin}"),
-        None => println!("  PIN:                off, anyone on this network can connect"),
-    }
-    Ok(())
-}
-
-fn show_offer(offer: &Offer) {
-    println!("  Offering:           {offer}");
-    for path in &offer.skipped {
-        println!("  Skipped:            {path}");
+        () = handed.ended() => {
+            bail!("the other bumblebee stopped, so your files are no longer offered")
+        }
     }
 }
 
@@ -341,16 +323,6 @@ fn cannot_listen(error: std::io::Error, port: u16) -> anyhow::Error {
         ),
         _ => anyhow::Error::new(error).context(format!("cannot listen on port {port}")),
     }
-}
-
-fn terminal_qr(link: &str) -> std::io::Result<String> {
-    let code = http::qr_code(link)?;
-    // Terminals are mostly dark, and scanners want dark modules on a light ground.
-    Ok(code
-        .render::<Dense1x2>()
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
-        .build())
 }
 
 /// Ctrl-C, or being told to stop by the system.

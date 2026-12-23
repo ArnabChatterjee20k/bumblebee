@@ -157,7 +157,8 @@ impl Store {
         }
         let mut db = Connection::open(state_dir.join("state.db"))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
+        // A finished file is reported to the sender, who then forgets it.
+        db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "foreign_keys", true)?;
         update_tables(&mut db)?;
         // Files offered with `bumblebee send` belong to the run that offered them.
@@ -395,6 +396,7 @@ impl Store {
             )
             .optional()?;
         if let Some(id) = unfinished {
+            self.forget_lost_parts(&mut db, &id)?;
             return Ok(id);
         }
         if let Some(id) = self.finished_unaware(&db, fingerprint)? {
