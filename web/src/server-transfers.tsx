@@ -313,12 +313,22 @@ function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
 }
 
 const PAGE = 100;
+const LIST_REFRESH_MS = 5000;
 
 function FileList({ transfer }: { transfer: Transfer }) {
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<StoredFile[] | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [problem, setProblem] = useState<string | null>(null);
+  const latest = useRef(transfer.received);
+  latest.current = transfer.received;
+  const [received, setReceived] = useState(transfer.received);
+  useEffect(() => {
+    if (!open || transfer.complete) return;
+    // Not with every new state, because the list may have thousands of files.
+    const timer = setInterval(() => setReceived(latest.current), LIST_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [open, transfer.complete]);
   const asked = useRef(0);
   const answered = useRef(0);
   // Files become ready one by one while the transfer is on its way.
@@ -334,7 +344,7 @@ function FileList({ transfer }: { transfer: Transfer }) {
       },
       (error) => setProblem(errorText(error)),
     );
-  }, [open, transfer.id, transfer.received, transfer.complete]);
+  }, [open, transfer.id, received, transfer.complete]);
   return (
     <details class="files" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show {formatFiles(transfer.files)}</summary>
