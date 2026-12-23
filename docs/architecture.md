@@ -30,11 +30,17 @@ goes on. The page has to ask for the files again because a browser forgets them 
 **The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
 pieces themselves. A file gets its final name only when it is complete.
 
-**Written down first, then done.** The name a file will get is in the records before the file takes it. So a crash at any
-moment leaves something the next start can finish, and one function finishes files in every case: when they arrive, when a
-sender comes back, and at the start. A file that can't be saved, say because another file has the name of its folder, is
-marked with the reason and the rest goes on. A folder is made when the first file in it is saved, so a cancelled transfer
-leaves none behind.
+**Written down first, then done.** Data is on the disk before the records say it arrived, and the name a file will get is in the
+records before the file takes it. So a crash or a power cut at any moment leaves something the next start can finish, and one
+function finishes files in every case: when they arrive, when a sender comes back, and at the start. A file that can't be
+saved, say because another file has the name of its folder, is marked with the reason and the rest goes on. A folder is made
+when the first file in it is saved, so a cancelled transfer leaves none behind.
+
+Waiting for the disk costs time. All files of one request are written, then synced together, then recorded together. On Linux with
+an SSD, saving to the computer became no slower, because fewer steps in the database make up for it; many small files for
+another device take up to half as long again, which is still faster than Wi-Fi. The cost is higher for many small files on
+a hard disk, or on Windows, which waits for each file. We accept that, because people delete their copy once they are told
+that a file has arrived.
 
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
 chosen over the newer private file system because it works on plain http, which is what a phone uses to open
