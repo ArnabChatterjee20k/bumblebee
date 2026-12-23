@@ -5,4 +5,5 @@ mod handing_over;
 mod introductions;
 mod pairing;
 mod support;
+mod terminal;
 mod transfers;
