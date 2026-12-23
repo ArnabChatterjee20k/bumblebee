@@ -48,4 +48,4 @@ six-digit number to be sure nobody sits in between, not even the server that int
 - `crates/core`: pieces, paths, storage and resuming. Knows nothing about the network, so it can be tested hard on its own.
 - `crates/cli`: the server, finding other servers, and the command line.
 - `web`: the page. `web/src/direct` is direct mode; the rest of the page uses only its `index.ts`.
-- `e2e`: browsers against the real binary.
+- `e2e`: browsers against the real binary. `e2e/android` does the same with Chrome on an Android emulator; CI starts one for it.

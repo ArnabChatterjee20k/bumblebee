@@ -29,17 +29,7 @@ for (const how of ["screen off", "another app"] as const) {
     await android.chooseFiles(["film.mp4"]);
     await expect.poll(stored).toBeGreaterThanOrEqual(2 * CHUNK);
     const left = await stored();
-    await android.away(how, async () => {
-      await wait(AWAY);
-      const uid = /\d+/.exec(
-        await android.shell("pm list packages -U com.android.chrome | sed s/.*uid://"),
-      )?.[0];
-      console.log(
-        await android.shell(
-          `dumpsys netpolicy | grep -E "UID=${uid}|uid=${uid}|${uid}:" | head -20; dumpsys activity processes | grep -E "Proc # .*chrome" | head`,
-        ),
-      );
-    });
+    await android.away(how, () => wait(AWAY));
     const back = await stored();
     const sentBefore = road.up;
     console.log(`${how}: ${left / MIB} MiB there when leaving, ${back / MIB} when back`);
