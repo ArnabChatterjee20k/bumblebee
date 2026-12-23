@@ -146,7 +146,7 @@ What the receiver does with an offer:
 
 A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`.
 
-A sender that was cancelled while the connection was lost keeps looking, and sends its offer with the `proof` followed by `cancel`.
+A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and sends its offer with the `proof` followed by `cancel`. A receiver that knew already answers with `cancel`.
 
 `cancel` from the receiver has `"reason": "full"` when that device has no space left. A page of an earlier version doesn't send it and ignores it.
 

@@ -15,6 +15,8 @@ import type { Store } from "./store";
 
 /** How long to look for a device that maybe never accepted. */
 const GIVE_UP_AFTER = 20_000;
+/** How long to look for a device that should hear of the end. */
+const TELL_FOR = 60 * 60 * 1000;
 
 export class Sending extends Session {
   readonly direction = "send";
@@ -24,8 +26,9 @@ export class Sending extends Session {
   /** From an earlier try. It proves that this is the same device. */
   private earlierKey: ReconnectKey | null = null;
   private accepted = false;
-  /** Ended while the connection was lost, so the other device still waits. */
+  /** Ended on this side. The connection may have been lost by then, without anyone knowing yet. */
   private untold = false;
+  private endedAt = 0;
   private givingUp: ReturnType<typeof setTimeout> | undefined;
   private chunks: ChunkSender | null = null;
   /** What the receiver already had when this connection opened. */
@@ -46,7 +49,8 @@ export class Sending extends Session {
 
   /** Set while the other device should be looked for. */
   get searchTag(): string | null {
-    return this.stage === "reconnecting" || this.untold ? this.reconnectKey.tag : null;
+    const tells = this.untold && Date.now() - this.endedAt < TELL_FOR;
+    return this.stage === "reconnecting" || tells ? this.reconnectKey.tag : null;
   }
 
   /** The other device knows this key from an earlier try at the same files. */
@@ -82,6 +86,22 @@ export class Sending extends Session {
     if (this.stage !== "pinNeeded") return;
     this.control?.send({ type: "pin", pin });
     this.setStage("waiting");
+  }
+
+  override cancel(): void {
+    this.tellLater();
+    super.cancel();
+  }
+
+  /** A new try goes on with it, so nobody should hear later that it was cancelled. */
+  replace(): void {
+    this.cancel();
+    this.untold = false;
+  }
+
+  override fail(error: unknown): void {
+    this.tellLater();
+    super.fail(error);
   }
 
   protected handle(message: Control): void {
@@ -137,7 +157,6 @@ export class Sending extends Session {
   protected override end(stage: End, message?: string): void {
     // Otherwise it can go on later, from what the other device has.
     if (stage === "done") this.forget(this.reconnectKey, this.earlierKey);
-    this.untold = this.stage === "reconnecting" && this.accepted;
     super.end(stage, message);
   }
 
@@ -145,6 +164,12 @@ export class Sending extends Session {
     this.chunks?.stop();
     this.chunks = null;
     super.hangUp();
+  }
+
+  private tellLater(): void {
+    if (this.ended || !this.accepted) return;
+    this.untold = true;
+    this.endedAt = Date.now();
   }
 
   private forget(...keys: (ReconnectKey | null)[]): void {
