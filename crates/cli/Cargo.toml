@@ -1,0 +1,40 @@
+[package]
+name = "bumblebee-share"
+description = "Send files and folders between your devices over your own network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "bumblebee_server"
+
+[[bin]]
+name = "bumblebee"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+blake3 = "1.8.9"
+bumblebee-share-core = { path = "../core", version = "0.1.0" }
+clap = { version = "4.6.10", features = ["derive"] }
+hostname = "0.4.2"
+if-addrs = "0.16.0"
+mime_guess = "2.0.5"
+percent-encoding = "2.3.2"
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
+rust-embed = "8.14.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-stream = "0.1.19"
+zip = { version = "9.10.1", default-features = false }
+
+[dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "cookies", "blocking"] }
+tempfile = "3.27.0"
