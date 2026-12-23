@@ -10,6 +10,7 @@ import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
 import { type Download, Receiving } from "./receiving";
 import { download } from "./save";
+import { isSameSecret } from "./secret";
 import { Sending } from "./sending";
 import { prove } from "./session";
 import { Store } from "./store";
@@ -379,7 +380,8 @@ export class DirectMode extends Observable implements Direct {
   ): Promise<ReconnectKey | null> {
     if (!offer.proof) return null;
     const key = this.receiving(id)?.reconnectKey ?? (await this.store.transfer(id))?.reconnect;
-    return key && offer.proof === (await prove(key.secret, "sender", control)) ? key : null;
+    if (!key) return null;
+    return isSameSecret(offer.proof, await prove(key.secret, "sender", control)) ? key : null;
   }
 
   private async checkPin(names: string[], control: ControlStream): Promise<boolean> {
@@ -393,7 +395,9 @@ export class DirectMode extends Observable implements Direct {
         control.close();
         return false;
       }
-      if (answer.pin === pin) return true;
+      // Others may have been wrong on other connections while this one waited.
+      if (this.pinGuard.isBlocked(names)) break;
+      if (isSameSecret(answer.pin, pin)) return true;
       this.pinGuard.countWrong(names);
       wrong = true;
     }
