@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { expect, test } from "../support/test";
+import { COMPUTER, expect, PIN, test } from "../support/test";
 
 test("the Back button closes a window and stays on the page", async ({ phone, server }) => {
   const { page } = phone;
@@ -18,6 +18,50 @@ test("the Back button closes a window and stays on the page", async ({ phone, se
   await page.goBack();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await phone.isReady();
+});
+
+test("another computer opens next to this page, and gets this device's name", async ({
+  phone,
+  server,
+  start,
+  scratch,
+}) => {
+  const { page } = phone;
+  const args = ["--dir", join(scratch, "other"), "--port", "0", "--pin", PIN, "--name", "other-pc"];
+  const other = await start("serve", ...args, "--no-qr", "--no-discovery");
+  const openOther = async () => {
+    await page.getByRole("button", { name: "Change computer" }).click();
+    await page.getByLabel("Or type its address").fill("banana");
+    await page.getByRole("button", { name: "Open" }).click();
+    await expect(page.getByText("That is not an address.")).toBeVisible();
+    await page.getByLabel("Or type its address").fill(new URL(other.address).host);
+    const opening = page.context().waitForEvent("page");
+    await page.getByRole("button", { name: "Open" }).click();
+    const tab = await opening;
+    await expect(page.getByText("If nothing answers there, come back here")).toBeVisible();
+    await phone.closeDialog();
+    return tab;
+  };
+  const tab = await openOther();
+  await expect(tab.getByLabel("This device’s name")).toHaveValue(phone.name);
+  await tab.getByLabel("PIN").fill(PIN);
+  await tab.getByRole("button", { name: "Connect" }).click();
+  await expect(tab.getByText("Others see this device as")).toContainText(phone.name);
+  await tab.close();
+
+  const settings = await phone.openSettings();
+  await settings.getByLabel("This device’s name").fill("Red phone");
+  await settings.getByRole("button", { name: "Save" }).click();
+  await expect(settings.getByText("Saved", { exact: true })).toBeVisible();
+  await phone.closeDialog();
+  const again = await openOther();
+  // It is offered, not taken over: anyone can make such a link.
+  await expect(again.getByText("Others see this device as")).toContainText(phone.name);
+  await again.getByRole("button", { name: "Use it" }).click();
+  await expect(again.getByText("Others see this device as")).toContainText("Red phone");
+  await again.close();
+  expect(page.url()).toBe(`${server.address}/`);
+  await expect(page.getByRole("radio", { name: COMPUTER })).toBeChecked();
 });
 
 test("a reload with a window open costs no extra Back", async ({ phone, server }) => {
