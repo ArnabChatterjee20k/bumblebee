@@ -36,6 +36,8 @@ export function ChooseButton(props: {
   label: string;
   class?: string;
   disabled?: boolean;
+  /** Before the browser's own window opens. */
+  onOpen?: () => void;
   onChoose: (files: OutgoingFile[]) => void;
   onProblem: (message: string) => void;
 }) {
@@ -60,7 +62,10 @@ export function ChooseButton(props: {
         type="button"
         class={props.class ?? "button"}
         disabled={props.disabled}
-        onClick={() => input.current?.click()}
+        onClick={() => {
+          props.onOpen?.();
+          input.current?.click();
+        }}
       >
         <Icon name={props.folder ? "folder" : "file"} />
         {props.label}
@@ -154,6 +159,7 @@ export function FieldForm(props: {
           maxLength={props.maxLength}
           autocomplete="off"
           autocapitalize={props.exact ? "off" : undefined}
+          autocorrect={props.exact ? "off" : undefined}
           spellcheck={props.exact ? false : undefined}
           inputMode={props.numeric ? "numeric" : undefined}
           aria-describedby={props.hint && `${id}-hint`}

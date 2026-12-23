@@ -106,6 +106,18 @@ export interface Choice {
   direct: boolean;
   /** Its place in the list. */
   position: number;
+  /** Nobody chose it yet, so something else may be offered when it is removed. */
+  isDefault?: boolean;
+}
+
+export interface CurrentChoice {
+  choice: Choice;
+  /** The list to show. */
+  targets: Target[];
+  /** Files can go there right now. */
+  ready: boolean;
+  /** The computer no longer knows it, so waiting for it is no use. */
+  removed: boolean;
 }
 
 export const choose = (target: Target, direct = target.recipient === null): Choice => ({
@@ -121,8 +133,12 @@ export const choose = (target: Target, direct = target.recipient === null): Choi
 export function follow(
   choice: Choice,
   targets: Target[],
-): { choice: Choice; targets: Target[]; ready: boolean } {
+  /** A computer lists its devices also while they are away, so one that is missing was removed. */
+  listsAway = false,
+): CurrentChoice {
   const target = findTarget(targets, choice.target);
+  if (!target && (listsAway || choice.target.recipient))
+    return { choice, targets, ready: false, removed: true };
   if (!target) {
     const gone = { ...choice.target, online: false };
     const { position } = choice;
@@ -130,13 +146,27 @@ export function follow(
       choice: { ...choice, target: gone },
       targets: [...targets.slice(0, position), gone, ...targets.slice(position)],
       ready: false,
+      removed: false,
     };
   }
   return {
     choice: { ...choice, target, position: targets.indexOf(target) },
     targets,
     ready: (choice.direct ? target.peerId : target.recipient) !== null,
+    removed: false,
   };
+}
+
+/** What is chosen now. `first` is the default. */
+export function currentChoice(
+  chosen: Choice | null,
+  targets: Target[],
+  first: Target | undefined,
+  listsAway = false,
+): CurrentChoice | null {
+  const current = chosen && follow(chosen, targets, listsAway);
+  if (current && !(current.removed && chosen.isDefault)) return current;
+  return first ? follow({ ...choose(first), isDefault: true }, targets) : null;
 }
 
 /** Peer ids change on every connection, so a peer is also found by its name. */
