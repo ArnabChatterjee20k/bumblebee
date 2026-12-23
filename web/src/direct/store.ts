@@ -80,7 +80,7 @@ export class Store {
   async keepSendingKey(transfer: string, { tag, secret }: ReconnectKey): Promise<void> {
     const created = Date.now();
     await this.changeSendingKeys((keys) => [
-      ...keys.filter((key) => created - key.created < ABANDONED_AFTER),
+      ...keys.filter((key) => isRecent(key, created)),
       { transfer, tag, secret, created },
     ]);
   }
@@ -113,6 +113,12 @@ export class Store {
 
   putTransfer(record: TransferRecord): Promise<void> {
     return this.write(["transfers"], (store) => store("transfers").put(record));
+  }
+
+  changeKey(id: string, reconnect: ReconnectKey, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store, record) =>
+      store("transfers").put({ ...record, reconnect }),
+    );
   }
 
   async arrived(id: string): Promise<Arrived> {
@@ -174,6 +180,7 @@ export class Store {
   }
 
   async cleanUp(now = Date.now()): Promise<void> {
+    await this.changeSendingKeys((keys) => keys.filter((key) => isRecent(key, now)));
     for (const { id, updated, downloaded, owner } of await this.transfers()) {
       if (now - updated > (downloaded ? DOWNLOADED_AFTER : ABANDONED_AFTER))
         await this.forget(id, owner);
@@ -252,6 +259,8 @@ export class Store {
     });
   }
 }
+
+const isRecent = ({ created }: SendingKey, now: number) => now - created < ABANDONED_AFTER;
 
 /** Every key that starts with these values: arrays sort after numbers. */
 function within(...start: (string | number)[]): IDBKeyRange {
