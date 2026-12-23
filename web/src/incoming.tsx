@@ -6,8 +6,8 @@ import type { Handled } from "./handled";
 import { senderName } from "./server-transfers";
 
 /**
- * Files that wait for the person, to accept them or to download them. Accepted ones stay below
- * them, also when they have ended, until the person removes them.
+ * Files that wait for the person, to accept them or to download them. Accepted ones come
+ * after them and stay, also when they have ended, until the person removes them.
  */
 export type Waiting = { key: string; text: string; asks: boolean } & (
   | { direct: DirectTransfer }
@@ -60,20 +60,21 @@ const SETTLE_MS = 500;
 const TOUCHES = ["pointerdown", "pointermove", "keydown", "scroll"];
 
 /**
- * Something new at the top moves everything below it. So it waits while the person is busy, and a
+ * Everything keeps its place, also when it was accepted, until something new comes to the top.
+ * That moves everything below it. So it waits while the person is busy, and a
  * bar over the page says that it is there. The bar also shows when the page is scrolled down.
  */
 export function useIncoming(waiting: Waiting[]) {
-  const [placed, setPlaced] = useState(() => new Set(waiting.map(({ key }) => key)));
+  const [placed, setPlaced] = useState(() => waiting.map(({ key }) => key));
   const [inView, setInView] = useState(true);
   const [settling, setSettling] = useState(false);
   const section = useRef<HTMLElement>(null);
   const below = useRef<HTMLElement>(null);
   const touchedAt = useRef(Number.NEGATIVE_INFINITY);
-  const shown = waiting.filter(({ key }) => placed.has(key));
+  const shown = placed.flatMap((key) => waiting.find((item) => item.key === key) ?? []);
   const keys = waiting.map(({ key }) => key).join();
   const shownKeys = shown.map(({ key }) => key).join();
-  const place = () => setPlaced(new Set(waiting.map(({ key }) => key)));
+  const place = () => setPlaced(waiting.map(({ key }) => key));
 
   useEffect(() => {
     const touched = () => {
@@ -132,7 +133,8 @@ export function useIncoming(waiting: Waiting[]) {
   }, [keys]);
 
   const asking = waiting.filter(({ asks }) => asks);
-  const needsBar = asking.length > 0 && (asking.some(({ key }) => !placed.has(key)) || !inView);
+  const needsBar =
+    asking.length > 0 && (asking.some(({ key }) => !placed.includes(key)) || !inView);
   const show = () => {
     place();
     // The new cards are there after the next drawing.

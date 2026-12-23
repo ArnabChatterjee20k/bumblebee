@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import { afterDownload, keepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import { percent } from "./format";
+import { stayHint } from "./standstill";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText, FieldForm } from "./ui";
@@ -16,15 +17,14 @@ const chosenFolders = new Map<string, string>();
 
 /** Said early, because the browser asks as soon as everything is here. */
 const keepHintFor = (transfer: DirectTransfer) =>
-  transfer.direction === "receive" && !chosenFolders.has(transfer.id)
-    ? (keepHint(transfer) ?? "")
-    : "";
+  transfer.savedTo === "downloads" ? (keepHint(transfer) ?? "") : "";
 
 /** Only a chosen folder is sure to have it. What a browser does with a download can't be seen. */
 function arrivedAt(transfer: DirectTransfer): string {
-  const folder = chosenFolders.get(transfer.id);
-  if (folder === "") return "Saved in the folder you chose";
-  if (folder !== undefined) return `Saved in the folder “${folder}” you chose`;
+  if (transfer.savedTo === "folder") {
+    const folder = chosenFolders.get(transfer.id);
+    return folder ? `Saved in the folder “${folder}” you chose` : "Saved in the folder you chose";
+  }
   return `Arrived. ${afterDownload(transfer)}`;
 }
 
@@ -39,7 +39,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;
     case "active":
-      return `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices. ${keepHintFor(transfer)}`.trim();
+      return `${sending ? "Sending" : "Receiving"}. ${stayHint(true)} ${keepHintFor(transfer)}`.trim();
     case "paused":
       return "Paused";
     case "reconnecting":
@@ -231,7 +231,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
             onConfirm={() => direct.cancel(id)}
           />
         )}
-        {!sending && status === "done" && !chosenFolders.has(id) && (
+        {status === "done" && transfer.savedTo === "downloads" && (
           <button type="button" class="button" onClick={() => direct.downloadAgain(id)}>
             Download again
           </button>

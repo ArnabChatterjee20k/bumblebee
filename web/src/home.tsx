@@ -10,11 +10,13 @@ import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
 import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
+import { useScreenOn } from "./screen-on";
 import { SendPanel } from "./send-panel";
 import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
+import { useStandstill } from "./standstill";
 import { listTargets, ownName, type Target } from "./targets";
 import { errorText } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
@@ -53,6 +55,20 @@ export function Home(props: {
     addEventListener("beforeunload", warn);
     return () => removeEventListener("beforeunload", warn);
   }, [isSending]);
+
+  const isRunning =
+    session?.uploads.some((upload) => upload.active) ||
+    direct.state.transfers.some(
+      (transfer) =>
+        directActive(transfer) && !["waiting", "pinNeeded", "paused"].includes(transfer.status),
+    );
+  useScreenOn(isRunning ?? false);
+  useStandstill(
+    isRunning ?? false,
+    () =>
+      sum(session?.uploads.map((upload) => upload.transferred) ?? []) +
+      sum(direct.state.transfers.map((transfer) => transfer.transferred)),
+  );
 
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
   const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
@@ -152,6 +168,8 @@ export function Home(props: {
   );
 }
 
+const sum = (numbers: number[]) => numbers.reduce((total, number) => total + number, 0);
+
 /** More accepted files than these would push everything else off the screen. */
 const ACCEPTED_SHOWN = 3;
 
@@ -163,30 +181,32 @@ function Incoming(props: {
 }) {
   const { waiting, direct, state, onHandled } = props;
   const [all, setAll] = useState(false);
-  // What waits for an answer comes first, and is never hidden.
-  const limit = waiting.filter(({ asks }) => asks).length + ACCEPTED_SHOWN;
+  // What waits for an answer is never hidden.
+  const extra = all ? [] : waiting.filter(({ asks }) => !asks).slice(ACCEPTED_SHOWN);
   return (
     <>
       <ul class="cards">
-        {(all ? waiting : waiting.slice(0, limit)).map((item) =>
-          "direct" in item ? (
-            <DirectCard key={item.key} transfer={item.direct} direct={direct} />
-          ) : (
-            state && (
-              <ReadyCard
-                key={item.key}
-                transfer={item.ready}
-                state={state}
-                onDownload={() => onHandled(item.key, "downloaded")}
-                onLater={() => onHandled(item.key, "later")}
-              />
-            )
-          ),
-        )}
+        {waiting
+          .filter((item) => !extra.includes(item))
+          .map((item) =>
+            "direct" in item ? (
+              <DirectCard key={item.key} transfer={item.direct} direct={direct} />
+            ) : (
+              state && (
+                <ReadyCard
+                  key={item.key}
+                  transfer={item.ready}
+                  state={state}
+                  onDownload={() => onHandled(item.key, "downloaded")}
+                  onLater={() => onHandled(item.key, "later")}
+                />
+              )
+            ),
+          )}
       </ul>
-      {!all && waiting.length > limit && (
+      {extra.length > 0 && (
         <button type="button" class="button quiet" onClick={() => setAll(true)}>
-          Show {waiting.length - limit} more
+          Show {extra.length} more
         </button>
       )}
     </>

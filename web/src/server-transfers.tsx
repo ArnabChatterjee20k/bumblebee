@@ -9,12 +9,13 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
-import { afterDownload, keepHint } from "./device-name";
+import { afterDownload, keepHint, mayAskToKeep } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { stayHint } from "./standstill";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
 import type { Upload } from "./upload";
@@ -44,7 +45,7 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
     case "preparing":
       return "Getting ready…";
     case "sending":
-      return "Sending. Keep this page open.";
+      return `Sending. ${stayHint()}`;
     case "waiting":
       return `${upload.message} Sending goes on by itself.`;
     case "paused":
@@ -433,6 +434,9 @@ function FileList({ transfer }: { transfer: Transfer }) {
     <details class="files" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show {formatFiles(transfer.files)}</summary>
       {problem && <p class="error">{problem}</p>}
+      {files?.some(({ path }) => mayAskToKeep(path)) && (
+        <p>If the browser asks about one of these files, choose “Keep”.</p>
+      )}
       <ul>
         {files?.slice(0, shown).map(({ index, path, size, complete }) => (
           <li key={index}>

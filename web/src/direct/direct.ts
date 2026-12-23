@@ -23,6 +23,8 @@ type Signal =
 
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
+const CONNECT_TRIES = 3;
+const RETRY_AFTER = 300;
 const OFFER_TIMEOUT = 20_000;
 const PIN_TIMEOUT = 5 * 60_000;
 const MAX_ROOMS = 32;
@@ -38,6 +40,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
   /** Incoming connections that have not become a transfer yet, by peer. */
   private readonly arriving = new Map<string, number>();
+  /** While offers of a transfer wait for an earlier try to stop: the last one that came. */
+  private readonly newestOffers = new Map<string, ControlStream>();
   /** Newest first, as shown. */
   private transfers: (Sending | Receiving)[] = [];
   private readonly seeking = new Set<Sending>();
@@ -205,9 +209,7 @@ export class DirectMode extends Observable implements Direct {
 
   private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
     try {
-      const connection = this.openConnection(randomId(), peer);
-      await connection.offer();
-      await connection.opened;
+      const connection = await this.reach(sending, peer);
       sending.peer = { id: peer.id, name: peer.name };
       await sending.attach(new ControlStream(connection));
     } catch (error) {
@@ -215,6 +217,21 @@ export class DirectMode extends Observable implements Direct {
       if (!sending.searchTag) sending.fail(error);
     } finally {
       this.seeking.delete(sending);
+    }
+  }
+
+  /** A lost signal or a hiccup of the browser stops a connection from forming. So this tries again. */
+  private async reach(sending: Sending, peer: IntroducedPeer): Promise<Connection> {
+    for (let tries = 1; ; tries++) {
+      try {
+        const connection = this.openConnection(randomId(), peer);
+        await connection.offer();
+        await connection.opened;
+        return connection;
+      } catch (error) {
+        await pause(RETRY_AFTER);
+        if (tries === CONNECT_TRIES || sending.ended) throw error;
+      }
     }
   }
 
@@ -292,9 +309,9 @@ export class DirectMode extends Observable implements Direct {
       return;
     }
     if (!key && !(await this.checkPin([peer.id, offer.device], control))) return;
-    if (earlier) {
-      earlier.cancel();
-      this.hide(earlier);
+    if (!(await this.takeOver(id, control))) {
+      control.close();
+      return;
     }
     // Nobody can fill the list with offers that came to nothing.
     for (const old of this.transfers) {
@@ -313,6 +330,21 @@ export class DirectMode extends Observable implements Direct {
     );
     this.show(receiving);
     receiving.ask(control);
+  }
+
+  /**
+   * Waits until no earlier try at the same transfer is busy. False when a newer offer came while
+   * waiting: only the newest is shown.
+   */
+  private async takeOver(id: string, control: ControlStream): Promise<boolean> {
+    this.newestOffers.set(id, control);
+    for (let earlier = this.receiving(id); earlier; earlier = this.receiving(id)) {
+      await earlier.stop();
+      this.hide(earlier);
+    }
+    const newest = this.newestOffers.get(id) === control;
+    if (newest) this.newestOffers.delete(id);
+    return newest;
   }
 
   /** The reconnect key, when the sender shows that it knows it too. */
@@ -471,6 +503,8 @@ export class DirectMode extends Observable implements Direct {
 
   private readonly onPageHide = () => this.dropConnections();
 }
+
+const pause = (time: number) => new Promise<void>((resolve) => setTimeout(resolve, time));
 
 async function within<T>(time: number, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
