@@ -1,18 +1,25 @@
 import { fileListHash } from "../chunk";
 import { Observable } from "../observable";
+import { agreeOnNumber } from "./check-number";
+import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
+import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
-import { MAX_FILES, type Offer, type ReconnectKey } from "./messages";
+import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
 import { type Download, Receiving } from "./receiving";
 import { download } from "./save";
+import { isSameSecret } from "./secret";
 import { Sending } from "./sending";
 import { prove } from "./session";
-import { Store } from "./store";
+import { StorageError, Store } from "./store";
+import { Tabs } from "./tabs";
+import { FORGET_AFTER, REFUSE_AFTER, type Try, TryGuard } from "./try-guard";
 import { WakeLock } from "./wake-lock";
+import { within } from "./within";
 
 /** What devices send each other through the introducer. */
 type Signal =
@@ -21,16 +28,38 @@ type Signal =
   | { looking: string }
   | { here: string };
 
+/** A transfer that both devices have the key of. */
+interface Known {
+  id: string;
+  key: ReconnectKey;
+  /** From the connection on which the key was told. */
+  checkNumber: string | null;
+}
+
+const VANISHING =
+  "Several offers disappeared before you could answer. The connection may be bad, or someone may be trying to get between your devices. Compare the check number before you accept.";
+const TOO_MANY =
+  "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don’t expect. Sending through a computer still works.";
+const UNREADABLE =
+  "This browser can’t read what this page has stored here, perhaps because the disk is full. Free some space. Until then, no files can be sent directly to or from this device.";
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
+/** Time for a device to say that it knows a key. */
+const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
+const READ_AGAIN_AFTER = 3000;
+const DISTRUST_FOR = 60_000;
+const OTHERS_FIRST = 1000;
 const OFFER_TIMEOUT = 20_000;
 const PIN_TIMEOUT = 5 * 60_000;
 /** One less than the server allows, because every browser has a room of its own. */
 const MAX_ROOMS = 31;
 /** Connections and unanswered offers one device may have open here. */
 const MAX_PER_PEER = 20;
+
+const isSame = (sending: Sending, transfer: string, peer: IntroducedPeer): boolean =>
+  sending.transfer === transfer && sending.peer.id === peer.id;
 
 export class DirectMode extends Observable implements Direct {
   private readonly introducer = new Introducer({
@@ -39,6 +68,13 @@ export class DirectMode extends Observable implements Direct {
     onSignal: (from, data) => this.receiveSignal(from, data as Signal),
   });
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
+  /** Cancelled and no longer in the list, but the other device doesn't know yet. */
+  private removed: Sending[] = [];
+  /** Those who wait to hear that a device knows a key. */
+  private readonly asked = new Set<(tag: string, from: string) => void>();
+  private tabs: Tabs | null = null;
+  /** For every transfer that is being connected. */
+  private readonly chosen = new Map<Sending, ChosenDevice>();
   /** Incoming connections that have not become a transfer yet, by peer. */
   private readonly arriving = new Map<string, number>();
   /** While offers of a transfer wait for an earlier try to stop: the last one that came. */
@@ -46,8 +82,15 @@ export class DirectMode extends Observable implements Direct {
   /** Newest first, as shown. */
   private transfers: (Sending | Receiving)[] = [];
   private readonly seeking = new Set<Sending>();
+  /** Devices that lately said they were the receiver, but did not connect or prove it. */
+  private readonly unproven = new Set<string>();
   private readonly pinGuard = new PinGuard();
+  private readonly tryGuard = new TryGuard();
   private readonly wakeLock = new WakeLock();
+  private readonly keptMark: KeptMark;
+  private lost: Kept = { pin: false, paired: false };
+  private isUnreadable = false;
+  private readAgain: ReturnType<typeof setTimeout> | undefined;
   private rooms: string[] = [];
   /** Only tabs of this browser know it, so whoever is in it is this device. */
   private ownRoom = randomId();
@@ -61,30 +104,39 @@ export class DirectMode extends Observable implements Direct {
     private readonly downloadFile: Download = download,
   ) {
     super();
+    this.keptMark = new KeptMark(`${store.name}.kept`);
+    store.onClosed = () => this.readStored().catch(() => {});
   }
 
   get state(): DirectState {
     return {
       online: this.introducer.online,
-      peers: this.introducer.peers.map(({ id, name, nearby, rooms }) => ({
+      peers: this.introducer.peers.map(({ id, name, device, nearby, rooms }) => ({
         id,
         name,
+        device,
         nearby,
         paired: rooms.some((room) => this.rooms.includes(room)),
       })),
       transfers: this.transfers.map((transfer) => transfer.snapshot),
+      warning: this.warning,
+      lost: lostText(this.lost),
     };
   }
 
   start(): void {
     if (this.look !== undefined) return;
     this.look = setInterval(() => this.lookForLost(), LOOK_EVERY);
+    this.tabs = new Tabs((owner) =>
+      this.transfers.some((t) => t instanceof Receiving && t.owner === owner && !t.ended),
+    );
     addEventListener("online", this.onWake);
     addEventListener("pagehide", this.onPageHide);
     document.addEventListener("visibilitychange", this.onWake);
     this.store
       .cleanUp()
-      .then(() => this.loadRooms())
+      .catch(() => {}) // on a full disk nothing can be written, but still be read
+      .then(() => this.readStored())
       .catch(() => {}) // without storage, devices nearby still work
       .finally(() => {
         if (this.look !== undefined) this.introducer.connect();
@@ -93,7 +145,9 @@ export class DirectMode extends Observable implements Direct {
 
   stop(): void {
     clearInterval(this.look);
+    clearTimeout(this.readAgain);
     this.look = undefined;
+    this.tabs?.close();
     removeEventListener("online", this.onWake);
     removeEventListener("pagehide", this.onPageHide);
     document.removeEventListener("visibilitychange", this.onWake);
@@ -106,8 +160,20 @@ export class DirectMode extends Observable implements Direct {
     this.introducer.greet();
   }
 
-  setReceivePin(pin: string | null): Promise<void> {
-    return this.store.setSetting("pin", pin);
+  async setReceivePin(pin: string | null): Promise<void> {
+    await saved(this.store.setSetting("pin", pin));
+    this.keptMark.set({ pin: pin !== null });
+    await this.lookForLoss();
+  }
+
+  confirmLost(): void {
+    const kept = this.keptMark.get();
+    this.keptMark.set({
+      pin: kept.pin && !this.lost.pin,
+      paired: kept.paired && !this.lost.paired,
+    });
+    this.lost = { pin: false, paired: false };
+    this.changed();
   }
 
   getReceivePin(): Promise<string | null> {
@@ -135,7 +201,7 @@ export class DirectMode extends Observable implements Direct {
   async useLink(room: string): Promise<void> {
     if (!/^[\w-]{16,128}$/.test(room)) throw new Error("This link does not work. Make a new one.");
     if (!this.rooms.includes(room)) {
-      await this.store.putRoom({ room, created: Date.now(), used: false });
+      await saved(this.store.putRoom({ room, created: Date.now(), used: false }));
       await this.loadRooms();
     }
     this.introducer.greet();
@@ -143,7 +209,8 @@ export class DirectMode extends Observable implements Direct {
 
   async unpair(peerId: string): Promise<void> {
     const shared = this.peer(peerId)?.rooms ?? [];
-    await this.store.deleteRooms(shared);
+    await saved(this.store.deleteRooms(shared));
+    if (!(await this.isPaired())) this.keptMark.set({ paired: false });
     await this.loadRooms();
     this.introducer.greet();
   }
@@ -162,18 +229,20 @@ export class DirectMode extends Observable implements Direct {
       size: file.size,
       modified: file.lastModified,
     }));
+    insistPossibleSize(metas);
     const transfer = await fileListHash(metas);
-    this.replaceEarlier(peer, transfer);
+    this.replaceEarlier((earlier) => isSame(earlier, transfer, peer));
     const sending = new Sending(
       randomId(),
       { id: peer.id, name: peer.name },
       files,
       transfer,
       await this.deviceId(),
+      this.store,
       () => this.transferChanged(),
     );
     this.show(sending);
-    this.connect(sending, peer);
+    this.startSending(sending, peer);
   }
 
   async accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void> {
@@ -201,37 +270,98 @@ export class DirectMode extends Observable implements Direct {
     this.transfer(id)?.cancel();
   }
 
+  /** For a finished one that went to the browser's downloads. */
+  downloadAgain(id: string): void {
+    const transfer = this.transfer(id);
+    if (transfer instanceof Receiving) transfer.downloadAgain();
+  }
+
   async dismiss(id: string): Promise<void> {
     const transfer = this.transfer(id);
     if (!transfer) return;
     this.hide(transfer);
-    if (transfer instanceof Receiving) await transfer.dismiss();
-    else transfer.cancel();
+    if (transfer instanceof Receiving)
+      await transfer.dismiss((owner) => this.isBusyElsewhere(owner));
+    else {
+      transfer.cancel();
+      if (transfer.searchTag) this.removed.push(transfer);
+    }
+  }
+
+  private async isBusyElsewhere(owner: string): Promise<boolean> {
+    return (await this.tabs?.isBusyWith(owner)) ?? false;
   }
 
   // Sending
 
+  private async startSending(sending: Sending, peer: IntroducedPeer): Promise<void> {
+    const key = await this.keyKnownTo(peer, sending.transfer);
+    if (key && !sending.ended) {
+      // The earlier one is still looking, or came back to this device by itself just now.
+      this.replaceEarlier(
+        (earlier) =>
+          earlier.searchTag === key.tag ||
+          (earlier !== sending && isSame(earlier, sending.transfer, peer)),
+      );
+      sending.continueWith(key);
+    }
+    await this.connect(sending, peer);
+  }
+
+  /** The key of an earlier try at the same files, when this device knows it. */
+  private async keyKnownTo(peer: IntroducedPeer, transfer: string): Promise<ReconnectKey | null> {
+    const keys = await this.store.sendingKeys(transfer).catch(() => []);
+    if (keys.length === 0) return null;
+    return new Promise((resolve) => {
+      const answered = (tag: string, from: string) => {
+        const key = keys.find((kept) => kept.tag === tag);
+        if (key && from === peer.id) finish(key);
+      };
+      const finish = (key: ReconnectKey | null) => {
+        clearTimeout(timeout);
+        this.asked.delete(answered);
+        resolve(key);
+      };
+      const timeout = setTimeout(() => finish(null), ANSWER_TIME);
+      this.asked.add(answered);
+      for (const { tag } of keys) this.sendSignal(peer.id, { looking: tag });
+    });
+  }
+
   private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
     try {
-      const connection = await this.reach(sending, peer);
-      sending.peer = { id: peer.id, name: peer.name };
-      await sending.attach(new ControlStream(connection));
+      const { connection, reached } = await this.reach(sending, peer);
+      if (await sending.attach(new ControlStream(connection), reached)) return;
     } catch (error) {
       // While reconnecting there will be another try.
-      if (!sending.searchTag) sending.fail(error);
+      if (!sending.searchTag) return sending.fail(error);
     } finally {
       this.seeking.delete(sending);
+      this.chosen.delete(sending);
     }
+    this.unproven.add(peer.id);
+    setTimeout(() => this.unproven.delete(peer.id), DISTRUST_FOR);
   }
 
   /** A lost signal or a hiccup of the browser stops a connection from forming. So this tries again. */
-  private async reach(sending: Sending, peer: IntroducedPeer): Promise<Connection> {
+  private async reach(sending: Sending, peer: IntroducedPeer) {
+    const chosen = new ChosenDevice(peer, this.ownRoom, this.introducer.peers);
+    this.chosen.set(sending, chosen);
     for (let tries = 1; ; tries++) {
+      const { peers } = this.introducer;
+      // An empty list says nothing: this page may just be connecting to the server again.
+      const now = peers.length > 0 ? chosen.find(peers) : peer;
+      if (!now) {
+        throw new Error(
+          `The connection to ${peer.name} was interrupted. Choose it again, so that the files go to the right device.`,
+        );
+      }
+      const { id, name } = now;
       try {
-        const connection = this.openConnection(randomId(), peer);
+        const connection = this.openConnection(randomId(), now);
         await connection.offer();
         await connection.opened;
-        return connection;
+        return { connection, reached: { id, name } };
       } catch (error) {
         await pause(RETRY_AFTER);
         if (tries === CONNECT_TRIES || sending.ended) throw error;
@@ -240,20 +370,21 @@ export class DirectMode extends Observable implements Direct {
   }
 
   /** The same files to the same device continue, so an earlier row would be a second copy. */
-  private replaceEarlier(peer: IntroducedPeer, transfer: string): void {
-    for (const earlier of this.transfers) {
-      if (!(earlier instanceof Sending) || earlier.transfer !== transfer) continue;
-      const lostSameName = earlier.searchTag !== null && earlier.peer.name === peer.name;
-      if (earlier.peer.id !== peer.id && !lostSameName) continue;
-      earlier.cancel();
+  private replaceEarlier(isEarlier: (sending: Sending) => boolean): void {
+    for (const earlier of this.sendings.filter(isEarlier)) {
+      earlier.replace();
       this.hide(earlier);
     }
   }
 
+  private get sendings(): Sending[] {
+    this.removed = this.removed.filter(({ searchTag }) => searchTag !== null);
+    return [...this.transfers.filter((t) => t instanceof Sending), ...this.removed];
+  }
+
   private lookForLost(): void {
-    for (const transfer of this.transfers) {
-      if (!(transfer instanceof Sending) || !transfer.searchTag) continue;
-      if (this.seeking.has(transfer)) continue;
+    for (const transfer of this.sendings) {
+      if (!transfer.searchTag || this.seeking.has(transfer)) continue;
       for (const { id } of this.introducer.peers) {
         this.sendSignal(id, { looking: transfer.searchTag });
       }
@@ -261,8 +392,15 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private found(tag: string, peer: IntroducedPeer): void {
-    const sending = this.transfers.find((t) => t instanceof Sending && t.searchTag === tag);
-    if (!(sending instanceof Sending) || this.seeking.has(sending)) return;
+    for (const answered of this.asked) answered(tag, peer.id);
+    // Or one that never proves anything could take every turn by answering first.
+    if (this.unproven.has(peer.id)) setTimeout(() => this.reconnect(tag, peer), OTHERS_FIRST);
+    else this.reconnect(tag, peer);
+  }
+
+  private reconnect(tag: string, peer: IntroducedPeer): void {
+    const sending = this.sendings.find(({ searchTag }) => searchTag === tag);
+    if (!sending || this.seeking.has(sending)) return;
     this.seeking.add(sending);
     this.connect(sending, peer);
   }
@@ -277,16 +415,29 @@ export class DirectMode extends Observable implements Direct {
     if (open + unanswered.length >= MAX_PER_PEER) return;
     this.arriving.set(peer.id, open + 1);
     let connection: Connection | undefined;
+    let control: ControlStream | undefined;
     try {
       connection = this.openConnection(id, peer);
       connection.receive(signal);
-      const control = new ControlStream(connection);
+      control = new ControlStream(connection);
       await connection.opened;
-      const offer = await within(OFFER_TIMEOUT, control.next());
-      if (offer?.type === "offer") await this.receiveOffer(peer, control, offer);
+      let message = await within(OFFER_TIMEOUT, control.next());
+      let known: Known | null = null;
+      if (message?.type === "known") {
+        known = await this.provenTransfer(control, message.proof);
+        if (known) {
+          const proof = await prove(known.key.secret, "receiver", control);
+          control.send({ type: "known", proof });
+          message = await within(OFFER_TIMEOUT, control.next());
+        }
+      }
+      if (message?.type === "offer") await this.receiveOffer(peer, control, message, known);
       else control.close();
-    } catch {
-      connection?.drop(); // a stranger that does not follow the rules gets no attention
+    } catch (error) {
+      if (error instanceof StorageError) {
+        control?.send({ type: "cancel", reason: "storage" });
+        control?.close();
+      } else connection?.drop(); // a stranger that does not follow the rules gets no attention
     } finally {
       const left = (this.arriving.get(peer.id) ?? 1) - 1;
       if (left > 0) this.arriving.set(peer.id, left);
@@ -298,21 +449,41 @@ export class DirectMode extends Observable implements Direct {
     peer: IntroducedPeer,
     control: ControlStream,
     offer: Offer,
+    proven: Known | null,
   ): Promise<void> {
     // The name of the transfer must fit its files, or stored chunks could be mixed up.
     if (offer.transfer !== (await fileListHash(offer.files))) {
       control.close();
       return;
     }
-    const id = `${offer.device}-${offer.transfer}`;
-    const key = await this.provenKey(id, control, offer);
-    const earlier = this.receiving(id);
-    if (key && earlier?.accepted) {
-      earlier.peer = { id: peer.id, name: peer.name };
-      earlier.continue(control).catch((error) => earlier.fail(error));
+    const { proof } = offer; // on a connection that came back only from an earlier version
+    const known = proven ?? (proof ? await this.provenTransfer(control, proof) : null);
+    if (known && !known.id.startsWith(transferName(offer))) {
+      control.close();
       return;
     }
-    if (!key && !(await this.checkPin([peer.id, offer.device], control))) return;
+    const cameBack = known !== null && !offer.reconnect;
+    const earlier = known && this.receiving(known.id);
+    const goesOn = earlier?.accepted && (cameBack || !earlier.ended || earlier.status === "done");
+    // Others can't keep an accepted transfer from going on: it counts its own new tries.
+    if (!cameBack && (goesOn ? earlier.tries.isFull : this.takesNoMore)) {
+      control.send({ type: "cancel", reason: "tries" });
+      control.close();
+      return;
+    }
+    let attempt: Try | null = null;
+    if (!cameBack) attempt = goesOn ? earlier.tries.count() : this.countTry();
+    control.checkNumber = cameBack
+      ? known.checkNumber
+      : await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
+    if (goesOn) {
+      earlier.peer = { id: peer.id, name: peer.name };
+      earlier.continue(control, offer.reconnect).catch((error) => earlier.fail(error));
+      return;
+    }
+    if (!known && !(await this.checkPin([peer.id, offer.device], control))) return;
+    // Without proof it could be anyone, so it gets nothing to do with what is already here.
+    const id = known?.id ?? `${transferName(offer)}-${randomId()}`;
     if (!(await this.takeOver(id, control))) {
       control.close();
       return;
@@ -329,11 +500,14 @@ export class DirectMode extends Observable implements Direct {
       offer,
       this.store,
       this.downloadFile,
-      key,
+      known?.key ?? null,
       () => this.transferChanged(),
     );
     this.show(receiving);
-    receiving.ask(control);
+    if (attempt) this.tryGuard.forgive(attempt);
+    receiving.ask(control).then(() => {
+      if (!cameBack && !receiving.accepted && receiving.status !== "declined") this.countTry();
+    });
   }
 
   /**
@@ -351,20 +525,42 @@ export class DirectMode extends Observable implements Direct {
     return newest;
   }
 
-  /** The reconnect key, when the sender shows that it knows it too. */
-  private async provenKey(
-    id: string,
-    control: ControlStream,
-    offer: Offer,
-  ): Promise<ReconnectKey | null> {
-    if (!offer.proof) return null;
-    const key = this.receiving(id)?.reconnectKey ?? (await this.store.transfer(id))?.reconnect;
-    return key && offer.proof === (await prove(key.secret, "sender", control)) ? key : null;
+  /** The earlier try whose key the sender knows too. */
+  private async provenTransfer(control: ControlStream, proof: string): Promise<Known | null> {
+    const open = this.transfers.filter((t) => t instanceof Receiving);
+    const candidates = [
+      ...open.map(({ id, reconnectKey, checkNumber }) => ({ id, key: reconnectKey, checkNumber })),
+      ...(await this.store.transfers()).map(({ id, reconnect, checkNumber = null }) => ({
+        id,
+        key: reconnect,
+        checkNumber,
+      })),
+    ];
+    for (const known of candidates) {
+      if (isSameSecret(proof, await prove(known.key.secret, "sender", control))) return known;
+    }
+    return null;
+  }
+
+  /** Offers that wait each have a number of their own, so they count too. */
+  private get takesNoMore(): boolean {
+    const waiting = this.transfers.filter((t) => t instanceof Receiving && t.status === "waiting");
+    return this.tryGuard.recent + waiting.length >= REFUSE_AFTER;
+  }
+
+  private countTry() {
+    setTimeout(() => this.changed(), FORGET_AFTER); // the warning may be over then
+    const one = this.tryGuard.count();
+    this.changed();
+    return one;
   }
 
   private async checkPin(names: string[], control: ControlStream): Promise<boolean> {
     const pin = await this.getReceivePin();
-    if (pin === null) return true;
+    if (pin === null) {
+      this.lookForLoss().catch(() => {});
+      return true;
+    }
     let wrong = false;
     while (!this.pinGuard.isBlocked(names)) {
       control.send({ type: "pinNeeded", wrong });
@@ -373,7 +569,9 @@ export class DirectMode extends Observable implements Direct {
         control.close();
         return false;
       }
-      if (answer.pin === pin) return true;
+      // Others may have been wrong on other connections while this one waited.
+      if (this.pinGuard.isBlocked(names)) break;
+      if (isSameSecret(answer.pin, pin)) return true;
       this.pinGuard.countWrong(names);
       wrong = true;
     }
@@ -432,6 +630,7 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private peersChanged(): void {
+    for (const chosen of this.chosen.values()) chosen.look(this.introducer.peers);
     const met = new Set(this.introducer.peers.flatMap(({ rooms }) => rooms));
     this.markUsed(met).catch(() => {});
     this.lookForLost();
@@ -441,8 +640,50 @@ export class DirectMode extends Observable implements Direct {
   private async markUsed(met: Set<string>): Promise<void> {
     if (met.size === 0) return;
     for (const room of await this.store.rooms()) {
-      if (!room.used && met.has(room.room)) await this.store.putRoom({ ...room, used: true });
+      if (room.used || !met.has(room.room)) continue;
+      await this.store.putRoom({ ...room, used: true });
+      this.keptMark.set({ paired: true });
+      await this.lookForLoss();
     }
+  }
+
+  private async isPaired(): Promise<boolean> {
+    return (await this.store.rooms()).some(({ used }) => used);
+  }
+
+  /** Compares what is stored with what should be. */
+  private async lookForLoss(): Promise<void> {
+    const pin = (await this.getReceivePin()) !== null;
+    const paired = await this.isPaired();
+    const before = this.keptMark.get();
+    const kept = { pin: before.pin || pin, paired: before.paired || paired };
+    this.keptMark.set(kept);
+    this.lost = { pin: kept.pin && !pin, paired: kept.paired && !paired };
+    this.changed();
+  }
+
+  /** Tries until it works: on a full disk, or while the browser deletes it, it can't be opened. */
+  private async readStored(): Promise<void> {
+    clearTimeout(this.readAgain);
+    try {
+      await this.lookForLoss();
+      this.isUnreadable = false;
+    } catch {
+      this.isUnreadable = true;
+      if (this.look === undefined) return;
+      this.readAgain = setTimeout(() => this.readStored().catch(() => {}), READ_AGAIN_AFTER);
+      return;
+    } finally {
+      this.changed();
+    }
+    await this.loadRooms();
+    this.introducer.greet();
+  }
+
+  private get warning(): string | null {
+    if (this.isUnreadable) return UNREADABLE;
+    if (this.takesNoMore) return TOO_MANY;
+    return this.tryGuard.isSuspicious ? VANISHING : null;
   }
 
   private peer(id: string): IntroducedPeer | undefined {
@@ -450,7 +691,10 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private deviceId(): Promise<string> {
-    this.device ??= this.remembered("device");
+    this.device ??= this.remembered("device").catch((error) => {
+      this.device = null;
+      throw error;
+    });
     return this.device;
   }
 
@@ -505,17 +749,22 @@ export class DirectMode extends Observable implements Direct {
     if (document.visibilityState === "hidden") return;
     this.introducer.hurry();
     this.wakeLock.renew();
+    if (this.isUnreadable) this.readStored().catch(() => {});
   };
 
   private readonly onPageHide = () => this.dropConnections();
 }
 
-const pause = (time: number) => new Promise<void>((resolve) => setTimeout(resolve, time));
-
-async function within<T>(time: number, work: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("There was no answer in time.")), time);
+/** What the person set up, not files. */
+const saved = (writing: Promise<void>): Promise<void> =>
+  writing.catch((cause) => {
+    throw new Error(
+      "This could not be saved. The disk of this device may be full: free some up and try again.",
+      { cause },
+    );
   });
-  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
-}
+
+/** The same for every try. Not a secret: everyone who was sent these files knows it. */
+const transferName = ({ device, transfer }: Offer) => `${device}-${transfer}`;
+
+const pause = (time: number) => new Promise<void>((resolve) => setTimeout(resolve, time));

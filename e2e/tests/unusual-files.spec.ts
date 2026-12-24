@@ -76,7 +76,7 @@ test("a single file keeps its unusual name, and an empty one arrives too", async
       const name = file.slice(scratch.length + 1);
       await phone.chooseFiles(file);
       const received = otherPhone.transfer(name).filter({
-        hasText: route === "Directly" ? "directly" : "Ready to download",
+        hasText: route === "Directly" ? "wants to send you" : "sent you",
       });
       const download = await otherPhone.download(
         route === "Directly"
@@ -96,6 +96,8 @@ test("2,000 small files arrive, many in one request", async ({
   saveDir,
   scratch,
 }) => {
+  // It sends them twice and compares every one, which takes a busy machine long.
+  test.setTimeout(120_000);
   const folder = join(scratch, "Photos");
   const sizes = Array.from({ length: 2000 }, (_, i) => [`${i % 20}/photo ${i}.jpg`, i % 3000]);
   await makeFiles(folder, Object.fromEntries(sizes));
@@ -126,7 +128,7 @@ test("a large file arrives whole both ways", async ({ pc, phone, saveDir, scratc
 
   await pc.sendTo(phone.name, "Directly");
   await pc.chooseFiles(film);
-  const received = phone.transfer("film.mkv").filter({ hasText: "From" });
+  const received = phone.transfer("film.mkv").filter({ hasText: "wants to send you" });
   const download = await phone.download(received.getByRole("button", { name: "Accept" }));
   expect(await hashFile(download.path)).toBe(hash);
 });

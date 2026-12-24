@@ -29,7 +29,7 @@ Start `bumblebee serve` on the PC. The first time it asks where to save files: p
 With two phones, open the page on both. With one, use the phone and the PC's browser.
 
 - [ ] **6.** Each sees the other under nearby devices.
-- [ ] **7.** Send the video directly. The other one accepts. Both show the same six-digit number. The video plays to the end.
+- [ ] **7.** Send the video directly. Before the other one accepts, both show the same six-digit number. The video plays to the end.
       Speed: ______ MB/s
 - [ ] **8.** Half way, turn the sender's Wi-Fi off for 15 seconds. It goes on, or says what to do.
 - [ ] **9.** Half way, lock the receiver for a minute. Unlock it: it goes on, or says what to do.

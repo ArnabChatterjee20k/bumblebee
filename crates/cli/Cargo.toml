@@ -22,10 +22,11 @@ anyhow = "1.0.105"
 axum = { version = "0.8.9", features = ["ws"] }
 blake3 = "1.8.9"
 bumblebee-share-core = { path = "../core", version = "1.0.0" }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 clap = { version = "4.6.10", features = ["derive"] }
 crc32fast = "1.5.6"
 hostname = "0.4.2"
-hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["service", "tokio"] }
 if-addrs = "0.15.0"
 mdns-sd = "0.23.1"
@@ -36,6 +37,7 @@ rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pe
 rust-embed = "8.14.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+terminal_size = "0.4.4"
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "io-util", "macros", "net", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-stream = "0.1.19"
@@ -47,3 +49,6 @@ tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["test-util"] }
 tokio-tungstenite = "0.29.0"
 zip = { version = "9.10.1", default-features = false }
+
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "3.7.3"
