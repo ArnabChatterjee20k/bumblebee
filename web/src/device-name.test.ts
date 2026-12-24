@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { cleanName, downloadsPlace } from "./device-name";
+import { cleanName, downloadsPlace, freeName } from "./device-name";
 
 test.each([
   ["Mozilla/5.0 (Linux; Android 14) Mobile", "this phone’s Downloads"],
@@ -14,6 +14,13 @@ test.each([
 test("an iPad says it is a Mac, but no Mac has a touch screen", () => {
   const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)";
   expect(downloadsPlace(userAgent, 5)).toBe("Downloads in the Files app");
+});
+
+test("a made-up name that is taken changes, a typed one does not", () => {
+  const taken = ["Android phone (Aster)", "Android phone (Clover)", "Riya’s phone"];
+  expect(freeName("Android phone (Aster)", taken, 0)).toBe("Android phone (Cosmos)");
+  expect(freeName("Android phone (Daisy)", taken, 0)).toBe("Android phone (Daisy)");
+  expect(freeName("Riya’s phone", taken, 0)).toBe("Riya’s phone");
 });
 
 test("a name from a link is cut between characters", () => {
