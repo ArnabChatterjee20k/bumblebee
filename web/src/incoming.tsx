@@ -4,6 +4,7 @@ import type { DirectTransfer } from "./direct";
 import { directStatus } from "./direct-transfers";
 import type { Handled } from "./handled";
 import { senderName } from "./server-transfers";
+import { SETTLE_MS } from "./settling";
 
 /**
  * Files that wait for the person, to accept them or to download them. Accepted ones come
@@ -55,8 +56,6 @@ function isForPerson({ sender, recipient, complete }: Transfer, { me }: ServerSt
 
 /** How long nobody must have touched anything before the page may move. */
 const QUIET_MS = 1500;
-/** How long taps are ignored after it moved. They were meant for what was there before. */
-const SETTLE_MS = 500;
 const TOUCHES = ["pointerdown", "pointermove", "keydown", "scroll"];
 
 /**

@@ -1,5 +1,5 @@
 import { rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   CHUNK,
   contentsOf,
@@ -103,6 +103,23 @@ test("the computer sends one file and a folder to a phone", async ({ pc, phone, 
   expect(await hashFile(one.path)).toBe(await hashFile(join(trip, "day 1/sunrise.jpg")));
 });
 
+test("the sender reads that everything arrived at the other phone", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, { "beach.jpg": 1000, "day 2/boat.mp4": 1000 });
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFolder(trip);
+  const sent = phone.transfer("Goa trip");
+  await expect(sent).toContainText(`${otherPhone.name} can download it now, or later.`);
+  await otherPhone.download(otherPhone.page.getByRole("link", { name: "Download all (.zip)" }));
+  await expect(sent).toContainText(`Sent. Everything arrived at ${otherPhone.name}.`);
+  await phone.page.reload();
+  await expect(sent).toContainText(`Everything arrived at ${otherPhone.name}.`);
+});
+
 test("sender and owner see which file could not be saved, and when it worked later", async ({
   pc,
   phone,
@@ -138,6 +155,22 @@ test("sender and owner see which file could not be saved, and when it worked lat
   await expect(received).toContainText(`Saved in ${saveDir}`);
   await expect(sent).toContainText(`Saved on ${COMPUTER}`);
   expect(await contentsOf(saveDir)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
+});
+
+test("a name that was taken gets a number, and both sides say so", async ({
+  phone,
+  pc,
+  saveDir,
+  scratch,
+}) => {
+  await writeFile(join(saveDir, "report.txt"), "an earlier one");
+  await phone.chooseFiles(await makeFile(scratch, "report.txt", 1000));
+  const sent = phone.transfer("report.txt");
+  const words = `Saved on ${COMPUTER} as “report (1).txt”, in the folder “${basename(saveDir)}”`;
+  await expect(sent).toContainText(words);
+  await expect(pc.transfer("report.txt")).toContainText(`Saved as “report (1).txt” in ${saveDir}`);
+  await phone.page.reload();
+  await expect(sent).toContainText(words);
 });
 
 test("bumblebee send offers one file, or several as a zip", async ({

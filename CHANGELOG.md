@@ -2,6 +2,8 @@
 
 ## 1.0.0
 
+24 December 2026
+
 The first release. bumblebee sends files and folders between your phone, your PC and other phones, over your own Wi-Fi, from
 the browser.
 
@@ -15,7 +17,10 @@ the browser.
 - Whole folders with their structure, and files of any size.
 - Pause and resume. After a lost connection, sending goes on by itself. After a reload, choose the same files again, and only what is
   missing is sent.
-- Every piece is checked when it arrives, and a file that is already there is never overwritten.
+- Every piece is checked when it arrives, and a file that is already there is never overwritten. The page says in which
+  folder it was saved, and under which name if a single file or folder got a new one.
+- Whoever sends through the computer sees when everything has arrived at the other device.
+- What is sent to Everyone can also be downloaded by devices that connect later, until the sender removes it.
 - When a transfer through the computer stands still, the other device sees why: it was paused, or the sender is not there.
 - When the computer's disk is full or the drive with the save folder is gone, the sending device, the computer's page and its terminal say so.
   With the drive back, sending goes on by itself. With space free again, tap Try again.
@@ -36,6 +41,8 @@ the browser.
   only the rest is loaded. Download on the page starts from the beginning.
 - **Without `--tls`, what goes through the computer is not encrypted.** Others on the same Wi-Fi could read it, the PIN included.
 - **Direct transfers are slower than a fast network.** For big files on fast Wi-Fi, send through the computer.
+- **Thousands of small files sent directly take a while to save** after they arrived, above all into a folder you choose. Keep the page open
+  while it says "Putting the files together…", or send them through the computer.
 - For a direct transfer both devices have to be in the same network, with the page open. Many guest networks keep devices apart.
 - Empty folders are not sent.
 - The program is not signed, so macOS and Windows may warn about it. The

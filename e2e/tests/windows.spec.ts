@@ -1,4 +1,6 @@
 import { join } from "node:path";
+import { Device } from "../support/device";
+import { contentsOf, hashFile, makeFile } from "../support/files";
 import { COMPUTER, expect, PIN, test } from "../support/test";
 
 test("the Back button closes a window and stays on the page", async ({ phone, server }) => {
@@ -62,6 +64,50 @@ test("another computer opens next to this page, and gets this device's name", as
   await again.close();
   expect(page.url()).toBe(`${server.address}/`);
   await expect(page.getByRole("radio", { name: COMPUTER })).toBeChecked();
+});
+
+test("a phone sends through one computer, then through another", async ({
+  // First, so that it stops last. The pages would complain about a computer that is gone.
+  startOnAnotherComputer,
+  phone,
+  saveDir,
+  newDevice,
+  scratch,
+}) => {
+  const otherDir = join(scratch, "other");
+  const args = ["--dir", otherDir, "--port", "0", "--pin", PIN, "--name", "other-pc"];
+  const other = await startOnAnotherComputer("serve", ...args, "--no-qr", "--no-discovery");
+  const tablet = await newDevice("phone", "Ravi’s tablet");
+  await tablet.pair(other.address, PIN);
+
+  await phone.page.getByRole("button", { name: "Change computer" }).click();
+  await phone.page.getByLabel("Or type its address").fill(new URL(other.address).host);
+  const opening = phone.page.context().waitForEvent("page");
+  await phone.page.getByRole("button", { name: "Open" }).click();
+  const there = new Device(await opening, phone.name);
+  await there.page.getByLabel("PIN").fill(PIN);
+  await there.page.getByRole("button", { name: "Connect" }).click();
+  await there.isReady();
+  await phone.closeDialog();
+
+  const film = await makeFile(scratch, "film.mp4", 200_000);
+  await there.sendTo(tablet.name, "Through a computer");
+  await there.chooseFiles(film);
+  const got = await tablet.download(tablet.page.getByRole("link", { name: "Download" }));
+  expect(await hashFile(got.path)).toBe(await hashFile(film));
+
+  // The first one is still there, and nothing of this went through it.
+  await phone.chooseFiles(await makeFile(scratch, "a.txt", 100));
+  await expect(phone.transfer("a.txt")).toContainText(`Saved on ${COMPUTER}`);
+  expect(Object.keys(await contentsOf(saveDir))).toEqual(["a.txt"]);
+
+  // It asks for the PIN only once.
+  await there.page.goto(other.address);
+  await there.isReady();
+  await there.sendTo("other-pc");
+  await there.chooseFiles(await makeFile(scratch, "b.txt", 100));
+  await expect(there.transfer("b.txt")).toContainText("Saved on other-pc");
+  expect(Object.keys(await contentsOf(otherDir))).toEqual(["b.txt"]);
 });
 
 test("a reload with a window open costs no extra Back", async ({ phone, server }) => {
