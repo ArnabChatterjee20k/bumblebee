@@ -26,6 +26,8 @@ the browser.
   With the drive back, sending goes on by itself. With space free again, tap Try again.
 - When the disk of a phone or PC is so full that its browser deletes what the page had stored, the page says so, and what to set up again: the
   PIN for direct transfers, or devices connected with a code.
+- After a reload, the page shows what it still holds of direct transfers: what has arrived of an unfinished one, and the copy of a finished
+  download. You can delete both there. The page does it by itself when it is opened after 7 days, or after an hour for a copy.
 - "Remove from list" on the phone leaves the computer's list alone, and the other way round. Saved files stay.
 - The PIN and the connected devices stay the same when you choose another save folder. A device that connected while no PIN was needed has
   to enter it once there is one.
