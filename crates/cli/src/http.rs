@@ -469,7 +469,7 @@ impl Server {
         });
     }
 
-    /// The other devices that have all of a transfer.
+    /// The other devices whose browser received all of a transfer.
     fn downloaded_by(&self, transfer: &Transfer) -> Vec<String> {
         let downloaded = lock(&self.downloaded);
         let has_all = |parts: &HashSet<Part>| {
