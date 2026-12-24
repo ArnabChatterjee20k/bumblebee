@@ -133,8 +133,9 @@ class Reader {
 /** Not this device itself, nor everyone at once. */
 export function isUsable(address: string): boolean {
   if (/^\d+\./.test(address)) {
-    const first = Number(address.split(".")[0]);
-    return first !== 0 && first !== 127 && first < 224;
+    const [first = 0, second] = address.split(".").map(Number);
+    const isLinkLocal = first === 169 && second === 254;
+    return first !== 0 && first !== 127 && first < 224 && !isLinkLocal;
   }
   if (address.endsWith(".local")) return UUID_NAME.test(address);
   const bytes = ipv6Bytes(address);
