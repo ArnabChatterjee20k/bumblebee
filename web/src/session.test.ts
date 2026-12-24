@@ -92,3 +92,35 @@ test("an upload that waits for the connection goes on when connected again", asy
   expect(upload.transfer?.id).toBe("of-2");
   upload.pause();
 });
+
+test("who stops something is not told that it is gone, however long the computer takes", async () => {
+  const film = { id: "t1", sender: "omar", complete: false };
+  let transfers = [film];
+  let answer = (_: Response) => {};
+  vi.stubGlobal("fetch", (_: string, { method }: RequestInit) =>
+    method === "DELETE"
+      ? new Promise<Response>((resolve) => {
+          answer = resolve;
+        })
+      : Promise.resolve(json({ me: {}, devices: [{ id: "omar", name: "Omar" }], transfers })),
+  );
+  const session = new Session();
+  await session.refresh();
+  const removing = session.removeReceived("t1");
+  transfers = [];
+  await session.refresh();
+  expect(session.gone).toEqual([]);
+  answer(new Response(null, { status: 204 }));
+  await removing;
+  expect(session.gone).toEqual([]);
+
+  // It was still there, and later it is the sender who stops it.
+  transfers = [film];
+  await session.refresh();
+  const failing = session.removeReceived("t1");
+  answer(new Response("{}", { status: 500 }));
+  await expect(failing).rejects.toThrow();
+  transfers = [];
+  await session.refresh();
+  expect(session.gone).toHaveLength(1);
+});

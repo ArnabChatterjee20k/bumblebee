@@ -13,6 +13,7 @@ import { afterDownload, keepHint, mayAskToKeep } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
+import { type Gone, goneText } from "./gone";
 import { Icon } from "./icons";
 import type { Session } from "./session";
 import { stayHint } from "./standstill";
@@ -403,9 +404,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
   const mayRemove =
     me.owner || (transfer.recipient.kind === "device" && transfer.recipient.id === me.id);
   const remove = () =>
-    deleteTransfer(transfer.id)
-      .then(() => session.refresh())
-      .catch((error) => setProblem(errorText(error)));
+    session.removeReceived(transfer.id).catch((error) => setProblem(errorText(error)));
   const unsaved = unsavedText(transfer, state, saveDir);
   const status = () => {
     if (!transfer.complete) return arrivingStatus(transfer, state);
@@ -444,6 +443,31 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
         )}
       </div>
       {!forComputer && transfer.files > 1 && <FileList transfer={transfer} />}
+    </TransferCard>
+  );
+}
+
+export function GoneCard(props: {
+  gone: Gone;
+  computer: string;
+  saveDir: string | null;
+  onRemove: () => void;
+}) {
+  const { transfer, sender } = props.gone;
+  return (
+    <TransferCard
+      label={transfer.label}
+      who={`From ${sender}`}
+      files={transfer.files}
+      size={transfer.size}
+      status={goneText(props.gone, props.computer, props.saveDir)}
+      progress={null}
+    >
+      <div class="actions">
+        <button type="button" class="button quiet" onClick={props.onRemove}>
+          Remove from list
+        </button>
+      </div>
     </TransferCard>
   );
 }
