@@ -1164,6 +1164,40 @@ test.each([
   },
 );
 
+test.each([
+  ["for the first time", false],
+  ["once more", true],
+])(
+  "files sent %s are not offered to another device when the chosen one leaves at once",
+  async (_, sentBefore) => {
+    const { phone, tablet, tabletId } = await twoDevices();
+    const chosen = tabletId();
+    const twin = start("Tablet");
+    const { link } = await phone.device.createCode();
+    for (const { device } of [tablet, twin]) await device.useLink(link.split("#pair=")[1] ?? "");
+    await eventually(() => {
+      expect(phone.device.state.peers.filter(({ paired }) => paired)).toHaveLength(2);
+    });
+    const files = [file("big", 4 * CHUNK_SIZE)];
+    if (sentBefore) {
+      await phone.device.send(chosen, files);
+      await eventually(() => tablet.is("waiting"));
+      await tablet.device.accept(tablet.first().id);
+      await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+      phone.device.cancel(phone.first().id);
+      await eventually(() => phone.is("cancelled"));
+    }
+
+    const sending = phone.device.send(chosen, files);
+    tablet.device.stop();
+    await sending;
+    await eventually(() => expect(phone.first().status).toMatch(/failed|waiting/));
+    phone.is("failed");
+    expect(phone.first().message).toMatch(/Choose it again/);
+    expect(twin.device.state.transfers).toEqual([]);
+  },
+);
+
 test("a browser that cannot start a connection gets another chance, then plain words", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   FakePeerConnection.startsToFail = 2;
