@@ -846,8 +846,11 @@ test("what arrived before a reload can be deleted", async () => {
   const { reloaded } = await reloadedInTheMiddle();
   await eventually(() => expect(reloaded.device.state.stored).toHaveLength(1));
   const id = reloaded.device.state.stored[0]?.id ?? "";
+  // Chrome lets reading wait after deleting many files.
+  const reading = vi.spyOn(reloaded.store, "storedFiles").mockReturnValue(new Promise(() => {}));
   await reloaded.device.deleteStored(id);
   expect(reloaded.device.state.stored).toEqual([]);
+  reading.mockRestore();
   expect(await reloaded.store.transfers()).toEqual([]);
   expect((await reloaded.store.arrived(id)).chunks.size).toBe(0);
 });

@@ -139,30 +139,36 @@ function storedText(stored: StoredFiles): string {
 /** From before this page was reloaded. */
 export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Direct }) {
   const { id, label, from, files, size, bytes } = stored;
-  const [problem, setProblem] = useState<string | null>(null);
-  const remove = () =>
-    direct
-      .deleteStored(id)
-      .catch(() =>
-        setProblem("This could not be deleted. Close other tabs with this page and try again."),
-      );
+  const [deleting, setDeleting] = useState<"no" | "now" | "failed">("no");
+  const failed = deleting === "failed";
+  const remove = () => {
+    setDeleting("now");
+    direct.deleteStored(id).catch(() => setDeleting("failed"));
+  };
+  const status = {
+    no: storedText(stored),
+    now: "Deleting…",
+    failed: "This could not be deleted. Close other tabs with this page and try again.",
+  }[deleting];
   return (
     <TransferCard
       label={label}
       who={from ? `From ${from}, directly` : undefined}
       files={files}
       size={size}
-      status={problem ?? storedText(stored)}
-      problem={problem !== null}
+      status={status}
+      problem={failed}
       progress={null}
     >
-      <div class="actions">
-        <ConfirmButton
-          label={stored.downloaded ? "Delete the copy" : "Delete what arrived"}
-          question={`Delete ${formatSize(bytes)}?`}
-          onConfirm={remove}
-        />
-      </div>
+      {deleting !== "now" && (
+        <div class="actions">
+          <ConfirmButton
+            label={stored.downloaded ? "Delete the copy" : "Delete what arrived"}
+            question={`Delete ${formatSize(bytes)}?`}
+            onConfirm={remove}
+          />
+        </div>
+      )}
     </TransferCard>
   );
 }

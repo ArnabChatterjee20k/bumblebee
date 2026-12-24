@@ -282,7 +282,7 @@ export class DirectMode extends Observable implements Direct {
     this.hide(transfer);
     if (transfer instanceof Receiving) {
       await transfer.dismiss((owner) => this.isBusyElsewhere(owner));
-      await this.findStored();
+      this.unlist(id);
     } else {
       transfer.cancel();
       if (transfer.searchTag) this.removed.push(transfer);
@@ -294,7 +294,13 @@ export class DirectMode extends Observable implements Direct {
     if (!one) return;
     if (await this.isBusyElsewhere(one.owner)) throw new Error("Another tab is working on it.");
     await this.store.forget(id, one.owner);
-    await this.findStored();
+    this.unlist(id);
+  }
+
+  /** Reading everything again could take long: Chrome is busy for a while after many files. */
+  private unlist(id: string): void {
+    this.stored = this.stored.filter((stored) => stored.id !== id);
+    this.changed();
   }
 
   private async findStored(): Promise<void> {
