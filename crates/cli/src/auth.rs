@@ -13,8 +13,11 @@ use axum::response::Response;
 use bumblebee_core::secret;
 
 use crate::error::ApiError;
+use crate::http::PinChoice;
 
 const YEAR: u32 = 365 * 24 * 60 * 60;
+/// Of one browser: one for each folder it was connected to with earlier versions.
+const MAX_SESSIONS: usize = 20;
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// Counts tries during the last minute, per address and in total.
@@ -79,14 +82,17 @@ pub fn network_of(address: IpAddr) -> IpAddr {
 
 /// What lets a new device in.
 pub struct Access {
+    pub choice: PinChoice,
+    /// The PIN that `join` was made for.
     pub pin: Option<String>,
     /// In the QR code.
     pub join: String,
 }
 
 impl Access {
-    pub fn new(pin: Option<String>) -> Self {
+    pub fn new(choice: PinChoice, pin: Option<String>) -> Self {
         Self {
+            choice,
             pin,
             join: join_token(),
         }
@@ -115,17 +121,29 @@ pub fn check_pin(pin: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub fn session_of<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
-    headers
+/// The sessions a browser has with this computer, those with the `first` names in front. Earlier
+/// versions named the cookie after the save folder, so other names count too.
+pub fn sessions_of(headers: &HeaderMap, first: &[String], tls: bool) -> Vec<String> {
+    let kind = cookie_name("", tls);
+    let mut found: Vec<(usize, String)> = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|cookie| cookie.trim().split_once('='))
-        .find_map(|(name, value)| (name == cookie_name).then_some(value))
+        .filter(|(name, _)| name.starts_with(&kind))
+        .map(|(name, value)| {
+            let place = first.iter().position(|known| known == name);
+            (place.unwrap_or(first.len()), value.to_string())
+        })
+        .collect();
+    found.sort_by_key(|(place, _)| *place);
+    // Each is looked up, and a stranger may send thousands.
+    found.truncate(MAX_SESSIONS);
+    found.into_iter().map(|(_, session)| session).collect()
 }
 
-/// Browsers share cookies between the ports of a computer, so each save folder has its own. They
+/// Browsers share cookies between all they reach under one name, so each computer has its own. They
 /// also keep a cookie set over https from being used or replaced over http, so that has another.
 pub fn cookie_name(server_id: &str, tls: bool) -> String {
     let kind = if tls { "secure_session" } else { "session" };
@@ -208,6 +226,21 @@ mod tests {
         ] {
             assert!(!is_local_name(host, "desk"), "{host}");
         }
+    }
+
+    #[test]
+    fn the_session_for_this_folder_comes_first() {
+        let mut headers = HeaderMap::new();
+        let cookies = "a=1; bumblebee_session_x=other; bumblebee_session_new=2; bumblebee_session_old=1; \
+             bumblebee_secure_session_new=3";
+        headers.insert(header::COOKIE, cookies.parse().unwrap());
+        let first = [
+            "bumblebee_session_old".into(),
+            "bumblebee_session_new".into(),
+        ];
+        assert_eq!(sessions_of(&headers, &first, false), ["1", "2", "other"]);
+        // Browsers do not let a page on http replace a cookie that was set over https.
+        assert_eq!(sessions_of(&headers, &first, true), ["3"]);
     }
 
     #[test]

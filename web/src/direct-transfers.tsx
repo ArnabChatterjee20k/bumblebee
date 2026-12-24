@@ -61,17 +61,21 @@ const arrivedText = ({ transferred, size }: DirectTransfer) =>
 /** The page was reloaded while sending directly, so the browser no longer has the files. */
 export function UnfinishedSendCard(props: {
   unfinished: UnfinishedSend;
+  /** Whom the computer knows for certain. */
   targets: Target[];
+  /** Also those that came while the computer can't be reached. */
+  shownTargets: Target[];
   inServerMode: boolean;
   onSend: (peerId: string, files: OutgoingFile[]) => Promise<void>;
   onForget: () => void;
 }) {
-  const { unfinished, targets, inServerMode, onSend, onForget } = props;
+  const { unfinished, targets, shownTargets, inServerMode, onSend, onForget } = props;
   const { label, chosenAs } = unfinished;
   const [problem, setProblem] = useState<string | null>(null);
   const receiver = findReceiver(unfinished, targets);
   const to = receiver?.name ?? unfinished.to;
   const peerId = receiver?.peerId;
+  const isHere = findReceiver(unfinished, shownTargets)?.peerId;
   const kind = chosenAs === "folder" ? "folder" : "files";
   const byHand = `Not finished. To continue, choose ${to}${inServerMode ? " and “Directly”" : ""} under “Send to”, then ${
     chosenAs === "mixed"
@@ -80,7 +84,7 @@ export function UnfinishedSendCard(props: {
   } again.`;
   const status = () => {
     if (problem) return problem;
-    if (receiver && !peerId) return `Not finished. To continue, open bumblebee on ${to} too.`;
+    if (receiver && !isHere) return `Not finished. To continue, open bumblebee on ${to} too.`;
     if (!peerId || chosenAs === "mixed") return byHand;
     return `Not finished. Choose the same ${kind} again to continue.`;
   };
