@@ -130,7 +130,8 @@ bumblebee introduce
 ```
 
 This only serves the page and introduces devices. It never sees files, so it can run on a small public server; see
-[docs/hosting.md](docs/hosting.md). At home, scan its QR code to open the page. Phones on the same Wi-Fi find each other. If not, one shows a code and the other types it.
+[docs/hosting.md](docs/hosting.md). At home, scan its QR code to open the page. Phones on the same Wi-Fi find each other. If not, one
+shows a code and the other types it.
 
 ### Which one?
 
@@ -151,7 +152,8 @@ bumblebee introduce [--port <port>] [--bind <address>] [--trust-proxy]
 ```
 
 - `--dir`: where received files go. It is remembered for next time. Without it you get the remembered folder, or the question on
-  the first run. The PIN and the connected devices stay the same with another folder. A script or a service is never asked: it gets the remembered folder, or `Downloads/bumblebee` in your home folder.
+  the first run. The PIN and the connected devices stay the same with another folder. A script or a service is never asked: it gets
+  the remembered folder, or `Downloads/bumblebee` in your home folder.
 - `--pin`, `--no-pin`: your own PIN, or none, for this run. Without a PIN, anyone on your network can send, and see what is for
   everyone. The usual PIN is made up for you and stays the same; change it in the settings on the PC.
   A device that connected stays connected on later starts, also with another folder, until you remove it in the settings. One that
@@ -176,6 +178,13 @@ is missing is sent. The page has to ask because browsers forget chosen files whe
 
 When the server was stopped, start it again with the same folder. Waiting devices go on.
 
+When something sent through the PC stands still, the device it is for says why: the sender paused it, or is not there right now. If
+the drive with the save folder is gone, connect it again and sending goes on by itself. If the disk is full, free some space and tap
+**Try again**. The PC's page and the terminal say both, too.
+
+**Remove from list** tidies only the list of the device you tap it on, once everything is saved on the PC. Saved files stay. A transfer
+that is not finished is stopped for both.
+
 ## How safe is it?
 
 - **Through the PC, plain http.** That is the default, because it works on every phone without warnings. Others on the same Wi-Fi
@@ -194,8 +203,8 @@ When the server was stopped, start it again with the same folder. Waiting device
 ## Limits
 
 - Empty folders are skipped.
-- A phone stops sending when its screen is off or another app is open, and goes on when you come back to the page. A
-  download from the computer goes on without the page.
+- A phone stops sending when you lock it or open another app, and goes on when you come back to the page. In Chrome on Android the
+  screen doesn't turn off by itself while something is sent or received on the page. A download from the computer goes on without the page.
 - For direct transfers, both pages have to stay open. They are slower than a fast network: for big files, send through the computer.
 - Both devices need to be on the same network and able to reach each other.
 - If a download from the computer stops because the Wi-Fi was gone, open the browser's list of downloads and tap Resume.

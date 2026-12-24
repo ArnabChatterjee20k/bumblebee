@@ -11,18 +11,25 @@ the browser.
   phone. The other device doesn't have to be there at the same time.
 - **From the terminal:** `bumblebee send holiday/` offers files and folders to your other devices.
 - **Directly:** two browsers send to each other, encrypted. The computer only introduces them. `bumblebee introduce` does that and nothing
-  else, for a server on the internet.
+  else, for a server on the internet. Both devices show a number: compare it before you accept, and decline when the two differ.
 - Whole folders with their structure, and files of any size.
 - Pause and resume. After a lost connection, sending goes on by itself. After a reload, choose the same files again, and only what is
   missing is sent.
 - Every piece is checked when it arrives, and a file that is already there is never overwritten.
+- When a transfer through the computer stands still, the other device sees why: it was paused, or the sender is not there.
+- When the computer's disk is full or the drive with the save folder is gone, the sending device, the computer's page and its terminal say so.
+  With the drive back, sending goes on by itself. With space free again, tap Try again.
+- "Remove from list" on the phone leaves the computer's list alone, and the other way round. Saved files stay.
+- The PIN and the connected devices stay the same when you choose another save folder. A device that connected while no PIN was needed has
+  to enter it once there is one.
 
 ### What doesn't work, or not well
 
 - **iPhones, iPads and Safari have not been tested.** The page was tested in Chromium and Firefox on Linux, and in Chrome on an emulated
   Android phone. On Windows and macOS only the program was tested, not the page in a browser.
-- **A phone stops sending when its screen is off or another app is open.** Android cuts the browser off after a few seconds. It
-  goes on when you come back to the page. A download from the computer goes on without the page.
+- **A phone stops sending when you lock it or open another app.** Android cuts the browser off after a few seconds. It
+  goes on when you come back to the page. In Chrome on Android the screen doesn't turn off by itself while something is sent or received on the
+  page. A download from the computer goes on without the page.
 - **A download from the computer may stop when the Wi-Fi is gone for longer.** Open the browser's list of downloads and tap Resume, and
   only the rest is loaded. Download on the page starts from the beginning.
 - **Without `--tls`, what goes through the computer is not encrypted.** Others on the same Wi-Fi could read it, the PIN included.
@@ -37,3 +44,5 @@ the browser.
 - A direct transfer that was interrupted before the update starts again from the beginning, once. What had arrived of it is deleted
   after 7 days.
 - Transfers through the computer go on where they stopped.
+- Devices stay connected, also those that came in while you used `--no-pin`: the version before didn't note which ones these were. If you did
+  that among people you don't know, remove their devices in the settings.
