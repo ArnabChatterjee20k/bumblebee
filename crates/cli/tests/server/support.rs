@@ -3,6 +3,8 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -16,6 +18,7 @@ pub struct Server {
     pub join_token: String,
     pub pin: Option<String>,
     pub output: Vec<String>,
+    later: Receiver<String>,
 }
 
 pub struct Device {
@@ -25,10 +28,16 @@ pub struct Device {
 }
 
 pub fn command(arguments: &[&str]) -> Command {
+    let save_dir = arguments.iter().position(|a| *a == "--dir");
+    let config = match save_dir {
+        Some(at) => Path::new(arguments[at + 1]).join(".bumblebee/config"),
+        None => env!("CARGO_TARGET_TMPDIR").into(),
+    };
     let mut command = Command::new(env!("CARGO_BIN_EXE_bumblebee"));
     command
-        // Tests must not depend on, or change, what the person running them chose.
-        .env("BUMBLEBEE_CONFIG_DIR", env!("CARGO_TARGET_TMPDIR"))
+        // Tests must not depend on, or change, what the person running them chose. Those with
+        // different save folders do not share a PIN and devices either.
+        .env("BUMBLEBEE_CONFIG_DIR", config)
         .args(arguments)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -40,19 +49,37 @@ impl Server {
         Self::run(&["serve", "--dir", dir.to_str().unwrap()])
     }
 
+    /// One of several on the same computer, which has its own things in `config`.
+    pub fn start_on(config: &Path, dir: &Path, more: &[&str]) -> Self {
+        let arguments = [&["serve", "--dir", dir.to_str().unwrap()], more].concat();
+        Self::launch(&arguments, |command| {
+            command.env("BUMBLEBEE_CONFIG_DIR", config);
+        })
+    }
+
     /// Starts it on a free port and waits until it says it is ready.
     pub fn run(arguments: &[&str]) -> Self {
+        Self::launch(arguments, |_| {})
+    }
+
+    fn launch(arguments: &[&str], change: impl FnOnce(&mut Command)) -> Self {
         let quiet: &[&str] = match arguments[0] {
             "introduce" => &["--port", "0"],
             _ => &["--port", "0", "--no-discovery", "--no-qr"],
         };
-        let mut child = command(&[arguments, quiet].concat())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
+        let mut command = command(&[arguments, quiet].concat());
+        change(&mut command);
+        let mut child = command.stderr(Stdio::inherit()).spawn().unwrap();
+        let (sender, later) = mpsc::channel();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
         let mut output = Vec::new();
-        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
-            output.push(line.unwrap());
+        for line in &later {
+            output.push(line);
             if output.last().unwrap().contains("Ctrl-C") {
                 break;
             }
@@ -74,7 +101,20 @@ impl Server {
             join_token: join_link.split("#join=").last().unwrap().to_string(),
             pin: after("PIN:").filter(|pin| !pin.starts_with("off")),
             output,
+            later,
         }
+    }
+
+    /// The next line printed after the start, without the time in front.
+    pub fn next_line(&self) -> String {
+        let line = self.later.recv_timeout(Duration::from_secs(10));
+        let line = line.expect("nothing was printed");
+        let (time, text) = line.split_once("  ").expect("a time comes first");
+        assert!(
+            time.len() == 5 && time.as_bytes()[2] == b':',
+            "no time: {line}"
+        );
+        text.to_string()
     }
 
     /// Kills it without a chance to clean up.
@@ -92,7 +132,6 @@ impl Server {
     }
 
     /// Waits until it ends by itself.
-    #[cfg(unix)]
     pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()
     }

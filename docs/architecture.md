@@ -13,6 +13,10 @@
 **One binary that contains the page.** Nothing to install on the phone, no second process, no setup. The page and the server
 always have the same version, so they can't disagree about the protocol.
 
+**The released Linux program has its own memory allocator.** It is built with musl, so that it runs on every Linux, but musl's
+allocator is slow with pieces of 8 MiB: downloads ran at about half the speed. With mimalloc they are as fast as in a build from source. It
+costs memory, about 150 MB instead of 45 at most. Its settings that save memory lose the speed again.
+
 **Two ways, because each does what the other can't.** Through the server, sender and receiver don't have to be there at the
 same time, big files go straight to disk, and the phone can use its normal downloads. Directly, no computer has to hold the
 files, and two phones are enough. Browsers can't find each other by themselves, so someone has to introduce them. That
@@ -29,6 +33,14 @@ goes on. The page has to ask for the files again because a browser forgets them 
 
 **The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
 pieces themselves. A file gets its final name only when it is complete.
+
+**The PIN and the connected devices belong to the computer, not to the save folder.** They are in `computer.db` in the settings
+folder of the person who runs it (`BUMBLEBEE_CONFIG_DIR` changes it), readable only for them. So choosing another folder
+disconnects nobody, and two bumblebees side by side share one PIN. Each of them asks that file again every time, because the
+other may have changed it. Only transfers are in the save folder. A removed device leaves its id in `computer.db`, so that a bumblebee that
+was not running, or runs next to it, can clean up. Earlier versions kept all of it in each save folder; it moves the first time
+such a folder is used, and the first one decides the PIN. When the settings folder can't be used, say for a service that may
+only write to its save folder, it stays there.
 
 **Written down first, then done.** Data is on the disk before the records say it arrived, and the name a file will get is in the
 records before the file takes it. So a crash or a power cut at any moment leaves something the next start can finish, and one

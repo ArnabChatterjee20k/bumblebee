@@ -4,6 +4,7 @@ import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
+import { keptKeys } from "./kept-keys";
 import { ControlStream } from "./link";
 import { MAX_FILES, type Offer, type ReconnectKey } from "./messages";
 import { PinGuard } from "./pin-guard";
@@ -13,6 +14,7 @@ import { download } from "./save";
 import { Sending } from "./sending";
 import { prove } from "./session";
 import { Store } from "./store";
+import { Tabs } from "./tabs";
 import { WakeLock } from "./wake-lock";
 
 /** What devices send each other through the introducer. */
@@ -24,6 +26,8 @@ type Signal =
 
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
+/** Time for a device to say that it knows a key. */
+const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
 const OFFER_TIMEOUT = 20_000;
@@ -40,6 +44,9 @@ export class DirectMode extends Observable implements Direct {
     onSignal: (from, data) => this.receiveSignal(from, data as Signal),
   });
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
+  /** Those who wait to hear that a device knows a key. */
+  private readonly asked = new Set<(tag: string, from: string) => void>();
+  private tabs: Tabs | null = null;
   /** For every transfer that is being connected. */
   private readonly chosen = new Map<Sending, ChosenDevice>();
   /** Incoming connections that have not become a transfer yet, by peer. */
@@ -69,9 +76,10 @@ export class DirectMode extends Observable implements Direct {
   get state(): DirectState {
     return {
       online: this.introducer.online,
-      peers: this.introducer.peers.map(({ id, name, nearby, rooms }) => ({
+      peers: this.introducer.peers.map(({ id, name, device, nearby, rooms }) => ({
         id,
         name,
+        device,
         nearby,
         paired: rooms.some((room) => this.rooms.includes(room)),
       })),
@@ -82,6 +90,9 @@ export class DirectMode extends Observable implements Direct {
   start(): void {
     if (this.look !== undefined) return;
     this.look = setInterval(() => this.lookForLost(), LOOK_EVERY);
+    this.tabs = new Tabs((owner) =>
+      this.transfers.some((t) => t instanceof Receiving && t.owner === owner && !t.ended),
+    );
     addEventListener("online", this.onWake);
     addEventListener("pagehide", this.onPageHide);
     document.addEventListener("visibilitychange", this.onWake);
@@ -97,6 +108,7 @@ export class DirectMode extends Observable implements Direct {
   stop(): void {
     clearInterval(this.look);
     this.look = undefined;
+    this.tabs?.close();
     removeEventListener("online", this.onWake);
     removeEventListener("pagehide", this.onPageHide);
     document.removeEventListener("visibilitychange", this.onWake);
@@ -176,7 +188,7 @@ export class DirectMode extends Observable implements Direct {
       () => this.transferChanged(),
     );
     this.show(sending);
-    this.connect(sending, peer);
+    this.startSending(sending, peer);
   }
 
   async accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void> {
@@ -208,16 +220,49 @@ export class DirectMode extends Observable implements Direct {
     const transfer = this.transfer(id);
     if (!transfer) return;
     this.hide(transfer);
-    if (transfer instanceof Receiving) await transfer.dismiss();
+    if (transfer instanceof Receiving)
+      await transfer.dismiss((owner) => this.isBusyElsewhere(owner));
     else transfer.cancel();
+  }
+
+  private async isBusyElsewhere(owner: string): Promise<boolean> {
+    return (await this.tabs?.isBusyWith(owner)) ?? false;
   }
 
   // Sending
 
+  private async startSending(sending: Sending, peer: IntroducedPeer): Promise<void> {
+    const key = await this.keyKnownTo(peer, sending.transfer);
+    if (key) sending.continueWith(key);
+    await this.connect(sending, peer);
+  }
+
+  /** The key of the same transfer to this device, from before this page was reloaded. */
+  private async keyKnownTo(peer: IntroducedPeer, transfer: string): Promise<ReconnectKey | null> {
+    const keys = keptKeys(transfer);
+    if (keys.length === 0) return null;
+    return new Promise((resolve) => {
+      const answered = (tag: string, from: string) => {
+        const key = keys.find((kept) => kept.tag === tag);
+        if (key && from === peer.id) finish(key);
+      };
+      const finish = (key: ReconnectKey | null) => {
+        clearTimeout(timeout);
+        this.asked.delete(answered);
+        resolve(key);
+      };
+      const timeout = setTimeout(() => finish(null), ANSWER_TIME);
+      this.asked.add(answered);
+      for (const { tag } of keys) this.sendSignal(peer.id, { looking: tag });
+    });
+  }
+
   private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
     try {
-      const connection = await this.reach(sending, peer);
-      await sending.attach(new ControlStream(connection));
+      do {
+        const connection = await this.reach(sending, peer);
+        await sending.attach(new ControlStream(connection));
+      } while (sending.asksAnew);
     } catch (error) {
       // While reconnecting there will be another try.
       if (!sending.searchTag) sending.fail(error);
@@ -276,6 +321,7 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private found(tag: string, peer: IntroducedPeer): void {
+    for (const answered of this.asked) answered(tag, peer.id);
     const sending = this.transfers.find((t) => t instanceof Sending && t.searchTag === tag);
     if (!(sending instanceof Sending) || this.seeking.has(sending)) return;
     this.seeking.add(sending);

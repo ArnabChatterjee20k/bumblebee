@@ -1,9 +1,11 @@
 mod command;
+mod computer;
 mod connections;
 mod downloads;
 mod handing_over;
 mod introductions;
 mod pairing;
+mod reachable;
 mod support;
 mod terminal;
 mod transfers;

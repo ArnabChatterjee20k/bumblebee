@@ -83,8 +83,12 @@ export class Device {
     return this.page.evaluate(() => window.sentDirectly);
   }
 
+  sentSinceConnected(): Promise<number> {
+    return this.page.evaluate(() => window.sentSinceConnected);
+  }
+
   /** Taps something that makes the browser download, and gives name and place of the file. */
-  async download(tap: Locator, timeout = 40_000): Promise<{ name: string; path: string }> {
+  async download(tap: Locator, timeout = 90_000): Promise<{ name: string; path: string }> {
     const downloading = this.page.waitForEvent("download", { timeout });
     await tap.click();
     const download = await downloading;
@@ -110,10 +114,11 @@ export class Device {
     await expect(this.page.getByRole("dialog")).toHaveCount(0);
   }
 
-  /** What this page sends directly stands still after this many bytes. */
+  /** What this page sends directly stands still after this many more bytes. */
   async stallDirectAfter(bytes: number): Promise<void> {
-    await this.page.evaluate((limit) => {
-      window.directLimit = limit;
+    await this.page.evaluate((more) => {
+      window.letDirectGoOn();
+      window.directLimit = window.sentDirectly + more;
     }, bytes);
   }
 

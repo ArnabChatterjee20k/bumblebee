@@ -3,20 +3,31 @@
 use std::io::{ErrorKind, IsTerminal};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
-use bumblebee_core::{Error, Store};
+use bumblebee_core::{Computer, Error, Store};
+use bumblebee_server::control::News;
 use bumblebee_server::discovery::Discovery;
-use bumblebee_server::http::{self, Options, PinChoice, Server};
+use bumblebee_server::event::{Event, tidy};
+use bumblebee_server::http::{self, Invitation, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
 use bumblebee_server::screen::{Screen, Start};
 use bumblebee_server::{auth, control, network};
 use clap::{Args, Parser, Subcommand};
 use tokio::net::TcpListener;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const PORT: u16 = 7878;
+/// Open pages ask every 1.5 seconds. Before it stops, they learn that the last file is complete.
+const LAST_LOOK: Duration = Duration::from_secs(3);
+
+/// The memory allocator of musl halves the speed of downloads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Send files and folders between your devices over your own network.
 #[derive(Parser)]
@@ -84,7 +95,14 @@ fn main() -> ExitCode {
     let result = runtime.block_on(async {
         match cli.command {
             Command::Serve(options) => serve(options, &[]).await,
-            Command::Send { paths, options } => serve(options, &paths).await,
+            Command::Send { paths, options } => {
+                for path in &paths {
+                    if let Ok(false) = path.try_exists() {
+                        bail!("There is no file or folder called {}.", path.display());
+                    }
+                }
+                serve(options, &paths).await
+            }
             Command::Introduce {
                 port,
                 bind,
@@ -122,7 +140,6 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     else {
         return Ok(());
     };
-    let private_dir = dir.join(".bumblebee");
     let store = match Store::open(&dir) {
         Err(Error::AlreadyRunning(_)) if sending => match hand_over(&args, &dir, offered).await? {
             Handed::Finished => return Ok(()),
@@ -131,6 +148,9 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         opened => opened.map_err(|error| cannot_open(error, &dir))?,
     };
     let save_dir = store.save_dir().to_path_buf();
+    let private_dir = save_dir.join(".bumblebee");
+    let computer = open_computer(&private_dir)?;
+    computer.take_over(&store)?;
     if on_terminal && !sending {
         save_folder::remember(&save_dir)
             .unwrap_or_else(|e| eprintln!("The folder will be asked for again next time: {e}"));
@@ -152,7 +172,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let port = listener.local_addr()?.port();
     let tls = match args.tls {
-        true => Some(network::tls(&private_dir)?),
+        true => Some(network::tls(&computer, &private_dir)?),
         false => None,
     };
     let name = args.name.unwrap_or_else(network::computer_name);
@@ -169,7 +189,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         tls: args.tls,
         discovery,
     };
-    let server = Server::new(store, options)?;
+    let server = Server::new(store, computer, options)?;
 
     // Before the first line, so `send` works as soon as this says it is ready.
     let _control = control::listen(server.clone(), &save_dir)
@@ -186,13 +206,105 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         saved_in: Some(format!("{}{hint}", save_dir.display())),
         offer,
         unused: Vec::new(),
-        how_to_stop: "Press Ctrl-C to stop.",
+        how_to_stop: match sending {
+            true => "It says below when someone has downloaded your files. Press Ctrl-C to stop.",
+            false => "Press Ctrl-C to stop.",
+        },
     };
-    Screen::new(!args.no_qr).start(&server.invitation(), &start);
+    let screen = Screen::new(!args.no_qr);
+    let events = server.events();
+    let invitation = server.invitation()?;
+    screen.start(&invitation, &start);
 
-    network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
+    // On its own thread, because a terminal can hold up whoever writes to it.
+    let (over, nothing_left) = tokio::sync::oneshot::channel();
+    let watched = server.clone();
+    std::thread::spawn(move || {
+        report(&screen, &watched, events, invitation, sending);
+        let _ = over.send(());
+    });
+    let stop = async {
+        tokio::select! {
+            () = stop_signal() => {}
+            _ = nothing_left => {}
+        }
+    };
+    network::serve(listener, tls, server.clone().routes(), stop).await;
     server.leave_network();
     Ok(())
+}
+
+/// Says which uploads are not complete, or `when_all_are`, and that it stops.
+fn say_goodbye(screen: &Screen, server: &Server, when_all_are: &str) {
+    let unfinished = server.unfinished().unwrap_or_default();
+    for upload in &unfinished {
+        screen.line(upload);
+    }
+    let why = match unfinished.is_empty() {
+        true => when_all_are,
+        false => "Nothing is offered any more",
+    };
+    screen.line(&format!("{why}, so bumblebee stops"));
+}
+
+/// Shows what happens. When `sending`, returns once nothing is offered any more and no transfer is
+/// running.
+fn report(
+    screen: &Screen,
+    server: &Server,
+    mut events: Receiver<Event>,
+    mut shown: Invitation,
+    sending: bool,
+) {
+    let mut stops_when_idle = false;
+    loop {
+        if stops_when_idle && server.is_finished(&events) {
+            say_goodbye(screen, server, "All transfers are finished");
+            std::thread::sleep(LAST_LOOK);
+            return;
+        }
+        if stops_when_idle && events.is_empty() {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        let event = match events.blocking_recv() {
+            // After missing some, this is the one that matters.
+            Err(RecvError::Lagged(_)) => Event::InvitationChanged,
+            Err(RecvError::Closed) => return,
+            Ok(event) => event,
+        };
+        if matches!(event, Event::InvitationChanged) {
+            if let Ok(invitation) = server.invitation()
+                && invitation != shown
+            {
+                screen.invitation_changed(&invitation);
+                shown = invitation;
+            }
+            continue;
+        }
+        screen.line(&event);
+        if matches!(event, Event::Offered { .. }) {
+            stops_when_idle = false;
+        }
+        if sending && matches!(event, Event::Removed { .. } | Event::Withdrawn { .. }) {
+            match server.offered() {
+                Ok(left) if left.is_empty() && server.is_finished(&events) => {
+                    say_goodbye(screen, server, "Nothing is offered any more");
+                    return;
+                }
+                Ok(left) if left.is_empty() => {
+                    stops_when_idle = true;
+                    if server.is_busy() {
+                        screen.line(
+                            &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
+                        );
+                    }
+                }
+                Ok(left) => screen.line(&format!("Still offered: {}", tidy(&left.join(", ")))),
+                Err(_) => {}
+            }
+        }
+    }
 }
 
 enum Handed {
@@ -206,7 +318,7 @@ enum Handed {
 async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow::Result<Handed> {
     // It may be starting or stopping right now.
     let give_up = Instant::now() + Duration::from_secs(4);
-    let handed = loop {
+    let mut handed = loop {
         if let Some(handed) = control::hand_over(dir, offered, args.tls).await? {
             break handed;
         }
@@ -237,13 +349,24 @@ async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow:
             .into_iter()
             .filter_map(|(option, given)| given.then_some(option))
             .collect(),
-        how_to_stop: "Press Ctrl-C to stop offering them.",
+        how_to_stop: "It says below when someone has downloaded them. Press Ctrl-C to stop offering them.",
     };
-    Screen::new(!args.no_qr).start(&handed.invitation, &start);
-    tokio::select! {
-        () = stop_signal() => Ok(Handed::Finished),
-        () = handed.ended() => {
-            bail!("the other bumblebee stopped, so your files are no longer offered")
+    let screen = Screen::new(!args.no_qr);
+    screen.start(&handed.invitation, &start);
+    let mut stop = pin!(stop_signal());
+    loop {
+        let news = tokio::select! {
+            () = &mut stop => return Ok(Handed::Finished),
+            news = handed.news() => news,
+        };
+        match news {
+            Some(News::Line(line)) => screen.line(&line),
+            Some(News::InvitationChanged(invitation)) => screen.invitation_changed(&invitation),
+            Some(News::Removed(line)) => {
+                screen.line(&line);
+                return Ok(Handed::Finished);
+            }
+            None => bail!("the other bumblebee stopped, so your files are no longer offered"),
         }
     }
 }
@@ -262,36 +385,19 @@ fn ask_for_folder(can_ask: bool) -> anyhow::Result<Option<PathBuf>> {
 async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()> {
     let listener = listen(address).await?;
     let port = listener.local_addr()?.port();
-    println!("\nbumblebee introduces devices to each other, and never sees their files.\n");
-    let everywhere = address.ip().is_unspecified();
-    if everywhere || address.ip().is_loopback() {
-        let here = match everywhere {
-            true => Ipv4Addr::LOCALHOST.into(),
-            false => address.ip(),
-        };
-        println!(
-            "  On this computer:   http://{}",
-            SocketAddr::new(here, port)
-        );
-    }
-    let others = match everywhere {
-        true => network::local_addresses()
-            .into_iter()
-            .map(IpAddr::V4)
-            .collect(),
-        false => vec![address.ip()],
+    let ip = address.ip();
+    let (here, other) = if ip.is_unspecified() {
+        // Only the likeliest, as in `serve`: others can be networks inside this computer, such as
+        // Docker's.
+        let other = network::local_addresses().into_iter().next();
+        (Some(Ipv4Addr::LOCALHOST.into()), other.map(IpAddr::V4))
+    } else if ip.is_loopback() {
+        (Some(ip), None)
+    } else {
+        (None, Some(ip))
     };
-    for other in others.into_iter().filter(|other| !other.is_loopback()) {
-        println!(
-            "  On another device:  http://{}",
-            SocketAddr::new(other, port)
-        );
-    }
-    println!(
-        "\nThese addresses work in your own network. For devices elsewhere, it needs a public address with https."
-    );
-    println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
-    println!("\nPress Ctrl-C to stop.");
+    let link = |ip: IpAddr| format!("http://{}", SocketAddr::new(ip, port));
+    Screen::new(true).introduce(here.map(link).as_deref(), other.map(link).as_deref());
     let routes = http::introducer_routes(trust_proxy);
     network::serve(listener, None, routes, stop_signal()).await;
     Ok(())
@@ -307,6 +413,28 @@ fn cannot_open(error: Error, dir: &Path) -> anyhow::Error {
             save_folder::explain(dir, &error)
         ),
         error => anyhow::Error::new(error).context(format!("cannot use {}", dir.display())),
+    }
+}
+
+/// The PIN and the connected devices. They stay the same when another save folder is chosen.
+fn open_computer(private_dir: &Path) -> anyhow::Result<Computer> {
+    let opened = match save_folder::settings() {
+        Some(folder) => Computer::open(&folder).map_err(|error| (folder, error)),
+        None => return Ok(Computer::open(private_dir)?),
+    };
+    match opened {
+        // A service may only be allowed to write to its save folder.
+        Err((folder, Error::Io(error))) => {
+            eprintln!(
+                "The PIN and connected devices are kept in the save folder, because {} cannot be used: {error}",
+                folder.display()
+            );
+            Ok(Computer::open(private_dir)?)
+        }
+        Err((folder, error)) => {
+            Err(anyhow::Error::new(error).context(format!("cannot use {}", folder.display())))
+        }
+        Ok(computer) => Ok(computer),
     }
 }
 

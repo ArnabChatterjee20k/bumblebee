@@ -49,13 +49,17 @@ Scan the QR code with the phone, or open the address and type the PIN; both are 
 send them to the computer. The terminal also prints a link for the PC's own browser, where you can send to the phone,
 change the PIN and see what arrived. If the QR code is missing, the window is too small for it.
 
+While it runs, the terminal says in one line each who connected, what they sent and what they downloaded. Direct transfers don't
+pass through it, so it can't show those.
+
 To send something from the terminal:
 
 ```bash
 bumblebee send holiday/ report.pdf
 ```
 
-Open the address on the phone and download single files, or everything as one zip. The files are offered until you press Ctrl-C.
+Open the address on the phone and download single files, or everything as one zip. The files are offered until you press Ctrl-C;
+the terminal says when someone has downloaded them. It also ends when you remove them on the page, once running transfers are finished.
 
 If bumblebee is already running, just run `send` in a second terminal: the running one offers the files too, at the same address
 and with the same PIN, and devices that are already connected see them right away. That is the case when both use the same folder
@@ -77,7 +81,7 @@ bumblebee introduce
 ```
 
 This only serves the page and introduces devices. It never sees files, so it can run on a small public server; see
-[docs/hosting.md](docs/hosting.md). Phones on the same Wi-Fi find each other. If not, one shows a code and the other types it.
+[docs/hosting.md](docs/hosting.md). At home, scan its QR code to open the page. Phones on the same Wi-Fi find each other. If not, one shows a code and the other types it.
 
 ### Which one?
 
@@ -98,9 +102,10 @@ bumblebee introduce [--port <port>] [--bind <address>] [--trust-proxy]
 ```
 
 - `--dir`: where received files go. It is remembered for next time. Without it you get the remembered folder, or the question on
-  the first run. A script or a service is never asked: it gets the remembered folder, or `Downloads/bumblebee` in your home folder.
+  the first run. The PIN and the connected devices stay the same with another folder. A script or a service is never asked: it gets the remembered folder, or `Downloads/bumblebee` in your home folder.
 - `--pin`, `--no-pin`: your own PIN, or none, for this run. Without a PIN, anyone on your network can send, and see what is for
   everyone. The usual PIN is made up for you and stays the same; change it in the settings on the PC.
+  A device that connected stays connected on later starts, also with another folder, until you remove it in the settings.
 - `--name`: how this computer appears on other devices.
 - `--tls`: encrypt, with a certificate made on this computer.
 - `--no-discovery`: don't announce this computer on the network.

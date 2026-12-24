@@ -25,6 +25,11 @@ beforeEach(() => {
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
   vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  const kept = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (name: string) => kept.get(name) ?? null,
+    setItem: (name: string, value: string) => kept.set(name, value),
+  });
   vi.stubGlobal("addEventListener", () => {});
   vi.stubGlobal("removeEventListener", () => {});
 });
@@ -110,6 +115,51 @@ test("a lost connection comes back by itself, also under new peer ids", async ()
   expect(phone.device.state.transfers).toHaveLength(1);
   expect(tablet.device.state.transfers).toHaveLength(1);
   expect(phone.first().peer.id).toBe(tabletId());
+});
+
+async function reloadWhileSending(meanwhile = (_receiver: ReturnType<typeof start>) => {}) {
+  const devices = await twoDevices();
+  const { phone, tablet, tabletId } = devices;
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  phone.device.stop();
+  await eventually(() => tablet.is("reconnecting"));
+  meanwhile(tablet);
+  const reloaded = start("Phone", phone.store);
+  await eventually(() => expect(reloaded.device.state.peers[0]?.name).toBe("Tablet"));
+  await reloaded.device.send(reloaded.device.state.peers[0]?.id ?? "", files);
+  return { ...devices, reloaded };
+}
+
+test("after the sender reloads its page, the receiver need not accept again", async () => {
+  const { tablet, reloaded } = await reloadWhileSending();
+  await eventually(() => reloaded.is("done"));
+  await eventually(() => tablet.is("done"));
+  expect(downloads).toMatchObject([{ content: { size: 4 * CHUNK_SIZE } }]);
+  expect(sessionStorage.getItem("bumblebee-sending")).toBe("[]");
+});
+
+test("a sender that can't prove who it is has to be accepted again", async () => {
+  // The device id and the files are the same, only the key is missing.
+  const { tablet, reloaded } = await reloadWhileSending(() =>
+    sessionStorage.setItem("bumblebee-sending", "[]"),
+  );
+  await eventually(() => tablet.is("waiting"));
+  await pause(50);
+  tablet.is("waiting");
+  reloaded.is("waiting");
+  expect(downloads).toEqual([]);
+});
+
+test("what the receiver cancelled while the sender reloaded is asked again", async () => {
+  const { tablet, reloaded } = await reloadWhileSending(({ device, first }) =>
+    device.cancel(first().id),
+  );
+  await eventually(() => tablet.is("waiting"));
+  reloaded.is("waiting");
 });
 
 test("after the receiver reloads its page, the sender finds it and it asks again", async () => {
@@ -231,6 +281,40 @@ test("removing a declined offer also removes what an earlier try stored", async 
   await tablet.device.dismiss(id);
   expect((await tablet.store.arrived(id)).chunks.size).toBe(0);
   expect(await tablet.store.transfers()).toEqual([]);
+});
+
+test("removing a declined offer leaves alone what another tab is receiving", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 3 * CHUNK_SIZE)];
+  let storeOn = () => {};
+  const held = new Promise<void>((resolve) => {
+    storeOn = resolve;
+  });
+  const { store } = tablet;
+  const putChunks = store.putChunks.bind(store);
+  let stored = 0;
+  store.putChunks = async (...args) => {
+    if (stored++ > 0) await held;
+    await putChunks(...args);
+  };
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  const { id } = tablet.first();
+  await tablet.device.accept(id);
+  await eventually(async () => expect((await store.arrived(id)).chunks.size).toBe(1));
+
+  const secondTab = start("Second tab", store);
+  const inSecondTab = () =>
+    phone.device.state.peers.find(({ name }) => name === "Second tab")?.id ?? "";
+  await eventually(() => expect(inSecondTab()).not.toBe(""));
+  await phone.device.send(inSecondTab(), files);
+  await eventually(() => secondTab.is("waiting"));
+  secondTab.device.decline(id);
+  await secondTab.device.dismiss(id);
+
+  storeOn();
+  await eventually(() => tablet.is("done"));
+  expect(downloads[0]?.content.size).toBe(3 * CHUNK_SIZE);
 });
 
 test("a PIN guards the receiver, with five tries across connections", async () => {

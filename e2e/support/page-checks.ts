@@ -4,6 +4,8 @@ declare global {
   interface Window {
     /** Bytes of files this page has put on direct connections. */
     sentDirectly: number;
+    /** The same, since the page connected the last time. */
+    sentSinceConnected: number;
     /** From this many bytes on, direct connections stand still. */
     directLimit: number;
     letDirectGoOn: () => void;
@@ -35,6 +37,7 @@ export async function watchPage(
     problems.push(`Console error: ${text}`);
   });
   await page.addInitScript(controlDirectBytes);
+  await page.addInitScript(scrollAtOnce);
   await page.addInitScript(reportSidewaysScrolling);
 }
 
@@ -43,11 +46,22 @@ export async function watchPage(
 /** A stalled network at an exact place, however fast or busy this computer is. */
 function controlDirectBytes(): void {
   window.sentDirectly = 0;
+  window.sentSinceConnected = 0;
+  const connected = new Set<RTCDataChannel>();
   window.directLimit = Number.POSITIVE_INFINITY;
   const { send } = RTCDataChannel.prototype;
   const waiting: { channel: RTCDataChannel; data: never }[] = [];
   RTCDataChannel.prototype.send = function (this: RTCDataChannel, data: never) {
-    window.sentDirectly += (data as ArrayBufferView).byteLength ?? 0;
+    const length = (data as ArrayBufferView).byteLength ?? 0;
+    if (length > 0 && !connected.has(this)) {
+      if ([...connected].every(({ readyState }) => readyState !== "open")) {
+        connected.clear();
+        window.sentSinceConnected = 0;
+      }
+      connected.add(this);
+    }
+    window.sentDirectly += length;
+    window.sentSinceConnected += length;
     const passes = waiting.length === 0 && window.sentDirectly <= window.directLimit;
     if (typeof data === "string" || passes) send.call(this, data);
     else waiting.push({ channel: this, data });
@@ -91,4 +105,14 @@ function reportSidewaysScrolling(): void {
     planned = true;
     requestAnimationFrame(look);
   }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+}
+
+/**
+ * Playwright scrolls before it clicks again on something that did not take a click yet. Smoothly,
+ * the button would still be moving, and the click would end next to it.
+ */
+function scrollAtOnce(): void {
+  addEventListener("DOMContentLoaded", () => {
+    document.documentElement.style.scrollBehavior = "auto";
+  });
 }
