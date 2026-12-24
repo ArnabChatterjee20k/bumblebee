@@ -3,7 +3,13 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
-import { DirectCard, directActive, directStatus, UnfinishedSendCard } from "./direct-transfers";
+import {
+  DirectCard,
+  directActive,
+  directStatus,
+  StoredCard,
+  UnfinishedSendCard,
+} from "./direct-transfers";
 import { goneText } from "./gone";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
@@ -302,6 +308,11 @@ function Transfers(props: {
       key: transfer.id,
       created: Number.MAX_VALUE,
       card: <DirectCard key={transfer.id} transfer={transfer} direct={direct} />,
+    })),
+    ...direct.state.stored.map((stored) => ({
+      key: stored.id,
+      created: stored.updated,
+      card: <StoredCard key={stored.id} stored={stored} direct={direct} />,
     })),
     ...directSends.unfinished.map((unfinished) => ({
       key: unfinished.id,

@@ -61,7 +61,9 @@ test("files can be sent with the keyboard alone", async ({ pc, phone, scratch })
   const choosing = page.waitForEvent("filechooser");
   await page.keyboard.press("Enter");
   await (await choosing).setFiles(photo);
-  await expect(pc.transfer("photo.jpg")).toContainText("Every connected device can download it");
+  await expect(pc.transfer("photo.jpg")).toContainText(
+    "Every device can download it, also ones that connect later, until you remove it.",
+  );
   await expect(phone.transfer("photo.jpg")).toContainText(`Browser on ${COMPUTER} sent you`);
 });
 

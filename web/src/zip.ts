@@ -4,10 +4,10 @@ export interface ZipEntry {
   path: string;
   /** Milliseconds since 1970. */
   modified: number;
-  content: Blob;
+  /** In order. Each is read as a whole, so none may be big. */
+  pieces: Blob[];
 }
 
-const READ_STEP = 8 * 1024 * 1024;
 const MAX_U16 = 0xffff;
 const MAX_U32 = 0xffffffff;
 
@@ -18,14 +18,12 @@ export async function zip(entries: ZipEntry[]): Promise<Blob> {
   const directory: Uint8Array<ArrayBuffer>[] = [];
   let offset = 0;
 
-  for (const { path, modified, content } of entries) {
+  for (const { path, modified, pieces } of entries) {
     crc.init();
-    for (let at = 0; at < content.size; at += READ_STEP) {
-      crc.update(new Uint8Array(await content.slice(at, at + READ_STEP).arrayBuffer()));
-    }
+    for (const piece of pieces) crc.update(new Uint8Array(await piece.arrayBuffer()));
     const name = new TextEncoder().encode(path);
     const checksum = Number.parseInt(crc.digest(), 16);
-    const size = content.size;
+    const size = sizeOf(pieces);
     const bigSize = size >= MAX_U32;
     const bigOffset = offset >= MAX_U32;
 
@@ -66,7 +64,7 @@ export async function zip(entries: ZipEntry[]): Promise<Blob> {
         extra,
       ]),
     );
-    parts.push(local, content);
+    parts.push(local, ...pieces);
     offset += local.length + size;
   }
 
@@ -74,6 +72,8 @@ export async function zip(entries: ZipEntry[]): Promise<Blob> {
   const end = endRecords(entries.length, directorySize, offset);
   return new Blob([...parts, ...directory, end], { type: "application/zip" });
 }
+
+export const sizeOf = (pieces: Blob[]) => pieces.reduce((sum, { size }) => sum + size, 0);
 
 /** Says where the directory is. The longer zip64 form only when the numbers need it. */
 export function endRecords(

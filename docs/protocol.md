@@ -32,6 +32,7 @@ another; see [below](#handing-files-to-a-running-server).
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
   whole upload or download takes does not matter, and a download may pause. An answer with a
   file or zip ends its connection, and counts as downloaded when the browser has closed it.
+- A request may have a body of 16 KiB, the list of files 64 MiB and the pieces of files 9 MiB. More is `invalid`.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -46,10 +47,13 @@ another; see [below](#handing-files-to-a-running-server).
 
 `Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds, or sending something.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created", "sending": bool}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created", "sending": bool, "downloadedBy"?: [deviceId]}`.
 `savedAs` is the name in the save folder of the one file or folder sent to the computer, once it is there: "holiday (1)" when that name
 was taken. Null when several files or folders were sent at once; then see the list of files.
 `sending`: something of it arrived in the last 5 seconds. Otherwise an unfinished transfer is paused, or its sender is gone.
+`downloadedBy`: the other devices whose browser has received all files, in the zip or one by one. Whether it kept them can't be
+known. Only the sender gets it. The server keeps this in memory, so after a restart the list is empty again; a page must not read
+an empty list as "nobody has it".
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
 `GET …/files` says which and why. The other files are saved.
@@ -212,6 +216,8 @@ Sizes in an offer are claims. Showing it needs no memory for them, and a transfe
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.
+After a reload the page lists what is left, and the person can delete it. When a page is opened, it deletes
+what was last accepted 7 days ago, or handed to the downloads an hour ago.
 
 ## Handing files to a running server
 

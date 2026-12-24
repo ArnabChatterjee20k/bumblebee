@@ -28,6 +28,8 @@ export interface TransferRecord {
   checkNumber?: string | null;
   updated: number;
   downloaded: boolean;
+  /** What to show after a reload. An earlier version did not store it. */
+  about?: { label: string; from: string; files: number; size: number };
   /**
    * The try that works on it, on any tab. Only this one may delete stored chunks, or it would take
    * them away from a newer try that counts on them.
@@ -52,6 +54,24 @@ export interface SavedFile {
 export interface Arrived {
   saved: SavedFile[];
   chunks: Map<number, Set<number>>;
+}
+
+/** What the browser still holds of a transfer that no page works on. */
+export interface StoredFiles {
+  id: string;
+  label: string;
+  /** Null when an earlier version stored it. */
+  from: string | null;
+  files: number;
+  size: number;
+  /** Including what was saved in a folder. */
+  arrived: number;
+  /** The space it takes in the browser. */
+  bytes: number;
+  /** It went to the downloads, and this is a copy. */
+  downloaded: boolean;
+  updated: number;
+  owner: string;
 }
 
 /** The browser could not read or write. Chrome 153 also says it like this when the disk is full. */
@@ -157,6 +177,26 @@ export class Store {
     return { saved: saved.filter(({ unfinished }) => !unfinished), chunks };
   }
 
+  /** Everything that takes space here. */
+  async storedFiles(): Promise<StoredFiles[]> {
+    const found: StoredFiles[] = [];
+    for (const { id, about, downloaded, updated, owner } of await this.transfers()) {
+      // Refers to the pieces without loading them.
+      const pieces = await this.read<Blob[]>("chunks", (s) => s.getAll(within(id)));
+      if (pieces.length === 0) continue;
+      const { saved, chunks } = await this.arrived(id);
+      const sum = (items: { size: number }[]) => items.reduce((all, { size }) => all + size, 0);
+      const bytes = sum(pieces);
+      const arrived = bytes + sum(saved);
+      found.push({
+        ...{ label: "Files from before", from: null, files: chunks.size, size: arrived },
+        ...about,
+        ...{ id, arrived, bytes, downloaded, updated, owner },
+      });
+    }
+    return found;
+  }
+
   /** Only while the transfer is recorded: without the record nobody would ever delete them. */
   async putChunks(id: string, chunks: Chunk[]): Promise<void> {
     let isRecorded = false;
@@ -173,9 +213,13 @@ export class Store {
     if (!isRecorded) throw new StorageError();
   }
 
-  /** Refers to the stored chunks without loading them. */
-  async file(id: string, file: number): Promise<Blob> {
-    return new Blob(await this.read<Blob[]>("chunks", (s) => s.getAll(within(id, file))));
+  /**
+   * Refers to the stored chunks without loading them. Use them as they are: now and then Chrome 159
+   * ends the page when a new Blob is made from these, also with `slice`. One for each of 10,000
+   * files ended it half of the time, so a transfer makes one at most.
+   */
+  pieces(id: string, file: number): Promise<Blob[]> {
+    return this.read("chunks", (s) => s.getAll(within(id, file)));
   }
 
   /** Files that nobody finished if no page is saving now. */

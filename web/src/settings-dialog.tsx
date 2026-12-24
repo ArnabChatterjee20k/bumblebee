@@ -38,7 +38,7 @@ export function SettingsDialog(props: {
       {state && settings && (
         <PinSetting
           label={`PIN to connect to ${state.computer}`}
-          hint="New devices have to enter it. Devices that are already connected stay connected."
+          hint="New devices have to enter it, and those that came without one. The others stay connected."
           offHint="Anyone on this Wi-Fi can connect."
           pin={settings.pin}
           onChange={async (pin) => props.onSettings(await setPin(pin))}

@@ -11,11 +11,13 @@ import {
 } from "./api";
 import { afterDownload, keepHint, rightAnswer } from "./device-name";
 import type { OutgoingFile } from "./direct";
+import { downloadedText } from "./downloaded-by";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
 import { type Gone, goneText } from "./gone";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
@@ -33,11 +35,24 @@ export const senderName = ({ sender }: Transfer, state: ServerState) =>
     ? state.computer
     : (state.devices.find(({ id }) => id === sender)?.name ?? "a removed device");
 
-function sentText(recipient: Recipient, state: ServerState, saveDir: string | null): string {
+/** Where files are that were sent, and under which name when it is not the one they had. */
+function sentText(
+  recipient: Recipient,
+  transfer: Transfer | null,
+  state: ServerState,
+  saveDir: string | null,
+): string {
   if (recipient.kind === "computer") {
-    return saveDir ? `Saved in ${saveDir} on ${state.computer}` : `Saved on ${state.computer}`;
+    const savedAs = transfer?.savedAs;
+    const name = savedAs && savedAs !== transfer.label ? ` as “${savedAs}”` : "";
+    // Only the owner of the computer is told the whole path.
+    return saveDir
+      ? `Saved${name} in ${saveDir} on ${state.computer}`
+      : `Saved on ${state.computer}${name}, in the folder “${state.saveFolder}”`;
   }
-  if (recipient.kind === "everyone") return "Sent. Every connected device can download it now.";
+  if (recipient.kind === "everyone") {
+    return "Sent. Every device can download it, also ones that connect later, until you remove it.";
+  }
   return `Sent. ${recipientName(recipient, state)} can download it now, or later.`;
 }
 
@@ -52,11 +67,13 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
       return `${upload.message} Sending goes on by itself.`;
     case "paused":
       return "Paused";
-    case "done":
+    case "done": {
+      const transfer = upload.transfer && latest(upload.transfer, state);
       return (
-        (upload.transfer && unsavedText(latest(upload.transfer, state), state, saveDir)) ??
-        sentText(upload.recipient, state, saveDir)
+        (transfer && (unsavedText(transfer, state, saveDir) ?? downloadedText(transfer, state))) ??
+        sentText(upload.recipient, transfer, state, saveDir)
       );
+    }
     case "cancelled":
       return upload.message ?? "Cancelled";
     case "failed":
@@ -72,6 +89,7 @@ export function UploadCard(props: {
 }) {
   const { upload, session, state } = props;
   const { status } = upload;
+  const settling = useSettling(status);
   const transfer = upload.transfer && latest(upload.transfer, state);
   const unsaved = status === "done" && transfer !== null && transfer.problems > 0;
   const [problem, setProblem] = useState<string | null>(null);
@@ -104,7 +122,7 @@ export function UploadCard(props: {
       }
     >
       {unsaved && <UnsavedFiles transfer={transfer} session={session} />}
-      <div class="actions">
+      <div class={`actions ${settling}`}>
         {(status === "preparing" || status === "sending") && (
           <button type="button" class="button" onClick={() => upload.pause()}>
             Pause
@@ -167,7 +185,12 @@ function SentCard({ transfer, session, state, saveDir }: CardProps) {
       who={`To ${recipientName(transfer.recipient, state)}`}
       files={transfer.files}
       size={transfer.size}
-      status={problem ?? unsaved ?? sentText(transfer.recipient, state, saveDir)}
+      status={
+        problem ??
+        unsaved ??
+        downloadedText(transfer, state) ??
+        sentText(transfer.recipient, transfer, state, saveDir)
+      }
       problem={(problem ?? unsaved) !== null}
       progress={null}
     >
@@ -409,7 +432,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
   const status = () => {
     if (!transfer.complete) return arrivingStatus(transfer, state);
     if (unsaved) return unsaved;
-    if (forComputer) return sentText(transfer.recipient, state, saveDir);
+    if (forComputer) return sentText(transfer.recipient, transfer, state, saveDir);
     if (!downloaded) return "Ready to download";
     return afterDownload(transfer);
   };

@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
 import { afterDownload, shortKeepHint } from "./device-name";
-import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
-import { percent } from "./format";
+import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
+import { formatSize, percent } from "./format";
+import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
@@ -130,10 +131,59 @@ export function UnfinishedSendCard(props: {
   );
 }
 
+function storedText(stored: StoredFiles): string {
+  const { from, size, arrived, bytes, downloaded } = stored;
+  if (downloaded) {
+    return `Arrived. ${afterDownload(stored)} This browser still has a copy of ${formatSize(bytes)}. You can delete it once the download is there.`;
+  }
+  const next = from
+    ? `To continue, ${from} can send the same files again.`
+    : "To continue, send the same files again.";
+  return `Not finished. ${formatSize(arrived)} of ${formatSize(size)} arrived. ${next} What arrived is kept for 7 days.`;
+}
+
+/** From before this page was reloaded. */
+export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Direct }) {
+  const { id, label, from, files, size, bytes } = stored;
+  const [deleting, setDeleting] = useState<"no" | "now" | "failed">("no");
+  const failed = deleting === "failed";
+  const remove = () => {
+    setDeleting("now");
+    direct.deleteStored(id).catch(() => setDeleting("failed"));
+  };
+  const status = {
+    no: storedText(stored),
+    now: "Deleting…",
+    failed: "This could not be deleted. Close other tabs with this page and try again.",
+  }[deleting];
+  return (
+    <TransferCard
+      label={label}
+      who={from ? `From ${from}, directly` : undefined}
+      files={files}
+      size={size}
+      status={status}
+      problem={failed}
+      progress={null}
+    >
+      {deleting !== "now" && (
+        <div class="actions">
+          <ConfirmButton
+            label={stored.downloaded ? "Delete the copy" : "Delete what arrived"}
+            question={`Delete ${formatSize(bytes)}?`}
+            onConfirm={remove}
+          />
+        </div>
+      )}
+    </TransferCard>
+  );
+}
+
 export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
   const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
+  const settling = useSettling(status);
   const asksMe = !sending && status === "waiting";
   const started = ["active", "paused", "reconnecting", "saving"].includes(status);
 
@@ -209,7 +259,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
           )}
         </>
       )}
-      <div class="actions">
+      <div class={`actions ${settling}`}>
         {asksMe && (
           <>
             <button type="button" class="button primary" onClick={() => accept()}>
