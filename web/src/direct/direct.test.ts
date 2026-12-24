@@ -62,6 +62,14 @@ async function twoDevices() {
   return { phone, tablet, tabletId };
 }
 
+/** With one more that was there before. */
+async function threeDevices() {
+  const phone = start("Phone");
+  const tablet = start("Tablet");
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(2));
+  return { phone, tablet };
+}
+
 const file = (path: string, size: number) => ({
   path,
   file: new File([new Uint8Array(size).fill(7)], path, { lastModified: 1 }),
@@ -259,6 +267,55 @@ test("after the receiver reloads its page, the sender finds it and it asks again
   await reloaded.device.accept(reloaded.first().id);
   await eventually(() => phone.is("done"));
   await eventually(() => reloaded.is("done"));
+});
+
+test("a device that says it was the receiver and then stays silent lets the real one in", async () => {
+  const silent = start("Silent");
+  await eventually(() => expect(silent.device.state.online).toBe(true));
+  const { phone, tablet } = await threeDevices();
+  let tag = "";
+  const keep = phone.store.keepSendingKey.bind(phone.store);
+  phone.store.keepSendingKey = (transfer, key) => {
+    tag = key.tag;
+    return keep(transfer, key);
+  };
+  silent.store.transfers = async () => {
+    const secret = "0".repeat(32);
+    return [{ id: "", reconnect: { tag, secret }, owner: "", updated: 0, downloaded: false }];
+  };
+  Object.assign(silent.device, { provenTransfer: () => new Promise(() => {}) });
+
+  const id = phone.device.state.peers.find(({ name }) => name === "Tablet")?.id ?? "";
+  await phone.device.send(id, [file("big", 4 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  phone.device.stop();
+  phone.device.start();
+  let waited = 0;
+  while (phone.first().status !== "done" && waited < 120_000) {
+    await vi.advanceTimersByTimeAsync(100);
+    for (let i = 0; i < 20; i++) await pause(0);
+    waited += 100;
+  }
+  phone.is("done");
+  expect(waited).toBeGreaterThan(10_000); // the silent one had its turn
+  expect(waited).toBeLessThan(20_000);
+});
+
+test("the sender hears a no from a receiver that reloaded its page", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  const reloaded = start("Tablet", tablet.store);
+  await eventually(() => reloaded.is("waiting"));
+  reloaded.device.decline(reloaded.first().id);
+  await eventually(() => phone.is("declined"));
 });
 
 test("choosing the same files again replaces the row", async () => {
