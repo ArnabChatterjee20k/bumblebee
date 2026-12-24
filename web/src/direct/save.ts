@@ -1,4 +1,4 @@
-import type { SavedFile } from "./store";
+import type { SavedFile, Store } from "./store";
 
 /** Leaves room for a " (123)" under the 255-byte limit most file systems have. */
 const MAX_COMPONENT = 240;
@@ -75,10 +75,8 @@ export class FolderSaver {
    */
   async has({ path, size, modified }: SavedPlace): Promise<boolean> {
     try {
-      const names = path.split("/");
-      let folder = this.root;
-      for (const name of names.slice(0, -1)) folder = await folder.getDirectoryHandle(name);
-      const handle = await folder.getFileHandle(names.at(-1) ?? "");
+      const { folder, name } = await this.find(path);
+      const handle = await folder.getFileHandle(name);
       const file = await handle.getFile();
       return file.size === size && file.lastModified === modified;
     } catch {
@@ -86,7 +84,19 @@ export class FolderSaver {
     }
   }
 
-  async save(path: string, content: Blob): Promise<SavedPlace> {
+  /** Deletes the file if it is still as empty as it was when its name was taken. */
+  async removeEmpty(place: SavedPlace): Promise<void> {
+    if (place.size > 0 || !(await this.has(place))) return;
+    const { folder, name } = await this.find(place.path);
+    await folder.removeEntry(name);
+  }
+
+  /** The file has its name before it has its content. `onEmpty` is called in between. */
+  async save(
+    path: string,
+    content: Blob,
+    onEmpty: (place: SavedPlace) => Promise<void>,
+  ): Promise<SavedPlace> {
     const cleaned = cleanPath(path);
     const slash = cleaned.lastIndexOf("/");
     // One at a time, so two files cannot find the same name free.
@@ -96,17 +106,29 @@ export class FolderSaver {
     });
     this.last = created.catch(() => {});
     const { place, folder, file } = await created;
+    let writable: FileSystemWritableFileStream | undefined;
     try {
-      const writable = await file.createWritable();
+      const { lastModified: taken } = await file.getFile();
+      await onEmpty({ path: place + file.name, size: 0, modified: taken });
+      writable = await file.createWritable();
       await writable.write(content);
       await writable.close();
       const { size, lastModified } = await file.getFile();
       if (size !== content.size) throw new Error(`“${path}” could not be saved completely.`);
       return { path: place + file.name, size, modified: lastModified };
     } catch (error) {
+      await writable?.abort().catch(() => {}); // or the browser keeps the file locked
       await folder.removeEntry(file.name).catch(() => {});
       throw error;
     }
+  }
+
+  private async find(path: string) {
+    const names = path.split("/");
+    const name = names.pop() ?? "";
+    let folder = this.root;
+    for (const part of names) folder = await folder.getDirectoryHandle(part);
+    return { folder, name };
   }
 
   private async createFile(folder: FileSystemDirectoryHandle, path: string) {
@@ -159,6 +181,30 @@ async function exists(
     if (kind === "TypeMismatchError") return true;
     throw error;
   }
+}
+
+/** Every page that can choose a folder has locks. They end when the page is closed. */
+const lockOf = (transfer: string) => `bumblebee-saving-${transfer}`;
+
+/** Keeps other tabs from taking the file for one that nobody finishes. */
+export function whileSaving(transfer: string, save: () => Promise<void>): Promise<void> {
+  if (!navigator.locks) return save();
+  return navigator.locks.request(lockOf(transfer), { mode: "shared" }, save);
+}
+
+/**
+ * Deletes empty files that a page left in this folder when it was closed while saving. Does nothing
+ * while any page still saves this transfer, because its file could be finished in this moment.
+ */
+export async function removeUnfinished(
+  store: Store,
+  id: string,
+  folder: FolderSaver,
+): Promise<void> {
+  await navigator.locks?.request(lockOf(id), { ifAvailable: true }, async (lock) => {
+    if (!lock) return;
+    for (const place of await store.unfinished(id)) await folder.removeEmpty(place);
+  });
 }
 
 /** Hands the content to the browser's downloads. Call the result once it is surely copied. */
