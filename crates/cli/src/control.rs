@@ -62,6 +62,8 @@ pub enum News {
     /// A line for the terminal about these files.
     Line(String),
     InvitationChanged(Invitation),
+    /// Someone removed the files on the page.
+    Removed(String),
 }
 
 /// Accepts files until dropped.
@@ -161,7 +163,7 @@ async fn take_over(stream: TcpStream, secret: Arc<str>, server: Arc<Server>) {
     let _ = spawn_blocking(move || server.withdraw(&offer)).await;
 }
 
-/// Until `send` is gone.
+/// Until `send` is gone or has nothing more to offer.
 async fn pass_on_news(
     stream: &mut BufReader<TcpStream>,
     mut events: broadcast::Receiver<Event>,
@@ -178,13 +180,17 @@ async fn pass_on_news(
             Ok(event @ Event::Downloaded { transfer, .. }) if transfer == offer => {
                 News::Line(event.to_string())
             }
+            Ok(event @ Event::Removed { transfer, .. }) if transfer == offer => {
+                News::Removed(event.to_string())
+            }
             Ok(Event::InvitationChanged) | Err(RecvError::Lagged(_)) => {
                 News::InvitationChanged(server.invitation())
             }
             Ok(_) => continue,
             Err(RecvError::Closed) => return,
         };
-        if write_line(stream, &news).await.is_err() {
+        let removed = matches!(news, News::Removed(_));
+        if write_line(stream, &news).await.is_err() || removed {
             return;
         }
     }
