@@ -110,19 +110,25 @@ test("who was receiving reads what to do when a file is gone before the page saw
 
   await otherPhone.slowDown(SLOW);
   await otherPhone.sendTo(COMPUTER, "Save it there");
-  // All of it arrives, and the sender tidies its list before the computer's page looks again.
   await otherPhone.chooseFiles(film);
   const onPc = pc.transfer("film.mp4");
   await expect(onPc).toContainText("On its way…");
-  await pc.goOffline();
   const sent = otherPhone.transfer("film.mp4");
+  await sent.getByRole("button", { name: "Cancel" }).click();
+  await sent.getByRole("button", { name: "Stop sending?" }).click();
+  await expect(onPc).toContainText(
+    `No longer on its way. If anything was saved, it’s in ${saveDir}. If something is missing, ask ${otherPhone.name} to send it again.`,
+  );
+
+  // All of it arrives, and the sender tidies its list before the computer's page looks again.
+  await otherPhone.chooseFiles(film);
+  await expect(onPc).toContainText("On its way…");
+  await pc.goOffline();
   await expect(sent).toContainText("Saved");
   await sent.getByRole("button", { name: "Remove from list" }).click();
   await expect(sent).toHaveCount(0);
   await pc.goOnline();
-  await expect(onPc).toContainText(
-    `No longer on its way. If anything was saved, it’s in ${saveDir}. If something is missing, ask ${otherPhone.name} to send it again.`,
-  );
+  await expect(onPc).toContainText(`Saved in ${saveDir}`);
   expect(await hashFile(join(saveDir, "film.mp4"))).toBe(await hashFile(film));
 });
 
