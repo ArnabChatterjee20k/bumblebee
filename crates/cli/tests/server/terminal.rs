@@ -6,7 +6,7 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::support::{Device, Server, body, computer, everyone, folder, only};
 
@@ -145,6 +145,30 @@ async fn it_says_that_a_device_entered_the_pin_it_did_not_need_before() {
     assert_eq!(lines[2], "phone connected");
     assert!(lines[3].starts_with("The PIN and the link"), "{lines:?}");
     assert_eq!(lines[4], "phone connected");
+}
+
+#[tokio::test]
+async fn it_says_that_the_save_folder_is_gone_although_nobody_sends() {
+    let dir = folder();
+    let (place, elsewhere) = (dir.path().join("save"), dir.path().join("moved"));
+    let server = Server::start_on(&dir.path().join("config"), &place, &[]);
+    let owner = server.owner().await;
+    assert_eq!(server.next_line(), "desk connected");
+    assert_eq!(owner.state().await["saveProblem"], Value::Null);
+
+    for _ in 0..2 {
+        fs::rename(&place, &elsewhere).unwrap();
+        assert_eq!(
+            server.next_line(),
+            "The save folder “save” can’t be reached. If it is on a drive, connect it again."
+        );
+        let told = owner.state().await["saveProblem"].clone();
+        assert!(told.as_str().unwrap().contains(place.to_str().unwrap()));
+        fs::rename(&elsewhere, &place).unwrap();
+        assert_eq!(owner.state().await["saveProblem"], Value::Null);
+        // Long enough to notice that it is there again.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+    }
 }
 
 /// Whoever writes to a terminal that stands still, as after Ctrl-S, has to wait.
