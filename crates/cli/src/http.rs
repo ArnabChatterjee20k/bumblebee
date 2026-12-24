@@ -6,7 +6,6 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
-use std::ops::Range;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
@@ -34,7 +33,7 @@ use tokio_stream::StreamExt;
 
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
-use crate::download::{Coverage, Download};
+use crate::download::{Coverage, Download, Sent};
 use crate::error::ApiError;
 use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
@@ -421,7 +420,7 @@ impl Server {
     }
 
     /// Notes which bytes of a download were sent, and announces it when it was all of them.
-    fn note_download(&self, key: &DownloadKey, size: u64, sent: Range<u64>, by: &str, what: &str) {
+    fn note_download(&self, key: &DownloadKey, size: u64, sent: Sent, by: &str, what: &str) {
         let mut downloads = lock(&self.downloads);
         let download = downloads.entry(key.clone()).or_insert_with(|| Downloaded {
             by: by.to_string(),

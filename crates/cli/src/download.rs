@@ -31,14 +31,12 @@ pub struct Download {
 }
 
 impl Download {
-    /// `open` gives a reader that starts at the given position. `sent` hears which bytes went out;
-    /// of the last ones only once the browser has them, so all of a file is never said too early.
-    /// Until then it hears an empty range for them.
+    /// `open` gives a reader that starts at the given position. `sent` hears which bytes went out.
     pub fn respond<R: Read + Send + 'static>(
         self,
         request: &HeaderMap,
         open: impl FnOnce(u64) -> io::Result<R>,
-        sent: impl Fn(Range<u64>) + Send + Sync + 'static,
+        sent: impl Fn(Sent) + Send + Sync + 'static,
     ) -> io::Result<Response> {
         let etag = format!("\"{}\"", self.etag);
         let text = |name| request.get(name).and_then(|v| v.to_str().ok());
@@ -61,16 +59,16 @@ impl Download {
             let (sent, last) = (sent.clone(), last.clone());
             move || {
                 let last = last.lock().unwrap_or_else(PoisonError::into_inner).take();
-                last.into_iter().for_each(|last| sent(last));
+                last.into_iter().for_each(|last| sent(Sent::Taken(last)));
             }
         };
         let end = start + length;
         let on_its_way = move |bytes: Range<u64>| match bytes.end == end {
             true => {
-                sent(bytes.start..bytes.start);
+                sent(Sent::OnItsWay(bytes.clone()));
                 *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
             }
-            false => sent(bytes),
+            false => sent(Sent::Taken(bytes)),
         };
         let mut response = (
             status,
@@ -97,6 +95,15 @@ impl Download {
         }
         Ok(response)
     }
+}
+
+/// A piece of a download. The end of an answer stays with the system for a while, so all of a file
+/// is not said too early.
+pub enum Sent {
+    /// The end of an answer, when it goes out.
+    OnItsWay(Range<u64>),
+    /// Anything before, and the end when the browser has it.
+    Taken(Range<u64>),
 }
 
 /// Always a download, never shown: a received page must not run as part of bumblebee.
@@ -190,24 +197,44 @@ fn stream(
     }))
 }
 
-/// Which parts of a file have been sent. Browsers ask for large files in parts, in any order.
+/// Which parts of a file a browser has. It asks for large files in parts, in any order.
 #[derive(Default)]
-pub struct Coverage(Vec<Range<u64>>);
+pub struct Coverage {
+    taken: Vec<Range<u64>>,
+    on_their_way: Vec<Range<u64>>,
+}
 
 impl Coverage {
-    pub fn add(&mut self, mut new: Range<u64>) {
-        self.0.retain(|part| {
+    pub fn add(&mut self, sent: Sent) {
+        let (Sent::OnItsWay(new) | Sent::Taken(new)) = &sent;
+        // A connection that breaks doesn't tell how much of its end arrived. The browser does, by
+        // going on from there.
+        let broken = self
+            .on_their_way
+            .iter()
+            .filter(|end| end.contains(&new.start));
+        let arrived: Vec<_> = broken.map(|end| end.start..new.start).collect();
+        arrived.into_iter().for_each(|part| self.take(part));
+        match sent {
+            Sent::OnItsWay(end) if !self.on_their_way.contains(&end) => self.on_their_way.push(end),
+            Sent::OnItsWay(_) => {}
+            Sent::Taken(part) => self.take(part),
+        }
+    }
+
+    fn take(&mut self, mut new: Range<u64>) {
+        self.taken.retain(|part| {
             let apart = part.end < new.start || new.end < part.start;
             if !apart {
                 new = new.start.min(part.start)..new.end.max(part.end);
             }
             apart
         });
-        self.0.push(new);
+        self.taken.push(new);
     }
 
     pub fn is_all_of(&self, size: u64) -> bool {
-        self.0.contains(&(0..size))
+        self.taken.contains(&(0..size))
     }
 }
 
@@ -240,12 +267,25 @@ mod tests {
     fn parts_are_joined() {
         let mut parts = Coverage::default();
         for (part, whole) in [(6..10, false), (0..2, false), (4..6, false), (1..5, true)] {
-            parts.add(part);
+            parts.add(Sent::Taken(part));
             assert_eq!(parts.is_all_of(10), whole);
         }
         let mut empty = Coverage::default();
-        empty.add(0..0);
+        empty.add(Sent::Taken(0..0));
         assert!(empty.is_all_of(0));
+    }
+
+    #[test]
+    fn an_end_that_broke_counts_as_far_as_the_browser_goes_on_from() {
+        let mut parts = Coverage::default();
+        parts.add(Sent::Taken(0..6));
+        parts.add(Sent::OnItsWay(6..10));
+        // It breaks at 8, and again at 9.
+        parts.add(Sent::OnItsWay(8..10));
+        parts.add(Sent::OnItsWay(9..10));
+        assert!(!parts.is_all_of(10));
+        parts.add(Sent::Taken(9..10));
+        assert!(parts.is_all_of(10));
     }
 
     #[test]
