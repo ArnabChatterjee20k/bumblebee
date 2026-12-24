@@ -202,4 +202,5 @@ cargo run -- serve
 [docs/protocol.md](docs/protocol.md) is the protocol, [docs/architecture.md](docs/architecture.md) explains the choices. After changes that
 matter for phones, go through [docs/phone-checklist.md](docs/phone-checklist.md).
 
-[MIT licence](LICENSE)
+[MIT licence](LICENSE). The libraries that are built in have their own licences: they are in `THIRD-PARTY-LICENCES.txt`, next to the program
+in every download and in `/usr/share/doc/bumblebee` in the Docker image.

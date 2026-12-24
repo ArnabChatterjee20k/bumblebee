@@ -133,6 +133,21 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Fails when a new library has no licence, or one that isn't permissive.
+  licences:
+    needs: page
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: scripts/licences.sh THIRD-PARTY-LICENCES.txt
+
   scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 5

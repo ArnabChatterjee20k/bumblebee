@@ -32,6 +32,10 @@ says=$(bumblebee/bumblebee --version)
 echo "$says"
 [ "$says" = "bumblebee $version" ] || { echo "It should be version $version."; exit 1; }
 
+for library in SQLite preact tokio "standard library of Rust"; do
+  grep -q "$library" bumblebee/THIRD-PARTY-LICENCES.txt || { echo "The licence of $library is missing."; exit 1; }
+done
+
 # This machine may have more installed than those of other people, so starting here proves little.
 case "$(uname -s)" in
   Linux)

@@ -55,6 +55,13 @@ jobs:
           path: web/dist
           if-no-files-found: error
           retention-days: 3
+      - run: scripts/licences.sh THIRD-PARTY-LICENCES.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licences
+          path: THIRD-PARTY-LICENCES.txt
+          if-no-files-found: error
+          retention-days: 3
 
   build:
     needs: web
@@ -86,6 +93,9 @@ jobs:
         with:
           name: web-dist
           path: web/dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: licences
       - run: rustup toolchain install stable --profile minimal --target "$TARGET"
       - run: rustup default stable
       - name: Install the musl compiler
@@ -95,7 +105,7 @@ jobs:
       - name: Package
         run: |
           mkdir bumblebee out
-          cp README.md CHANGELOG.md LICENSE bumblebee/
+          cp README.md CHANGELOG.md LICENSE THIRD-PARTY-LICENCES.txt bumblebee/
           if [ "$RUNNER_OS" = Windows ]; then
             cp "target/$TARGET/release/bumblebee.exe" bumblebee/
             7z a "out/$NAME.zip" bumblebee
