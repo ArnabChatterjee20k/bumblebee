@@ -16,6 +16,7 @@ import { formatFiles, formatSize } from "./format";
 import { type Gone, goneText } from "./gone";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
@@ -87,6 +88,7 @@ export function UploadCard(props: {
 }) {
   const { upload, session, state } = props;
   const { status } = upload;
+  const settling = useSettling(status);
   const transfer = upload.transfer && latest(upload.transfer, state);
   const unsaved = status === "done" && transfer !== null && transfer.problems > 0;
   const [problem, setProblem] = useState<string | null>(null);
@@ -119,7 +121,7 @@ export function UploadCard(props: {
       }
     >
       {unsaved && <UnsavedFiles transfer={transfer} session={session} />}
-      <div class="actions">
+      <div class={`actions ${settling}`}>
         {(status === "preparing" || status === "sending") && (
           <button type="button" class="button" onClick={() => upload.pause()}>
             Pause
