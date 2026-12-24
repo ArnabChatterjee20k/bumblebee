@@ -21,7 +21,7 @@ Start `bumblebee serve` on the PC. The first time it asks where to save files: p
       what to tap. Write down the speed: ______ MB/s
 - [ ] **4.** Send it again under another name. Half way, close the browser completely. Open the page, choose the same video: it goes on from
       about where it was.
-- [ ] **5.** From the PC's page, send the video to the phone. It plays from the phone's Downloads.
+- [ ] **5.** On the PC's page, pick the phone and send it the video. Tap **Download** on the phone. It plays from the phone's Downloads.
       Speed: ______ MB/s
 
 ## Directly (5 minutes)
@@ -29,7 +29,8 @@ Start `bumblebee serve` on the PC. The first time it asks where to save files: p
 With two phones, open the page on both. With one, use the phone and the PC's browser.
 
 - [ ] **6.** Each sees the other under "Send to".
-- [ ] **7.** Send the video directly. Before the other one accepts, both show the same six-digit number. The video plays to the end.
+- [ ] **7.** Pick the other one, tap **Directly**, and send the video. Before the other one accepts, both show the same six-digit
+      number. The video plays to the end.
       Speed: ______ MB/s
 - [ ] **8.** Half way, turn the sender's Wi-Fi off for 15 seconds. It goes on, or says what to do.
 - [ ] **9.** Half way, lock the receiver for a minute. Unlock it: it goes on, or says what to do.
