@@ -275,6 +275,12 @@ impl Server {
         Ok((access.pin.clone(), access.join.clone()))
     }
 
+    /// Whether a device was removed, here or by another bumblebee.
+    fn was_removed(&self, device: &str) -> bool {
+        let removed = self.computer.removed([device.to_string()].into());
+        removed.is_ok_and(|removed| !removed.is_empty())
+    }
+
     /// Lets go of what belongs to devices that were removed, here or by another bumblebee.
     fn forget_removed(&self) -> bumblebee_core::Result<()> {
         let mut known = self.store.device_ids()?;
@@ -400,9 +406,9 @@ impl Server {
         });
         let downloads = lock(&self.downloads);
         let mut stopped: Vec<String> = downloads
-            .values()
-            .filter(|download| !download.complete)
-            .map(|Downloaded { by, what, .. }| {
+            .iter()
+            .filter(|(key, download)| !download.complete && !self.was_removed(&key.device))
+            .map(|(_, Downloaded { by, what, .. })| {
                 let (by, what) = (tidy(by), tidy(what));
                 format!(
                     "{by} did not get all of {what}. To send it, run bumblebee send again and download it there"
@@ -487,6 +493,10 @@ impl Server {
     /// Notes which bytes of a download were sent, and announces it when it was all of them.
     fn note_download(&self, key: &DownloadKey, size: u64, sent: Sent, by: &str, what: &str) {
         let mut downloads = lock(&self.downloads);
+        // Its download goes on, but how it began is forgotten, so it would never count as complete.
+        if !downloads.contains_key(key) && self.was_removed(&key.device) {
+            return;
+        }
         let download = downloads.entry(key.clone()).or_insert_with(|| Downloaded {
             by: by.to_string(),
             what: what.to_string(),
