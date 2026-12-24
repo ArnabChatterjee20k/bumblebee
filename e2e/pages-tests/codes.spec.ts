@@ -20,7 +20,8 @@ const test = base.extend<{ laptop: Device }>({
   browserOf: async ({ launchOptions }, use, { project }) => {
     const browsers = new Map<string, Promise<Browser>>();
     await use((name) => {
-      const kind = name === LAPTOP && project.name === "firefox" ? firefox : chromium;
+      const inFirefox = { firefox: LAPTOP, "firefox on the phone": PHONE }[project.name];
+      const kind = name === inFirefox ? firefox : chromium;
       const browser =
         browsers.get(name) ??
         kind.launch({
@@ -52,7 +53,7 @@ async function prepare(device: Device, address: string): Promise<Device> {
   await context.addInitScript(countConnections);
   page.on("request", (request) =>
     expect(request.url()).toMatch(
-      /^(http:\/\/localhost:|http:\/\/127\.0\.0\.1:7899\/another-site$|data:|blob:)/,
+      /^(http:\/\/localhost:|http:\/\/127\.0\.0\.1:7899\/another-site|data:|blob:)/,
     ),
   );
   await page.goto(address);
@@ -129,7 +130,7 @@ async function areConnected(one: Device, two: Device): Promise<void> {
     [two, one],
   ] as const) {
     await expect(page.getByText(`Connected to ${other.name}.`)).toBeVisible();
-    await page.getByRole("button", { name: "Choose files to send" }).click();
+    await page.getByRole("button", { name: "Close" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await hasGoneBack(page);
   }
@@ -238,15 +239,187 @@ test("a first code that was pasted needs no second question", async ({ phone, la
   await expect(laptop.page.getByText("Go back to the device where you began.")).toBeVisible();
 });
 
-test("inside another site the page does not start, and opens by itself", async ({ laptop }) => {
+test("inside another site the page does not start, and opens by itself", async ({
+  phone,
+  laptop,
+}) => {
+  await phone.page.getByRole("button", { name: "Add device" }).click();
+  const code = (await codeLink(phone.page)).split("#c=")[1];
   const { page } = laptop;
-  await page.goto("http://127.0.0.1:7899/another-site");
+  await page.goto(`http://127.0.0.1:7899/another-site?${code}`);
   const frame = page.frameLocator("iframe");
   const link = frame.getByRole("link", { name: "Open bumblebee" });
   await expect(link).toBeVisible();
   await expect(frame.getByRole("button")).toHaveCount(0);
+  await page.waitForTimeout(500); // time enough to connect anyway
+  const inside = page.frames().find((one) => one !== page.mainFrame());
+  expect(await inside?.evaluate(() => (window as { connections?: number }).connections)).toBe(0);
   const opening = page.waitForEvent("popup");
   await link.click();
   const opened = await opening;
   await expect(opened.getByRole("button", { name: "Add device" })).toBeVisible();
+});
+
+/** The phone's camera app opens the first code in a new tab. */
+async function openInNewTab(phone: Device, laptop: Device, button: string) {
+  await laptop.page.getByRole("button", { name: button }).click();
+  await expect(laptop.page.getByText("Step 1 of 2")).toBeVisible();
+  const tab = await phone.page.context().newPage();
+  await tab.goto(await codeLink(laptop.page));
+  return tab;
+}
+
+/** The laptop reads the second code from this page, as if it was pasted. */
+async function finishWith(laptop: Device, page: Page): Promise<void> {
+  await expect(page.getByText("Step 2 of 2")).toBeVisible();
+  const link = await codeLink(page);
+  const { page: first } = laptop;
+  if (!(await first.getByLabel("Or paste its link").isVisible())) {
+    await first.getByRole("button", { name: NEXT }).click();
+  }
+  await first.getByLabel("Or paste its link").fill(link);
+  await first.getByRole("button", { name: "Connect", exact: true }).click();
+}
+
+const connectButton = (page: Page) => page.getByRole("button", { name: "Connect", exact: true });
+
+for (const sender of ["phone", "laptop"] as const) {
+  test(`after the network was away, “Connect again” goes on with what the ${sender} sent`, async ({
+    phone,
+    laptop,
+    scratch,
+  }) => {
+    test.slow(); // browsers take a while to notice
+    await phone.slowDown(30_000_000); // before connecting, or being offline would do nothing
+    await connect(phone, laptop);
+    const [from, to] = sender === "phone" ? [phone, laptop] : [laptop, phone];
+    const film = await makeFile(scratch, "film.mp4", 8 * CHUNK);
+    await from.stallDirectAfter(3.5 * CHUNK);
+    await from.sendTo(to.name);
+    await from.chooseFiles(film);
+    await to.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+    await expect.poll(() => to.progress("film.mp4")).toBe(37);
+    await phone.goOffline();
+    for (const { page } of [phone, laptop]) {
+      await expect(page.getByRole("button", { name: "Connect again" })).toBeVisible({
+        timeout: 60_000,
+      });
+    }
+    await expect(from.transfer("film.mp4")).toContainText("Connect the devices again");
+    await expect(from.transfer("film.mp4")).not.toContainText("Trying again");
+    await phone.goOnline();
+    await from.letDirectGoOn();
+
+    const download = to.page.waitForEvent("download", { timeout: 90_000 });
+    const tab = await openInNewTab(phone, laptop, "Connect again");
+    await expect(tab.getByText("Go back to that tab")).toBeVisible();
+    await expect(tab.getByText("could not start")).toHaveCount(0);
+    await connectButton(phone.page).click();
+    await finishWith(laptop, phone.page);
+    expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
+    await expect(from.transfer("film.mp4")).toContainText("Everything arrived");
+  });
+}
+
+test("the person can connect in the new tab instead", async ({ phone, laptop, scratch }) => {
+  await connect(phone, laptop);
+  await phone.stallDirectAfter(0);
+  await phone.sendTo(LAPTOP);
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", CHUNK));
+  await laptop.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  const tab = await openInNewTab(phone, laptop, "Add device");
+  await tab.getByRole("button", { name: "Connect here instead" }).click();
+  await connectButton(tab).click();
+  await finishWith(laptop, tab);
+  await expect(tab.getByText(`Connected to ${LAPTOP}.`)).toBeVisible();
+});
+
+test("an offer comes to the front, and one connected device needs no choice", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  await showBoth(phone, laptop);
+  await phone.page.goto(await codeLink(laptop.page));
+  const opening = phone.page.waitForEvent("filechooser");
+  await phone.page.getByRole("button", { name: "Choose files to send" }).click();
+  await expect(laptop.page.getByText(`Connected to ${PHONE}.`)).toBeVisible();
+  await (await opening).setFiles(await makeFile(scratch, "beach.mp4", 100));
+  await expect(laptop.page.getByRole("dialog")).toHaveCount(0);
+  await laptop.accept("beach.mp4");
+  await expect(phone.page.getByRole("radio", { name: LAPTOP })).toBeChecked();
+  // Nobody had to be chosen here either.
+  await expect(laptop.page.getByRole("radio", { name: PHONE })).toBeChecked();
+});
+
+test("a first code that was opened twice works with either second code", async ({
+  phone,
+  laptop,
+  newDevice,
+  baseURL,
+}) => {
+  await phone.page.getByRole("button", { name: "Add device" }).click();
+  const link = await codeLink(phone.page);
+  const newer = await prepare(await newDevice("computer", "Tablet"), baseURL ?? "");
+  for (const { page } of [laptop, newer]) {
+    await page.goto("about:blank");
+    await page.goto(link);
+    await connectButton(page).click();
+    await expect(page.getByText("Step 2 of 2")).toBeVisible();
+  }
+  await phone.page.waitForTimeout(3000); // so that the older one has reached the phone
+  await phone.page.goto(await codeLink(newer.page));
+  await areConnected(phone, newer);
+});
+
+test("a person may take a minute to scan the second code", async ({ phone, laptop }) => {
+  test.slow();
+  await showBoth(phone, laptop);
+  await phone.page.waitForTimeout(60_000);
+  await phone.page.goto(await codeLink(laptop.page));
+  await areConnected(phone, laptop);
+});
+
+test("after a reload the sender hears that the devices have to connect first", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  await connect(phone, laptop);
+  await phone.stallDirectAfter(0);
+  await phone.sendTo(LAPTOP);
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", CHUNK));
+  await laptop.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(phone.transfer("film.mp4")).toContainText("Sending");
+  await phone.page.reload();
+  await expect(phone.transfer("film.mp4")).toContainText(`connect to ${LAPTOP} again`);
+  await connect(phone, laptop);
+  await expect(phone.transfer("film.mp4")).toContainText("choose the same files again");
+});
+
+test("a first code opened in a tab with the window open is asked about there", async ({
+  phone,
+  laptop,
+}) => {
+  await laptop.page.getByRole("button", { name: "Add device" }).click();
+  await expect(laptop.page.getByText("Step 1 of 2")).toBeVisible();
+  await phone.page.getByRole("button", { name: "Add device" }).click();
+  await laptop.page.goto(await codeLink(phone.page));
+  await laptop.page.waitForTimeout(500); // a window that closes by itself does it late
+  await connectButton(laptop.page).click();
+  await phone.page.goto(await codeLink(laptop.page));
+  await areConnected(phone, laptop);
+});
+
+test("a tab that passed on a second code takes a first one later", async ({ phone, laptop }) => {
+  await showBoth(phone, laptop);
+  const tab = await phone.page.context().newPage();
+  await tab.goto(await codeLink(laptop.page));
+  await expect(tab.getByText("Close this tab and go back")).toBeVisible();
+  await areConnected(phone, laptop);
+
+  await laptop.page.getByRole("button", { name: "Add device" }).click();
+  await tab.goto(await codeLink(laptop.page));
+  await connectButton(tab).click();
+  await expect(tab.getByText("Step 2 of 2")).toBeVisible();
 });

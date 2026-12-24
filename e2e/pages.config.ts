@@ -8,8 +8,12 @@ export default defineConfig({
   ...base,
   testDir: "pages-tests",
   workers: 1,
-  // What the second device runs. The first one is always Chromium.
-  projects: [{ name: "chromium" }, { name: "firefox" }],
+  // What the laptop runs. The phone has Chromium, except in the last one.
+  projects: [
+    { name: "chromium" },
+    { name: "firefox" },
+    { name: "firefox on the phone", grep: /connect with two codes|a minute|opened twice/ },
+  ],
   webServer: {
     command: "node support/pages-server.mjs",
     env: { PORT: String(PORT) },

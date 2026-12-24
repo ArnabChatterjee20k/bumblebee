@@ -15,10 +15,12 @@ const types = {
 };
 
 createServer(async (request, response) => {
-  const { pathname } = new URL(request.url ?? "/", "http://localhost");
+  const { pathname, search } = new URL(request.url ?? "/", "http://localhost");
   if (pathname === "/another-site") {
     response.writeHead(200, { "content-type": "text/html" });
-    return response.end(`<iframe src="http://localhost:${process.env.PORT}/bumblebee/"></iframe>`);
+    return response.end(
+      `<iframe src="http://localhost:${process.env.PORT}/bumblebee/#c=${search.slice(1)}"></iframe>`,
+    );
   }
   const path = normalize(decodeURIComponent(pathname));
   const file = path === "/bumblebee/" ? "index.html" : path.slice("/bumblebee/".length);
