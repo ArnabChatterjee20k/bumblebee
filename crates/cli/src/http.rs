@@ -176,6 +176,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Who asks. It comes from one look at the PIN, which may change at any moment.
+struct Caller {
+    pin: Option<String>,
+    join: String,
+    known: Option<Device>,
+    /// Otherwise it has to enter the PIN first, also when it is known.
+    connected: bool,
+}
+
+/// Whether a known device may do anything. One that connected without a PIN may not while there
+/// is one.
+fn counts(device: &Device, pin: Option<&str>) -> bool {
+    !device.without_pin || pin.is_none()
+}
+
 impl Server {
     pub fn new(
         store: Store,
@@ -235,6 +250,17 @@ impl Server {
         for id in self.computer.removed(known)? {
             self.introductions.remove_device(&id);
             self.store.forget_device(&id)?;
+        }
+        self.leave_out_those_without_pin()
+    }
+
+    /// Ends the introductions that were open when the PIN was turned on.
+    fn leave_out_those_without_pin(&self) -> bumblebee_core::Result<()> {
+        let (pin, _) = self.access()?;
+        for device in self.computer.devices()? {
+            if !counts(&device, pin.as_deref()) {
+                self.introductions.remove_device(&device.id);
+            }
         }
         Ok(())
     }
@@ -479,21 +505,41 @@ impl Server {
     }
 
     async fn device(self: &Arc<Self>, headers: &HeaderMap) -> Result<Option<Device>> {
-        let sessions = auth::sessions_of(headers, &self.session_cookies, self.options.tls);
-        let device = self
-            .run(move |server| {
-                for session in sessions {
-                    if let Some(device) = server.computer.device_by_session(&session)? {
-                        return Ok(Some(device));
-                    }
-                }
-                Ok(None)
-            })
-            .await?;
+        let caller = self.caller(headers).await?;
+        let device = caller.known.filter(|_| caller.connected);
         if let Some(device) = &device {
             lock(&self.last_seen).insert(device.id.clone(), Instant::now());
         }
         Ok(device)
+    }
+
+    async fn caller(self: &Arc<Self>, headers: &HeaderMap) -> Result<Caller> {
+        let sessions = auth::sessions_of(headers, &self.session_cookies, self.options.tls);
+        self.run(move |server| {
+            let (pin, join) = server.access()?;
+            let mut known = None;
+            for session in sessions {
+                let Some(device) = server.computer.device_by_session(&session)? else {
+                    continue;
+                };
+                if counts(&device, pin.as_deref()) {
+                    return Ok(Caller {
+                        pin,
+                        join,
+                        known: Some(device),
+                        connected: true,
+                    });
+                }
+                known.get_or_insert(device);
+            }
+            Ok(Caller {
+                pin,
+                join,
+                known,
+                connected: false,
+            })
+        })
+        .await
     }
 
     fn describe(&self, device: Device) -> DeviceInfo {
@@ -608,7 +654,7 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
         };
         introductions.connect(upgrade, address, None)
     };
-    let info = async || Json(info("introducer", "bumblebee", false));
+    let info = async || Json(info("introducer", "bumblebee", false, None));
     with_web_app(
         Router::new()
             .route("/api/info", get(info))
@@ -633,12 +679,13 @@ fn with_web_app(api: Router) -> Router {
         .layer(middleware::from_fn(web::add_security_headers))
 }
 
-fn info(mode: &str, name: &str, pin_required: bool) -> Value {
+fn info(mode: &str, name: &str, pin_required: bool, known_as: Option<String>) -> Value {
     json!({
         "mode": mode,
         "name": name,
         "version": env!("CARGO_PKG_VERSION"),
         "pinRequired": pin_required,
+        "knownAs": known_as,
     })
 }
 
@@ -763,9 +810,12 @@ impl Body {
     }
 }
 
-async fn server_info(State(server): State<Arc<Server>>) -> Result<Json<Value>> {
-    let (pin, _) = server.run(|s| Ok(s.access()?)).await?;
-    Ok(Json(info("server", &server.options.name, pin.is_some())))
+async fn server_info(State(server): State<Arc<Server>>, headers: HeaderMap) -> Result<Json<Value>> {
+    let caller = server.caller(&headers).await?;
+    let waiting = caller.known.filter(|_| !caller.connected);
+    let known_as = waiting.map(|device| device.name);
+    let name = &server.options.name;
+    Ok(Json(info("server", name, caller.pin.is_some(), known_as)))
 }
 
 #[derive(Deserialize)]
@@ -782,7 +832,17 @@ async fn pair(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    let request: PairRequest = body.json()?;
+    let request = body.json()?;
+    let caller = server.caller(&headers).await?;
+    let_in(&server, caller, request, from.ip()).await
+}
+
+async fn let_in(
+    server: &Arc<Server>,
+    caller: Caller,
+    request: PairRequest,
+    from: IpAddr,
+) -> Result<Response> {
     let given = |given: &Option<String>, secret: &str| {
         given
             .as_deref()
@@ -790,18 +850,22 @@ async fn pair(
     };
     let owner = given(&request.owner, &server.owner_token);
 
-    if let Some(mut device) = server.device(&headers).await? {
+    if caller.connected
+        && let Some(mut device) = caller.known
+    {
         if owner && !device.owner {
             device.owner = true;
             let id = device.id.clone();
             server.run(move |s| Ok(s.computer.make_owner(&id)?)).await?;
         }
+        lock(&server.last_seen).insert(device.id.clone(), Instant::now());
         return Ok(Json(json!({"device": server.describe(device)})).into_response());
     }
 
-    let (pin, join) = server.run(|s| Ok(s.access()?)).await?;
+    let (pin, join) = (caller.pin, caller.join);
     // Links hold far too much randomness to guess, so only guesses at the PIN are counted, and
     // someone else's guessing never locks out a scanned QR code.
+    let without_pin = pin.is_none() && !owner;
     if let Some(pin) = pin
         && !owner
         && !given(&request.join, &join)
@@ -810,15 +874,38 @@ async fn pair(
             return Err(ApiError::WrongPin);
         }
         let right = || given(&request.pin, &pin).then_some(());
-        match server.wrong_pins.limit(from.ip(), right) {
+        match server.wrong_pins.limit(from, right) {
             Ok(Some(())) => {}
             Ok(None) => return Err(ApiError::WrongPin),
             Err(retry_after) => return Err(ApiError::TooManyAttempts { retry_after }),
         }
     }
 
+    // It connected when there was no PIN, and goes on as the device it was.
+    if let Some(mut device) = caller.known {
+        device.owner |= owner;
+        let id = device.id.clone();
+        device.name = server
+            .run(move |s| {
+                match owner {
+                    true => s.computer.make_owner(&id)?,
+                    false => s.computer.pin_entered(&id)?,
+                }
+                Ok(s.computer.rename_device(&id, &request.name)?)
+            })
+            .await?;
+        lock(&server.last_seen).insert(device.id.clone(), Instant::now());
+        server.announce(Event::Connected {
+            device: device.name.clone(),
+        });
+        return Ok(Json(json!({"device": server.describe(device)})).into_response());
+    }
+
     let (device, session) = server
-        .run(move |s| Ok(s.computer.add_device(&request.name, owner)?))
+        .run(move |s| {
+            let added = s.computer.add_device(&request.name, owner, without_pin)?;
+            Ok(added)
+        })
         .await?;
     lock(&server.last_seen).insert(device.id.clone(), Instant::now());
     server.announce(Event::Connected {
@@ -1136,6 +1223,7 @@ async fn change_settings(
                     .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
                 *access = Access::new(PinChoice::Kept, pin);
             }
+            s.leave_out_those_without_pin()?;
             s.announce(Event::InvitationChanged);
             s.settings().map(Json)
         })
@@ -1196,7 +1284,7 @@ mod tests {
 
     /// A device and an upload of one small file from it.
     fn upload(server: &Server) -> (Device, String) {
-        let (tablet, _) = server.computer.add_device("tablet", false).unwrap();
+        let (tablet, _) = server.computer.add_device("tablet", false, false).unwrap();
         let film = FileMeta {
             path: "film.mp4".into(),
             size: 4,
@@ -1268,5 +1356,27 @@ mod tests {
         hold.remove(&id);
         drop(hold);
         assert!(!looking.join().unwrap());
+    }
+
+    #[tokio::test]
+    async fn turning_the_pin_off_and_on_does_not_count_as_entering_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = server(folder.path());
+        let (device, session) = server.computer.add_device("phone", false, true).unwrap();
+        let cookie = format!("{}={session}", server.session_cookies[0]);
+        let headers = HeaderMap::from_iter([(header::COOKIE, cookie.parse().unwrap())]);
+
+        let caller = server.caller(&headers).await.unwrap();
+        server.computer.set_setting(PIN_SETTING, PIN_OFF).unwrap();
+        let request = PairRequest {
+            name: "phone".into(),
+            pin: None,
+            join: None,
+            owner: None,
+        };
+        let answer = let_in(&server, caller, request, [127, 0, 0, 1].into()).await;
+        assert!(matches!(answer, Err(ApiError::WrongPin)));
+        let devices = server.computer.devices().unwrap();
+        assert!(devices[0].id == device.id && devices[0].without_pin);
     }
 }
