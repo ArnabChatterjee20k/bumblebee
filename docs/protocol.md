@@ -38,14 +38,17 @@ another; see [below](#handing-files-to-a-running-server).
 
 ## HTTP, both modes
 
-- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "0.1.0", "pinRequired": bool}`. No session needed.
+- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "0.1.0", "pinRequired": bool, "knownAs": string|null}`. No session needed.
+  `knownAs` is the name of this device when it has a session but first has to enter the PIN, see `POST /api/pair`.
 - `GET /*` → the web app (embedded). Unknown paths outside `/api` give `index.html`.
 
 ## HTTP, server mode
 
 `Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "created"}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created"}`.
+`savedAs` is the name in the save folder of the one file or folder sent to the computer, once it is there: "holiday (1)" when that name
+was taken. Null when several files or folders were sent at once; then see the list of files.
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
 `GET …/files` says which and why. The other files are saved.
@@ -56,12 +59,16 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   Accepts any one of: the PIN, the join token (in the QR code), the owner token (in the link printed on
   this computer), or nothing when the PIN is off. With a valid session already, a correct owner
   token upgrades that device; otherwise the existing device is returned.
+  A device that connected while no PIN was asked for, by link or not, and is not an owner, only counts as long as that is so. While a
+  PIN is required, its session gets `unauthorized`. When it pairs again with that session, it is the same device as before, with the
+  same transfers, and counts from then on. With two servers on one computer, it counts only at the one without a PIN.
   At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
   random bits, new on every start, and keep working meanwhile. The join token is made of digits, which keeps the QR code small.
-- `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
+- `GET /api/state` → `{"me": Device, "computer": "my-laptop", "saveFolder": "Photos", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
-  for everyone, or it is for the computer and this device is an owner. `saveProblem` is a sentence for the owner, null for
-  others, while the save folder is missing or locked.
+  for everyone, or it is for the computer and this device is an owner. `saveFolder` is only the
+  name of the save folder; its path is in the settings, for the owner. `saveProblem` is a sentence for the owner, null for
+  others, while the save folder is missing or locked, or its disk is full.
 - `POST /api/reachable` `{"address": "http://192.168.1.5:7878"}` → `{"answers": bool}`: whether bumblebee runs there in server mode.
   The server asks that address for `/api/info`, follows no redirects, and says nothing else about it; every no takes 3 seconds.
   `invalid` for anything but http and a private IPv4 address, so for names and https the page can't know. At most 10 questions a
@@ -76,13 +83,14 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   because the disk was full or the save folder missing or locked.
 - `POST /api/transfers/{id}/chunks`, body = one or more frames, at most 9 MiB → 204. Repeats are harmless.
   Only the sender may do this.
-- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete", "problem"?}]`. `problem` is a sentence that can be
+- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete", "problem"?, "savedAs"?}]`. `savedAs` is the path in the save folder when it is another than `path`. `problem` is a sentence that can be
   shown, and only there when the file could not be saved.
 - `GET /api/transfers/{id}/files/{index}` → the file as an attachment, with `Range`, `If-Range` and a strong `ETag`.
   Files sent to the computer can only be downloaded by an owner.
 - `GET /api/transfers/{id}/zip` → every file as one uncompressed zip, with `Content-Length`, `Range` and `ETag`.
   `invalid` while files are still arriving.
-- `DELETE /api/transfers/{id}` → 204. The sender, the one device it is for, or an owner.
+- `DELETE /api/transfers/{id}` → 204. The sender, the one device it is for, or an owner. When everything was saved on the computer, it only
+  leaves the list of the side that asked: the sender, or the owners. Otherwise it stops, and its data is deleted, for everyone.
 
 Owner only:
 
@@ -108,7 +116,8 @@ request: fill it up to 8 MiB of data.
 
 ## Introductions: `GET /api/introduce` (WebSocket), both modes
 
-JSON text messages, at most 64 KiB. In server mode it needs a session.
+JSON text messages, at most 64 KiB. In server mode it needs a session, and one device may have 16 connections. One more is refused with 429, as is
+the 65th from one address; the page tries again by itself.
 
 Client → server:
 

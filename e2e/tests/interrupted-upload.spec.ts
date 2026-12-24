@@ -342,6 +342,45 @@ test("a phone that was disconnected learns that its files wait", async ({ pc, ph
   await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
 });
 
+test("a phone that is sending goes on after it entered the PIN that is new", async ({
+  start,
+  saveDir,
+  scratch,
+  newDevice,
+}) => {
+  const args = ["--dir", saveDir, "--port", "0", "--name", COMPUTER, "--no-pin"];
+  const server = await start("serve", ...args, "--no-qr", "--no-discovery");
+  const pc = await newDevice("computer", COMPUTER);
+  await pc.page.goto(server.ownerLink);
+  await pc.isReady();
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(server.address);
+  await phone.isReady();
+
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  const setPin = async (pin: string) => {
+    const headers = { "content-type": "application/json" };
+    const answer = await fetch("/api/settings", {
+      ...{ method: "PUT", headers },
+      body: JSON.stringify({ pin }),
+    });
+    return answer.ok;
+  };
+  expect(await pc.page.evaluate(setPin, PIN)).toBe(true);
+  const why = `${COMPUTER} asks for a PIN now. Enter it once and “film.mp4” goes on.`;
+  await expect(phone.page.getByText(why)).toBeVisible();
+  await phone.goOnline();
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+  // It went on, instead of starting again.
+  expect(stored()).toBeLessThan(PIECES + 3);
+});
+
 test.describe("on a phone that falls asleep", () => {
   // Otherwise a minute.
   test.use({ serverSettings: { BUMBLEBEE_MAX_PAUSE_SECONDS: "1" } });

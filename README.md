@@ -105,7 +105,8 @@ bumblebee introduce [--port <port>] [--bind <address>] [--trust-proxy]
   the first run. The PIN and the connected devices stay the same with another folder. A script or a service is never asked: it gets the remembered folder, or `Downloads/bumblebee` in your home folder.
 - `--pin`, `--no-pin`: your own PIN, or none, for this run. Without a PIN, anyone on your network can send, and see what is for
   everyone. The usual PIN is made up for you and stays the same; change it in the settings on the PC.
-  A device that connected stays connected on later starts, also with another folder, until you remove it in the settings.
+  A device that connected stays connected on later starts, also with another folder, until you remove it in the settings. One that
+  connected without a PIN has to enter it once as soon as you use one again.
 - `--name`: how this computer appears on other devices.
 - `--tls`: encrypt, with a certificate made on this computer.
 - `--no-discovery`: don't announce this computer on the network.

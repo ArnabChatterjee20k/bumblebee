@@ -39,6 +39,8 @@ export async function watchPage(
   await page.addInitScript(controlDirectBytes);
   await page.addInitScript(scrollAtOnce);
   await page.addInitScript(reportSidewaysScrolling);
+  // A click that is not taken makes Playwright scroll the page, which no finger would do.
+  await page.addLocatorHandler(page.locator(".settling"), async () => {});
 }
 
 // The functions below run in the page.
