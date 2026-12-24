@@ -438,6 +438,49 @@ test("the same files to the same device continue the interrupted row, also under
   await eventually(() => expect(phone.device.state.transfers).toHaveLength(1));
 });
 
+test("the same files to the same device continue the interrupted row, also when it just came back by itself", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  start("Tablet", tablet.store);
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(1));
+  const readKeys = phone.store.sendingKeys.bind(phone.store);
+  vi.spyOn(phone.store, "sendingKeys").mockImplementationOnce(async (transfer) => {
+    await eventually(() => expect(phone.device.state.transfers[1]?.status).toBe("waiting"));
+    return readKeys(transfer);
+  });
+  await phone.device.send(tabletId(), files);
+  await eventually(() => expect(phone.device.state.transfers).toHaveLength(1));
+});
+
+test("of the same files sent twice in a row, the second try stays", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  const readKeys = phone.store.sendingKeys.bind(phone.store);
+  let answerFirst = () => {};
+  const held = new Promise<void>((resolve) => {
+    answerFirst = resolve;
+  });
+  vi.spyOn(phone.store, "sendingKeys").mockImplementationOnce(async (transfer) => {
+    await held;
+    return readKeys(transfer);
+  });
+  await phone.device.send(tabletId(), files);
+  await phone.device.send(tabletId(), files);
+  const second = phone.first().id;
+  await eventually(() => phone.is("waiting"));
+  answerFirst();
+  await pause(300);
+  expect(phone.device.state.transfers).toMatchObject([{ id: second, status: "waiting" }]);
+});
+
 test("sending again while the first copy is still being saved loses nothing", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   const folder = new FakeFolder();
