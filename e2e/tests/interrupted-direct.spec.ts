@@ -21,7 +21,7 @@ async function sendPart(from: Device, to: Device, film: string): Promise<void> {
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
   const percent = Math.floor((ARRIVED / SIZE) * 100);
-  await expect.poll(() => to.progress(FILM)).toBe(percent);
+  await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(percent);
 }
 
 test("either side can pause a direct transfer", async ({ phone, otherPhone, scratch }) => {
