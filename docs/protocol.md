@@ -22,12 +22,12 @@ another; see [below](#handing-files-to-a-running-server).
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
   (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `save_folder_missing` 503,
-  `save_folder_locked` 503 (bumblebee may not write to it), `too_slow` 503, `internal` 500. `not_found` only means that the transfer, file or
-  device does not exist. The two about the save folder pass when its owner fixes it, so a sender keeps trying. After any 5xx other than 507,
-  trying again can help.
-- The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
-  browsers share cookies between ports, and one computer can run several servers. With `--tls` it is
-  `bumblebee_secure_session_<id>` and `Secure`; browsers don't let a page on http replace such a cookie.
+  `save_folder_locked` 503 (bumblebee may not write to it), `too_slow` 503, `internal` 500. After a 5xx other than 507, trying again can
+  help: the two about the save folder pass when its owner fixes it. `not_found` only means that the transfer, file or device does not exist.
+- The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the computer>`. Browsers share
+  cookies between ports, and all servers of one computer accept the same session. With `--tls` it is `bumblebee_secure_session_<id>` and
+  `Secure`; browsers don't let a page on http replace such a cookie. Earlier versions used the id of the save folder; every cookie of
+  that kind is tried, the one for this folder first.
 - A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
   whole upload or download takes does not matter, and a download may pause. An answer with a
@@ -87,8 +87,10 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
 Owner only:
 
 - `GET /api/settings` → `{"pin": "123456"|null, "saveDir": "...", "urls": ["http://192.168.1.5:7878/#join=…"], "qr": "<svg …>"}`. `qr` is for `urls[0]`.
-- `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join token. Paired devices stay paired.
-- `DELETE /api/devices/{id}` → 204.
+- `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join tokens of all servers of the computer. Paired devices stay paired. The PIN is the same for all servers of the
+  computer, except one started with its own.
+- `DELETE /api/devices/{id}` → 204. Also ends its session with other servers of the computer. Its transfers there go within 10 seconds, or at their
+  next start.
 
 The web app reads `#join=`, `#owner=`, `#pair=` and `#name=` from the address, then clears the address bar. `#name=` is what this device is called on the
 computer it came from; the page suggests that name and never takes it over by itself.
@@ -119,8 +121,9 @@ Client → server:
 Server → client:
 
 - `{"type": "welcome", "id": "<peer id for this connection>", "address": "<how the server sees you>"|null}`. `null` when a proxy did not say.
-- `{"type": "peers", "peers": [{"id", "name", "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes; a device that
-  reads slowly gets only the latest. `rooms` lists only the
+- `{"type": "peers", "peers": [{"id", "name", "device": deviceId|null, "rooms": ["…"], "nearby": bool, "address": string|null}]}` whenever it changes; a
+  device that reads slowly gets only the latest. Every open tab is a peer. In server mode, those with the same `device` are one device to
+  people, and the one that said `hello` last comes first; use that one. In introducer mode `device` is null. `rooms` lists only the
   rooms both are in. `nearby` means the server put them together: in server mode everyone, in introducer mode peers with the same
   public address (IPv6: same /64); a device whose address is unknown is nearby to nobody. `address` is only given in server mode and only when it is a private, non-loopback address.
 - `{"type": "signal", "from": peerId, "data"}`
