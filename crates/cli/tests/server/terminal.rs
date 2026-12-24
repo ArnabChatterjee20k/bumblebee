@@ -297,12 +297,22 @@ async fn end_of_send(size: usize, meanwhile: impl AsyncFnOnce(&Server, &str, &st
 const NOT_ALL: &str =
     "tablet did not get all of film. To send it, run bumblebee send again and download it there";
 
+/// Reads the first `length` bytes or a little less. Then the Wi-Fi is gone.
+fn break_download(server: &Server, cookie: &str, id: &str, length: usize) {
+    let mut stream = begin_download(server, cookie, id);
+    stream.read_exact(&mut vec![0; length - 700]).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn send_says_who_did_not_get_all_of_a_file() {
-    // Of the small one everything is on its way at once.
-    for size in [30_000_000, 500_000] {
+    // The first breaks in the middle, the others in the last piece that is sent at once.
+    for (size, arrived) in [
+        (30_000_000, 100_000),
+        (3_000_000, 2_600_000),
+        (500_000, 300_000),
+    ] {
         let lines = end_of_send(size, async |server, cookie, offer| {
-            drop(begin_download(server, cookie, offer));
+            break_download(server, cookie, offer, arrived);
         })
         .await;
         assert!(lines.contains(&NOT_ALL.to_string()), "{size}: {lines:?}");
@@ -313,23 +323,29 @@ async fn send_says_who_did_not_get_all_of_a_file() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_download_that_went_on_or_was_there_already_is_complete() {
-    let lines = end_of_send(30_000_000, async |server, cookie, offer| {
-        // It stops, goes on to the end, and is asked for once more.
-        drop(begin_download(server, cookie, offer));
-        let rest = reqwest::Client::new()
-            .get(format!("{}/api/transfers/{offer}/files/0", server.url))
-            .header("cookie", cookie)
-            .header("range", "bytes=100000-")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(rest.status(), 206);
-        assert_eq!(rest.bytes().await.unwrap().len(), 29_900_000);
-        while server.next_line() != "tablet downloaded film" {}
-        drop(begin_download(server, cookie, offer));
-    })
-    .await;
-    assert!(!lines.contains(&NOT_ALL.to_string()), "{lines:?}");
+    for (size, arrived) in [
+        (30_000_000, 100_000),
+        (3_000_000, 2_600_000),
+        (500_000, 300_000),
+    ] {
+        let lines = end_of_send(size, async |server, cookie, offer| {
+            break_download(server, cookie, offer, arrived);
+            // The browser goes on from what it has, and asks for all of it once more later.
+            let rest = reqwest::Client::new()
+                .get(format!("{}/api/transfers/{offer}/files/0", server.url))
+                .header("cookie", cookie)
+                .header("range", format!("bytes={arrived}-"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rest.status(), 206);
+            assert_eq!(rest.bytes().await.unwrap().len(), size - arrived);
+            while server.next_line() != "tablet downloaded film" {}
+            drop(begin_download(server, cookie, offer));
+        })
+        .await;
+        assert!(!lines.contains(&NOT_ALL.to_string()), "{size}: {lines:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
