@@ -258,14 +258,14 @@ fn report(
 ) {
     let mut stops_when_idle = false;
     loop {
-        if stops_when_idle && events.is_empty() {
-            if server.is_busy() {
-                std::thread::sleep(Duration::from_millis(500));
-                continue;
-            }
+        if stops_when_idle && server.is_finished(&events) {
             say_goodbye(screen, server, "All transfers are finished");
             std::thread::sleep(LAST_LOOK);
             return;
+        }
+        if stops_when_idle && events.is_empty() {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
         }
         let event = match events.blocking_recv() {
             // After missing some, this is the one that matters.
@@ -288,15 +288,17 @@ fn report(
         }
         if sending && matches!(event, Event::Removed { .. } | Event::Withdrawn { .. }) {
             match server.offered() {
-                Ok(left) if left.is_empty() && server.is_busy() => {
-                    stops_when_idle = true;
-                    screen.line(
-                        &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
-                    );
-                }
-                Ok(left) if left.is_empty() => {
+                Ok(left) if left.is_empty() && server.is_finished(&events) => {
                     say_goodbye(screen, server, "Nothing is offered any more");
                     return;
+                }
+                Ok(left) if left.is_empty() => {
+                    stops_when_idle = true;
+                    if server.is_busy() {
+                        screen.line(
+                            &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
+                        );
+                    }
                 }
                 Ok(left) => screen.line(&format!("Still offered: {}", tidy(&left.join(", ")))),
                 Err(_) => {}
