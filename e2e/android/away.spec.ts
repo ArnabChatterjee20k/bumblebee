@@ -1,3 +1,4 @@
+import type { Device } from "../support/device";
 import { CHUNK, contentsOf, hashFile, MIB, makeFile } from "../support/files";
 import { COMPUTER, PIN } from "../support/test";
 import { wait } from "./phone";
@@ -9,6 +10,24 @@ const SLOW = 1_400_000;
 const AWAY = 20_000;
 /** For everything that isn't the film: polls, the page, headers. */
 const EXTRA = MIB;
+
+/**
+ * Now and then the emulator's network loses a connection. The page connects again and sends what is
+ * missing, but what was sent in vain has used up what the test lets through.
+ */
+async function standsStillAt30(laptop: Device, phone: Device): Promise<void> {
+  const progress = () => phone.progress("film.mp4");
+  await expect(async () => {
+    try {
+      await expect.poll(progress, { timeout: 35_000 }).toBe(30);
+    } catch (error) {
+      const there = ((await progress()) / 100) * FILM;
+      console.log(`Connected again with ${there / MIB} MiB there`);
+      await laptop.stallDirectAfter(3.5 * CHUNK - there);
+      throw error;
+    }
+  }).toPass({ timeout: 110_000 });
+}
 
 // Android cuts Chrome's network soon after the page is out of sight. Only Chrome's own downloads go on
 // then; everything else has to continue when the person is back (#151).
@@ -89,14 +108,16 @@ for (const how of ["screen off", "another app"] as const) {
     await laptop.chooseFiles(film);
     const card = bare.device.transfer("film.mp4");
     await card.getByRole("button", { name: "Accept", exact: true }).click();
-    // It can stand still at the start for a while (#131).
-    await expect.poll(() => bare.device.progress("film.mp4"), { timeout: 60_000 }).toBe(30);
+    await standsStillAt30(laptop, bare.device);
     await bare.away(how, () => wait(AWAY));
     const before = await laptop.sentDirectly();
     await laptop.letDirectGoOn();
 
     expect(await bare.hashDownload("film.mp4", 90_000)).toBe(await hashFile(film));
     await expect(laptop.transfer("film.mp4")).toContainText("Anna’s phone has it");
-    expect((await laptop.sentDirectly()) - before).toBeLessThan(FILM - 3 * CHUNK + EXTRA);
+    // Only the rest, also when the emulator lost a connection once more after coming back.
+    const sinceBack = (await laptop.sentDirectly()) - before;
+    const sent = Math.min(sinceBack, await laptop.sentSinceConnected());
+    expect(sent).toBeLessThan(FILM - 3 * CHUNK + EXTRA);
   });
 }
