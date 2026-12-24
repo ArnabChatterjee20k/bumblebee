@@ -12,7 +12,7 @@ use bumblebee_core::{Error, Store};
 use bumblebee_server::control::News;
 use bumblebee_server::discovery::Discovery;
 use bumblebee_server::event::Event;
-use bumblebee_server::http::{self, Options, PinChoice, Server};
+use bumblebee_server::http::{self, Invitation, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
 use bumblebee_server::screen::{Screen, Start};
 use bumblebee_server::{auth, control, network};
@@ -202,23 +202,35 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let screen = Screen::new(!args.no_qr);
     let events = server.events();
-    screen.start(&server.invitation(), &start);
+    let invitation = server.invitation();
+    screen.start(&invitation, &start);
 
     // On its own thread, because a terminal can hold up whoever writes to it.
-    std::thread::spawn(move || report(&screen, events));
+    let watched = server.clone();
+    std::thread::spawn(move || report(&screen, &watched, events, invitation));
     network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
     server.leave_network();
     Ok(())
 }
 
 /// Shows what happens, for as long as the server runs.
-fn report(screen: &Screen, mut events: Receiver<Event>) {
+fn report(screen: &Screen, server: &Server, mut events: Receiver<Event>, mut shown: Invitation) {
     loop {
-        match events.blocking_recv() {
-            Ok(event) => screen.line(&event),
-            Err(RecvError::Lagged(_)) => {}
+        let event = match events.blocking_recv() {
+            // After missing some, this is the one that matters.
+            Err(RecvError::Lagged(_)) => Event::InvitationChanged,
             Err(RecvError::Closed) => return,
+            Ok(event) => event,
+        };
+        if matches!(event, Event::InvitationChanged) {
+            let invitation = server.invitation();
+            if invitation != shown {
+                screen.invitation_changed(&invitation);
+                shown = invitation;
+            }
+            continue;
         }
+        screen.line(&event);
     }
 }
 
@@ -276,6 +288,7 @@ async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow:
         };
         match news {
             Some(News::Line(line)) => screen.line(&line),
+            Some(News::InvitationChanged(invitation)) => screen.invitation_changed(&invitation),
             None => bail!("the other bumblebee stopped, so your files are no longer offered"),
         }
     }

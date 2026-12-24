@@ -77,7 +77,7 @@ pub struct Options {
 }
 
 /// How other devices, and the browser on this computer, get in.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Invitation {
     /// Whoever opens this may change settings.
     pub owner_link: String,
@@ -926,6 +926,7 @@ async fn change_settings(
             s.store
                 .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
             *lock(&s.access) = Access::new(pin);
+            s.announce(Event::InvitationChanged);
             s.settings().map(Json)
         })
         .await

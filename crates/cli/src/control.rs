@@ -61,6 +61,7 @@ enum Answer {
 pub enum News {
     /// A line for the terminal about these files.
     Line(String),
+    InvitationChanged(Invitation),
 }
 
 /// Accepts files until dropped.
@@ -155,7 +156,7 @@ async fn take_over(stream: TcpStream, secret: Arc<str>, server: Arc<Server>) {
     };
     let answer = Answer::Offered(server.invitation(), offer.clone());
     if write_line(&mut stream, &answer).await.is_ok() {
-        pass_on_news(&mut stream, events, &offer.id).await;
+        pass_on_news(&mut stream, events, &server, &offer.id).await;
     }
     let _ = spawn_blocking(move || server.withdraw(&offer)).await;
 }
@@ -164,6 +165,7 @@ async fn take_over(stream: TcpStream, secret: Arc<str>, server: Arc<Server>) {
 async fn pass_on_news(
     stream: &mut BufReader<TcpStream>,
     mut events: broadcast::Receiver<Event>,
+    server: &Server,
     offer: &str,
 ) {
     loop {
@@ -176,7 +178,10 @@ async fn pass_on_news(
             Ok(event @ Event::Downloaded { transfer, .. }) if transfer == offer => {
                 News::Line(event.to_string())
             }
-            Ok(_) | Err(RecvError::Lagged(_)) => continue,
+            Ok(Event::InvitationChanged) | Err(RecvError::Lagged(_)) => {
+                News::InvitationChanged(server.invitation())
+            }
+            Ok(_) => continue,
             Err(RecvError::Closed) => return,
         };
         if write_line(stream, &news).await.is_err() {
