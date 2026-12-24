@@ -122,14 +122,19 @@ export class DirectMode extends Observable implements Direct {
   get state(): DirectState {
     return {
       online: this.introducer.online,
-      peers: this.introducer.peers.map(({ id, name, device, nearby, rooms }) => ({
+      peers: this.introducer.peers.map(({ id, name, device, nearby, rooms, computer }) => ({
         id,
         name,
         device,
+        computer,
         nearby,
         paired: rooms.some((room) => this.rooms.includes(room)),
       })),
-      transfers: this.transfers.map((transfer) => transfer.snapshot),
+      transfers: this.transfers.map(({ snapshot }) =>
+        snapshot.status === "reconnecting" && this.introducer.explainLoss
+          ? { ...snapshot, message: this.introducer.explainLoss(snapshot) }
+          : snapshot,
+      ),
       warning: this.warning,
       stored: this.stored.filter(({ id }) => !this.transfer(id)),
       lost: lostText(this.lost),

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { DirectTransfer } from "../direct";
 import { HandIntroducer } from "./hand-introducer";
 import type { HandLink } from "./hand-link";
 
@@ -57,7 +58,7 @@ test("devices learn each other's names, and pass signals on", async () => {
   const [a, b] = linked();
   const sent = vi.spyOn(a, "send");
   const names = await Promise.all([add(phone.introducer, a), add(laptop.introducer, b)]);
-  expect(names).toEqual(["Laptop", "Phone"]);
+  expect(names.map(({ name }) => name)).toEqual(["Laptop", "Phone"]);
   phone.introducer.signal(phone.introducer.peers[0]?.id ?? "", { wants: "files" });
   await vi.waitFor(() =>
     expect(laptop.signals).toEqual([[laptop.introducer.peers[0]?.id, { wants: "files" }]]),
@@ -81,9 +82,13 @@ test("a lost device is named until it is connected again, in the place it had", 
   first[0].close();
   expect(phone.introducer.peers).toEqual([]);
   expect(phone.introducer.lost).toEqual(["Laptop"]);
+  const transfer = { direction: "send", peer: { id: "hand-1", name: "Laptop" } } as DirectTransfer;
+  expect(phone.introducer.explainLoss(transfer)).toContain("Connect the devices again");
   const second = linked();
   await Promise.all([add(phone.introducer, second[0]), add(laptop.introducer, second[1])]);
   expect(phone.introducer.lost).toEqual([]);
+  expect(phone.introducer.peers[0]?.id).toBe("hand-1");
+  expect(phone.introducer.explainLoss(transfer)).toContain("send the same files again");
   // Before the second connection is noticed as lost, a third one is made.
   const third = linked();
   await Promise.all([add(phone.introducer, third[0]), add(laptop.introducer, third[1])]);

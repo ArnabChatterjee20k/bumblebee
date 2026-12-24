@@ -1,9 +1,11 @@
-import { cleanName } from "../device-name";
+import { cleanName, isHandheld } from "../device-name";
+import type { DirectTransfer } from "../direct";
 import type { IntroducedPeer, IntroducerHandlers, Introducing } from "../direct/introducer";
 import { randomId } from "../direct/random";
 import type { HandLink } from "./hand-link";
 
-type Message = { type: "hello"; page: string; name: string } | { type: "signal"; data: unknown };
+type Hello = { type: "hello"; page: string; name: string; computer: boolean };
+type Message = Hello | { type: "signal"; data: unknown };
 
 interface Guest {
   link: HandLink;
@@ -27,7 +29,8 @@ export class HandIntroducer implements Introducing {
   private readonly guests = new Set<Guest>();
   /** So that a device that is connected again takes its own place. */
   private readonly page = randomId();
-  private count = 0;
+  /** By page, so that one that is connected again is still the chosen one. */
+  private readonly ids = new Map<string, string>();
 
   constructor(private readonly handlers: IntroducerHandlers) {}
 
@@ -35,8 +38,8 @@ export class HandIntroducer implements Introducing {
     return [...this.guests].flatMap(({ peer }) => peer ?? []);
   }
 
-  /** Takes over a link that is open. Resolves with the name of the other device. */
-  add(link: HandLink): Promise<string> {
+  /** Takes over a link that is open. Resolves when the other device said who it is. */
+  add(link: HandLink): Promise<IntroducedPeer> {
     if (this.guests.size >= MAX_GUESTS) {
       link.close();
       return Promise.reject(new Error("Too many devices are connected. Reload the page first."));
@@ -55,8 +58,7 @@ export class HandIntroducer implements Introducing {
         if (!message) return link.close(); // not our page
         if (message.type === "hello") {
           clearTimeout(timeout);
-          this.greeted(guest, message.page, message.name);
-          resolve(guest.peer?.name ?? "");
+          resolve(this.greeted(guest, message));
         } else if (guest.peer) this.handlers.onSignal(guest.peer.id, message.data);
       };
       this.tell(link, this.ownHello);
@@ -85,18 +87,34 @@ export class HandIntroducer implements Introducing {
     if (guest) this.tell(guest.link, { type: "signal", data });
   }
 
+  explainLoss({ direction, peer }: DirectTransfer): string {
+    const { id, name } = peer;
+    if (!this.peers.some((other) => other.id === id || other.name === name)) {
+      const reloaded =
+        direction === "send"
+          ? ""
+          : ` If the page was reloaded on ${name}, the same files have to be chosen there again.`;
+      return `The connection to ${name} ended. Connect the devices again and it goes on.${reloaded}`;
+    }
+    // It may be another tab there, which has no part in this transfer.
+    return direction === "send"
+      ? `Connecting to ${name} again… If this doesn’t go on in a moment, send the same files again. What has arrived is kept.`
+      : `Connecting to ${name} again… If this doesn’t go on in a moment, choose the same files again there. What has arrived is kept.`;
+  }
+
   createCode = NO_CODES;
   useCode = NO_CODES;
 
   private get ownHello(): Message {
-    return { type: "hello", page: this.page, name: this.handlers.greeting().name };
+    const { name } = this.handlers.greeting();
+    return { type: "hello", page: this.page, name, computer: !isHandheld() };
   }
 
   private tell(link: HandLink, message: Message): void {
     link.send(JSON.stringify(message));
   }
 
-  private greeted(guest: Guest, page: string, name: string): void {
+  private greeted(guest: Guest, { page, name, computer }: Hello): IntroducedPeer {
     // Its earlier connection may not have noticed yet that it is gone.
     for (const other of [...this.guests]) {
       if (other === guest || other.page !== page) continue;
@@ -104,17 +122,13 @@ export class HandIntroducer implements Introducing {
       other.link.close();
     }
     guest.page = page;
-    guest.peer ??= {
-      id: `hand-${++this.count}`,
-      name,
-      device: null,
-      rooms: [],
-      nearby: true,
-      address: null,
-    };
-    guest.peer = { ...guest.peer, name };
+    const id = this.ids.get(page) ?? `hand-${this.ids.size + 1}`;
+    this.ids.set(page, id);
+    const peer = { id, name, computer, device: null, rooms: [], nearby: true, address: null };
+    guest.peer = peer;
     this.lost = this.lost.filter((lost) => lost !== name);
     this.handlers.onChange();
+    return peer;
   }
 
   private remove(guest: Guest): void {
@@ -138,9 +152,9 @@ function readMessage(text: string): Message | null {
     return null;
   }
   if (typeof message !== "object" || message === null) return null;
-  const { type, page, name, data } = message;
+  const { type, page, name, data, computer } = message;
   if (type === "signal") return { type, data };
   if (type !== "hello" || typeof page !== "string" || !/^[0-9a-f]{32}$/.test(page)) return null;
   if (typeof name !== "string") return null;
-  return { type, page, name: cleanName(name) || "Device" };
+  return { type, page, name: cleanName(name) || "Device", computer: computer === true };
 }

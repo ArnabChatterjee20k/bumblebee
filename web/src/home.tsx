@@ -2,7 +2,7 @@ import type { ComponentChildren, Ref } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
-import type { Direct } from "./direct";
+import type { Direct, Peer } from "./direct";
 import {
   DirectCard,
   directActive,
@@ -43,10 +43,13 @@ export function Home(props: {
   onRename: (name: string) => Promise<void>;
   /** Something to say about the name of this device. */
   nameNote?: ComponentChildren;
-  /** Adds a device another way, on the page without a server. It remembers no devices. */
-  onConnect?: () => void;
+  /** On the page without a server, where people connect devices by hand and none are remembered. */
+  byHand?: {
+    connect: () => void;
+    chooseFor: { current: ((peer: Peer) => void) | null };
+  };
 }) {
-  const { session, direct, name, onConnect } = props;
+  const { session, direct, name, byHand } = props;
   useChanges(session);
   useChanges(direct);
   useKnownDevices(direct.state.peers);
@@ -114,7 +117,7 @@ export function Home(props: {
           bumblebee
         </p>
         <div class="top-buttons">
-          <button type="button" class="button" onClick={onConnect ?? (() => setOpen("add"))}>
+          <button type="button" class="button" onClick={byHand?.connect ?? (() => setOpen("add"))}>
             <Icon name="add" />
             Add device
           </button>
@@ -168,7 +171,7 @@ export function Home(props: {
             session={session}
             peers={peers.shown}
             onSendDirectly={directSends.send}
-            findsDevices={!onConnect}
+            chooseFor={byHand?.chooseFor}
           />
           <p class="own-name">
             Others see this device as{" "}
@@ -184,6 +187,7 @@ export function Home(props: {
           shownTargets={listTargets(session?.state ?? null, peers.shown)}
           section={incoming.below}
           saveDir={settings?.saveDir ?? null}
+          connectsByHand={byHand !== undefined}
           waiting={waiting}
           handled={handled}
           onHandled={handle}
@@ -202,7 +206,7 @@ export function Home(props: {
         <SettingsDialog
           {...props}
           settings={settings}
-          remembers={!onConnect}
+          remembers={!byHand}
           onSettings={setSettings}
           onClose={close}
         />
@@ -267,6 +271,7 @@ function Transfers(props: {
   shownTargets: Target[];
   section: Ref<HTMLElement>;
   saveDir: string | null;
+  connectsByHand: boolean;
   /** Shown at the top of the page, and not here again. */
   waiting: Waiting[];
   handled: Handled;
@@ -337,6 +342,7 @@ function Transfers(props: {
           targets={props.targets}
           shownTargets={props.shownTargets}
           inServerMode={state !== null}
+          connectsByHand={props.connectsByHand}
           onSend={directSends.send}
           onForget={() => directSends.forget(unfinished.id)}
         />

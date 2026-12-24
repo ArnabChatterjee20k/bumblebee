@@ -27,8 +27,8 @@ change `base` in `web/vite.config.ts`.
 
 - A reload or a lost connection means connecting again with two codes.
 - Everything on `<name>.github.io` is one site to browsers. Other pages that you publish there can read what this one stores, such as
-  the pieces of unfinished transfers. When a phone's camera app opens the second code in a new tab, that code is stored too. It is deleted
-  as soon as the waiting tab takes it, when the new tab is closed, or after 2 minutes. If the browser ends that tab before, it stays until the page
+  the pieces of unfinished transfers. When a phone's camera app opens a code in a new tab that belongs to another one, that code is stored too. It is deleted
+  as soon as the other tab takes it, when the new tab is closed, or after 2 minutes. If the browser ends that tab before, it stays until the page
   is opened again, but is not accepted any more.
 - GitHub Pages can't send the header that keeps a page out of frames, so inside another site this page doesn't start and only offers a link to
   itself.

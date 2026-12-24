@@ -9,7 +9,7 @@ let shown: EventTarget;
 /** All tabs share the storage. The browser tells the others of a change, here all of them. */
 function tell(oldValue: string | null, newValue: string | null): void {
   const event = Object.assign(new Event("storage"), {
-    key: "bumblebee.second-code",
+    key: "bumblebee.code",
     oldValue,
     newValue,
   });
@@ -90,7 +90,7 @@ test("an old code, left when the browser ended that tab, is refused and deleted"
     read();
     expect(kept.size).toBe(0);
   }
-  kept.set("bumblebee.second-code", "abc"); // without a time
+  kept.set("bumblebee.code", "abc"); // without a time
   awaitHandedOver(() => true, onCode);
   expect(kept.size).toBe(0);
   expect(onCode).not.toHaveBeenCalled();

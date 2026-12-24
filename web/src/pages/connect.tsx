@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
 import { isHandheld } from "../device-name";
 import { Dialog, errorText, FieldForm } from "../ui";
+import type { Opened } from "./app";
 import { awaitHandedOver, codeIn, codeLink } from "./code-link";
 import { CodeError, readCode } from "./codes";
 import type { HandIntroducer } from "./hand-introducer";
@@ -19,7 +20,7 @@ type Step =
   /** The other device began, and has to read the code of this one. */
   | { at: "second"; code: string }
   | { at: "connecting" }
-  | { at: "connected"; name: string }
+  | { at: "connected"; id: string; name: string }
   | { at: "failed"; message: string };
 
 const NEXT = "Next: scan its code";
@@ -28,71 +29,79 @@ const NEXT = "Next: scan its code";
 export function Connect(props: {
   introducer: HandIntroducer;
   /** The code of the device that began, when this page was opened with it. */
-  received: string | null;
+  received: Opened | null;
+  /** A transfer lost its connection, or waits for one. */
+  hasTransfer: boolean;
+  /** Something came that the person has to answer. */
+  isAsked: boolean;
+  /** Opens the browser's own window, so it has to be called while a tap is handled. */
+  onSend: (peerId: string) => void;
   onClose: () => void;
 }) {
   const { introducer } = props;
   const [step, setStep] = useState<Step>(
-    props.received ? { at: "asking", received: props.received } : { at: "preparing" },
+    props.received ? { at: "asking", received: props.received.code } : { at: "preparing" },
   );
   const [problem, setProblem] = useState<string | null>(null);
   const link = useRef<HandLink | null>(null);
-  const isClosed = useRef(false);
+  /** Counts what the person began here. What an earlier try still finds out is of no use. */
+  const tries = useRef(0);
 
-  const fail = (error: unknown) => {
-    if (!isClosed.current) setStep({ at: "failed", message: errorText(error) });
-  };
-  /** Keeps the newest link only, and none when the window was closed meanwhile. */
-  const keep = (made: HandLink) => {
-    if (isClosed.current) made.close();
-    else link.current = made;
-    return !isClosed.current;
-  };
-  const drop = () => {
+  /** Ends what was going on. Returns whether nothing newer has begun. */
+  const startOver = (next: Step) => {
+    const number = ++tries.current;
     link.current?.close();
     link.current = null;
+    setProblem(null);
+    setStep(next);
+    return () => tries.current === number;
   };
-  const isConnected = async (made: HandLink) => {
-    const name = await introducer.add(made);
+  const failIf = (isCurrent: () => boolean) => (error: unknown) => {
+    if (isCurrent()) setStep({ at: "failed", message: errorText(error) });
+  };
+  const isConnected = async (made: HandLink, isCurrent: () => boolean) => {
+    const { id, name } = await introducer.add(made);
+    if (!isCurrent()) return;
     link.current = null; // from now on the introducer has it
-    if (!isClosed.current) setStep({ at: "connected", name });
+    setStep({ at: "connected", id, name });
   };
 
   const begin = () => {
-    drop();
-    setProblem(null);
-    setStep({ at: "preparing" });
+    const isCurrent = startOver({ at: "preparing" });
     HandLink.offer()
       .then(({ link: made, code }) => {
-        if (keep(made)) setStep({ at: "first", code });
+        if (!isCurrent()) return made.close();
+        link.current = made;
+        setStep({ at: "first", code });
       })
-      .catch(fail);
+      .catch(failIf(isCurrent));
   };
   const answer = (received: string) => {
-    drop();
-    setProblem(null);
-    setStep({ at: "preparing" });
+    const isCurrent = startOver({ at: "preparing" });
     HandLink.answer(received)
       .then(async ({ link: made, code }) => {
-        if (!keep(made)) return;
+        if (!isCurrent()) return made.close();
+        link.current = made;
         setStep({ at: "second", code });
         await made.opened;
-        await isConnected(made);
+        await isConnected(made, isCurrent);
       })
-      .catch(fail);
+      .catch(failIf(isCurrent));
   };
   const finish = async (code: string) => {
     const made = link.current;
     if (!made) return;
+    const number = tries.current;
+    const isCurrent = () => tries.current === number;
     setProblem(null);
     // After a wrong code the right one may follow, so then nothing changes on the screen.
     if (made.expects(code)) setStep({ at: "connecting" });
     try {
       await made.finish(code);
-      await isConnected(made);
+      await isConnected(made, isCurrent);
     } catch (error) {
       if (error instanceof CodeError) throw error;
-      fail(error);
+      failIf(isCurrent)(error);
     }
   };
   /** Both people may have begun. Then the one that scans goes on as the second device. */
@@ -103,19 +112,29 @@ export function Connect(props: {
     else await finish(code);
   };
 
+  const { received } = props;
+  // In the same window, because one that closes goes back in the history, and would close the next.
   useEffect(() => {
-    if (!props.received) begin();
-    return () => {
-      isClosed.current = true;
-      drop();
-    };
-  }, [props.received]);
+    if (received) startOver({ at: "asking", received: received.code });
+    else begin();
+  }, [received]);
+  useEffect(
+    () => () => {
+      tries.current++;
+      link.current?.close();
+    },
+    [],
+  );
+  const isInTheWay = step.at === "connected" && props.isAsked;
+  useEffect(() => {
+    if (isInTheWay) props.onClose();
+  }, [isInTheWay]);
   const isWaiting = step.at === "first" || step.at === "scan";
   useEffect(() => {
     if (!isWaiting) return;
     return awaitHandedOver(
       (code) => link.current?.expects(code) ?? false,
-      (code) => void finish(code).catch(fail),
+      (code) => void finish(code).catch((error) => setProblem(errorText(error))),
     );
   }, [isWaiting]);
 
@@ -193,7 +212,7 @@ export function Connect(props: {
             )}
             <FieldForm
               label="Or paste its link"
-              hint="On the other device, tap “This camera can’t scan it?” and send yourself the link."
+              hint="On the other device, tap “The other device can’t scan it?” and send yourself the link."
               action="Connect"
               maxLength={2000}
               exact
@@ -211,7 +230,7 @@ export function Connect(props: {
             <CodeImage code={step.code} />
             <p role="status">Waiting for the other device…</p>
             <OtherWay
-              title="This camera can’t scan it?"
+              title="The other device can’t scan it?"
               text="Send yourself this link, for example by email. Open it on the device where you began, in the same browser."
               code={step.code}
             />
@@ -221,12 +240,25 @@ export function Connect(props: {
         {step.at === "connected" && (
           <>
             <p class="untrusted" role="status">
-              Connected to <strong>{step.name}</strong>. Now either device can send. Keep this page
-              open on both.
+              Connected to <strong>{step.name}</strong>.{" "}
+              {!props.hasTransfer && "Now either device can send. "}Keep this page open on both.
             </p>
-            <button type="button" class="button primary" onClick={props.onClose}>
-              Choose files to send
-            </button>
+            {props.hasTransfer ? (
+              <button type="button" class="button primary" onClick={props.onClose}>
+                Show the transfer
+              </button>
+            ) : (
+              <button
+                type="button"
+                class="button primary"
+                onClick={() => {
+                  props.onSend(step.id);
+                  props.onClose();
+                }}
+              >
+                Choose files to send
+              </button>
+            )}
           </>
         )}
         {step.at === "failed" && (

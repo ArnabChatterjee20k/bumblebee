@@ -1,7 +1,7 @@
 import { CodeError, MAX_TEXT, readCode } from "./codes";
 
-/** Where a tab leaves a second code for the tab that showed the first one. */
-const KEY = "bumblebee.second-code";
+/** Where a tab leaves a code for another tab that it belongs to. */
+const KEY = "bumblebee.code";
 /** Enough to go back to the other tab, which may only wake up then. */
 const KEEP_MS = 2 * 60_000;
 
@@ -32,8 +32,9 @@ export const isAnswer = (code: string): boolean => {
 };
 
 /**
- * Passes a second code on to the tab that waits for it. It is stored, because phones stop tabs that
- * are out of sight, and those would miss a message.
+ * Passes a code on: a second one to the tab that shows the first, or a first one to a tab with a
+ * transfer. It is stored, because phones stop tabs that are out of sight, and those would miss a
+ * message.
  */
 export function handOver(code: string, onTaken: () => void): () => void {
   let left: string | null = null;
@@ -42,27 +43,31 @@ export function handOver(code: string, onTaken: () => void): () => void {
     if (key === KEY && newValue === null && oldValue === left && isRecent(oldValue)) onTaken();
   };
   addEventListener("storage", listen);
-  left = leave(code);
-  return () => removeEventListener("storage", listen);
+  const { text, clear } = leave(code);
+  left = text;
+  return () => {
+    removeEventListener("storage", listen);
+    clear();
+  };
 }
 
 /** Stores a code for a moment: every page on the same address could read it. */
-export function leave(code: string): string | null {
-  const left = `${Date.now()} ${code}`;
+export function leave(code: string): { text: string; clear: () => void } {
+  const text = `${Date.now()} ${code}`;
   const clear = () => {
     clearTimeout(timer);
     removeEventListener("pagehide", clear);
-    if (read() === left) forget();
+    if (read() === text) forget();
   };
   const timer = setTimeout(clear, KEEP_MS);
   addEventListener("pagehide", clear);
   try {
-    localStorage.setItem(KEY, left);
+    localStorage.setItem(KEY, text);
+    dispatchEvent(new Event("storage")); // which the browser only sends to other tabs
   } catch {
-    return null; // Then the person has to paste it.
+    // Then the person has to paste it.
   }
-  dispatchEvent(new Event("storage")); // which the browser only sends to other tabs
-  return left;
+  return { text, clear };
 }
 
 /** One that stayed because the browser ended the tab that left it. */
@@ -112,4 +117,23 @@ function forget(): void {
   } catch {
     // Then nothing is stored either.
   }
+}
+
+/** Held by every tab with a transfer. The browser lets go of it when the tab is gone. */
+const WORKING = "bumblebee.transfer";
+
+/** Tells other tabs that this one has a transfer, until it is called back. */
+export function holdTransfer(): () => void {
+  let release = () => {};
+  const done = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // Old browsers don't have it. There, a new tab connects by itself.
+  navigator.locks?.request(WORKING, { mode: "shared" }, () => done).catch(() => {});
+  return release;
+}
+
+export async function isTransferElsewhere(): Promise<boolean> {
+  const locks = await navigator.locks?.query().catch(() => null);
+  return locks?.held?.some(({ name }) => name === WORKING) ?? false;
 }

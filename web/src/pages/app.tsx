@@ -1,31 +1,91 @@
-import { useEffect, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { loadName, saveName } from "../device-name";
-import { createDirect } from "../direct";
+import { createDirect, type Peer } from "../direct";
+import { directActive } from "../direct-transfers";
 import { Home } from "../home";
+import { waitingFiles } from "../incoming";
 import { useChanges } from "../observable";
-import { forgetOldCode, handOver, isAnswer, leave, takeCode } from "./code-link";
+import {
+  awaitHandedOver,
+  forgetOldCode,
+  handOver,
+  holdTransfer,
+  isAnswer,
+  isTransferElsewhere,
+  leave,
+  takeCode,
+} from "./code-link";
 import { Connect } from "./connect";
 import { HandIntroducer } from "./hand-introducer";
 
 const RELEASES = "https://github.com/ArnabChatterjee20k/bumblebee/releases";
 
+/** A code from a link. A new object every time, because the same link can be opened again. */
+export interface Opened {
+  code: string;
+}
+
+/** What this tab is there for. */
+type View =
+  | { is: "deciding"; opened: Opened }
+  | { is: "main"; opened: Opened | null }
+  /** Of a second code, to the tab that shows the first one. */
+  | { is: "passing on"; opened: Opened }
+  /** Another tab has a transfer, and only there it can go on. */
+  | { is: "other tab"; opened: Opened };
+
+function viewFor(code: string | null): View {
+  if (code === null) return { is: "main", opened: null };
+  return { is: isAnswer(code) ? "passing on" : "deciding", opened: { code } };
+}
+
 /** The page without a server: people connect two devices with two codes. */
 export function App() {
-  const [opened, setOpened] = useState(takeCode);
+  const [view, setView] = useState(() => viewFor(takeCode()));
+  const isMain = useRef(false);
+  isMain.current = view.is === "main";
+  const showMain = (opened: Opened | null) => setView({ is: "main", opened });
   useEffect(() => {
     forgetOldCode();
     // Also when a code is opened in a tab that has the page already.
     const check = () => {
       const code = takeCode();
-      if (code && isAnswer(code)) leave(code);
-      else if (code) setOpened(code);
+      if (code === null) return;
+      if (!isMain.current) setView(viewFor(code));
+      else if (isAnswer(code)) leave(code);
+      else showMain({ code });
     };
     addEventListener("hashchange", check);
     return () => removeEventListener("hashchange", check);
   }, []);
-  const [isPassingOn] = useState(() => opened !== null && isAnswer(opened));
-  if (isPassingOn && opened) return <PassOn code={opened} />;
-  return <Main received={opened} onTaken={() => setOpened(null)} />;
+  useEffect(() => {
+    if (view.is !== "deciding") return;
+    let isOld = false;
+    void isTransferElsewhere().then((isElsewhere) => {
+      if (!isOld) setView({ is: isElsewhere ? "other tab" : "main", opened: view.opened });
+    });
+    return () => {
+      isOld = true;
+    };
+  }, [view]);
+  switch (view.is) {
+    case "deciding":
+      // Not empty, or too-old.js would say that the page could not start.
+      return <Splash />;
+    case "passing on":
+      return <PassOn key={view.opened.code} code={view.opened.code} />;
+    case "other tab":
+      return (
+        <OtherTab
+          key={view.opened.code}
+          code={view.opened.code}
+          onHere={() => showMain(view.opened)}
+        />
+      );
+    case "main":
+      return <Main received={view.opened} onReceived={showMain} />;
+  }
 }
 
 function start(name: string) {
@@ -40,7 +100,12 @@ function start(name: string) {
   return { direct, introducer: introducer as HandIntroducer };
 }
 
-function Main({ received, onTaken }: { received: string | null; onTaken: () => void }) {
+function Main(props: {
+  /** The first code of another device. */
+  received: Opened | null;
+  onReceived: (opened: Opened | null) => void;
+}) {
+  const { received, onReceived } = props;
   const [name, setName] = useState(loadName);
   const [{ direct, introducer }] = useState(() => start(name));
   const [isConnecting, setConnecting] = useState(false);
@@ -49,6 +114,21 @@ function Main({ received, onTaken }: { received: string | null; onTaken: () => v
     direct.start();
     return () => direct.stop();
   }, []);
+  const { transfers } = direct.state;
+  const hasTransfer = transfers.some(directActive);
+  useEffect(() => {
+    if (!hasTransfer) return;
+    const release = holdTransfer();
+    const stop = awaitHandedOver(
+      (code) => !isAnswer(code),
+      (code) => onReceived({ code }),
+    );
+    return () => {
+      stop();
+      release();
+    };
+  }, [hasTransfer]);
+  const chooseFor = useRef<((peer: Peer) => void) | null>(null);
   const { lost } = introducer;
   return (
     <>
@@ -70,17 +150,22 @@ function Main({ received, onTaken }: { received: string | null; onTaken: () => v
           direct.setName(changed);
           setName(changed);
         }}
-        onConnect={() => setConnecting(true)}
+        byHand={{ connect: () => setConnecting(true), chooseFor }}
       />
       <About />
       {(isConnecting || received) && (
         <Connect
-          key={received}
           introducer={introducer}
           received={received}
+          hasTransfer={hasTransfer}
+          isAsked={waitingFiles(transfers, null, {}).some(({ asks }) => asks)}
+          onSend={(id) => {
+            const peer = direct.state.peers.find((one) => one.id === id);
+            if (peer) chooseFor.current?.(peer);
+          }}
           onClose={() => {
             setConnecting(false);
-            onTaken();
+            onReceived(null);
           }}
         />
       )}
@@ -119,6 +204,27 @@ const About = () => (
   </footer>
 );
 
+/** Opened by the camera app, while another tab has a transfer that may wait for this connection. */
+function OtherTab({ code, onHere }: { code: string; onHere: () => void }) {
+  const [isTaken, setTaken] = useState(false);
+  useEffect(() => handOver(code, () => setTaken(true)), [code]);
+  return (
+    <Splash>
+      <div class="splash-text pass-on">
+        <p role="status">
+          bumblebee is open in another tab here, with a transfer that isn’t finished. Go back to
+          that tab and tap Connect there, so that it goes on.
+          {!isTaken && " Keep this tab open until then."}
+        </p>
+        <button type="button" class="button" onClick={onHere}>
+          Connect here instead
+        </button>
+        <p class="hint">Then the transfer in the other tab doesn’t go on by itself.</p>
+      </div>
+    </Splash>
+  );
+}
+
 const PATIENCE_MS = 3000;
 
 /** Opened by the camera app of the device that began. The tab that waits for the code is another one. */
@@ -136,8 +242,7 @@ function PassOn({ code }: { code: string }) {
     };
   }, [code]);
   return (
-    <main class="splash">
-      <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="bumblebee" />
+    <Splash>
       <div class="splash-text pass-on" role="status">
         {state === "taken" ? (
           <p>Done. Close this tab and go back to the one where you began.</p>
@@ -154,7 +259,7 @@ function PassOn({ code }: { code: string }) {
           </p>
         )}
       </div>
-    </main>
+    </Splash>
   );
 }
 
@@ -168,5 +273,12 @@ export const InsideAnotherSite = () => (
         Open bumblebee
       </a>
     </div>
+  </main>
+);
+
+const Splash = ({ children }: { children?: ComponentChildren }) => (
+  <main class="splash">
+    <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="bumblebee" />
+    {children}
   </main>
 );

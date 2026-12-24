@@ -16,6 +16,7 @@ import {
   foldAway,
   goesDirectly,
   listTargets,
+  onlyTarget,
   rememberChoice,
   type Target,
 } from "./targets";
@@ -47,8 +48,8 @@ export function SendPanel(props: {
   session: Session | null;
   peers: Peer[];
   onSendDirectly: (peerId: string, files: OutgoingFile[]) => Promise<void>;
-  /** False: devices only show up here once people connect them. */
-  findsDevices: boolean;
+  /** Set when devices only show up here once people connect them. Opens the choice of files for one. */
+  chooseFor?: { current: ((peer: Peer) => void) | null };
 }) {
   const { session, peers, onSendDirectly } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
@@ -69,8 +70,12 @@ export function SendPanel(props: {
   const current = currentChoice(
     again,
     present,
-    // Files meant for someone who can't be found again must not go to the computer instead.
-    earlier ? undefined : defaultTarget(present),
+    props.chooseFor
+      ? onlyTarget(present) // which people have just connected themselves
+      : // Files meant for someone who can't be found again must not go to the computer instead.
+        earlier
+        ? undefined
+        : defaultTarget(present),
   );
   const { choice = null, targets = present, ready = false, removed = false } = current ?? {};
   const target = removed ? undefined : choice?.target;
@@ -99,6 +104,16 @@ export function SendPanel(props: {
   const keepChoice = () => {
     if (choice) pick({ ...choice, isDefault: false });
   };
+
+  const panel = useRef<HTMLElement>(null);
+  if (props.chooseFor) {
+    props.chooseFor.current = (peer) => {
+      // It may have come so lately that it is not in the list yet.
+      const [option] = listTargets(null, [peer]);
+      if (option) pick(choose(option));
+      panel.current?.querySelector<HTMLInputElement>("input[type=file]")?.click();
+    };
+  }
 
   const pickWay = (option: Choice) => {
     pick(option);
@@ -200,15 +215,15 @@ export function SendPanel(props: {
   );
 
   return (
-    <section class="send-panel" aria-labelledby={`${id}-title`}>
+    <section ref={panel} class="send-panel" aria-labelledby={`${id}-title`}>
       <h1 id={`${id}-title`}>Send to</h1>
       {targets.length === 0 ? (
         <p class="no-targets">
           {session
             ? "No other device is connected yet. Tap “Add device” and scan the code with your phone."
-            : props.findsDevices
-              ? "Open this page on your other device too. If it doesn’t show up here, tap “Add device”."
-              : "No other device is connected yet. Tap “Add device” and scan the code with the other device."}
+            : props.chooseFor
+              ? "No other device is connected yet. Tap “Add device” and scan the code with the other device."
+              : "Open this page on your other device too. If it doesn’t show up here, tap “Add device”."}
         </p>
       ) : (
         <div ref={list} class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
@@ -298,7 +313,8 @@ export function SendPanel(props: {
           )}
         </p>
       )}
-      <div class="choose">
+      {/* With a key, or it is made anew when the list appears, and a choice that is open is lost. */}
+      <div class="choose" key="choose">
         <ChooseButton
           label="Choose files"
           class="button ink"
