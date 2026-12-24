@@ -35,6 +35,8 @@ export interface SavedFile {
   path: string;
   size: number;
   modified: number;
+  /** Its name was taken, but it is still empty. */
+  unfinished?: boolean;
 }
 
 /** What has arrived: whole files in a folder, and chunks by file. */
@@ -90,7 +92,7 @@ export class Store {
   }
 
   async arrived(id: string): Promise<Arrived> {
-    const saved = await this.read<(SavedFile | true)[]>("saved", (s) => s.getAll(within(id)));
+    const saved = await this.savedFiles(id);
     const keys = await this.read("chunks", (s) => s.getAllKeys(within(id)));
     const chunks = new Map<number, Set<number>>();
     for (const [, file, chunk] of keys as [string, number, number][]) {
@@ -98,8 +100,7 @@ export class Store {
       if (known) known.add(chunk);
       else chunks.set(file, new Set([chunk]));
     }
-    // An earlier version stored only `true`. That can't be checked, so those files come again.
-    return { saved: saved.filter((one) => one !== true), chunks };
+    return { saved: saved.filter(({ unfinished }) => !unfinished), chunks };
   }
 
   putChunks(id: string, chunks: Chunk[]): Promise<void> {
@@ -113,6 +114,17 @@ export class Store {
   /** Refers to the stored chunks without loading them. */
   async file(id: string, file: number): Promise<Blob> {
     return new Blob(await this.read<Blob[]>("chunks", (s) => s.getAll(within(id, file))));
+  }
+
+  /** Files that nobody finished if no page is saving now. */
+  async unfinished(id: string): Promise<SavedFile[]> {
+    return (await this.savedFiles(id)).filter(({ unfinished }) => unfinished);
+  }
+
+  markUnfinished(id: string, file: SavedFile, owner: string): Promise<void> {
+    return this.writeAsOwner(id, owner, (store) => {
+      store("saved").put({ ...file, unfinished: true }, [id, file.file]);
+    });
   }
 
   /** The file is safe in the chosen folder, so its chunks can go. */
@@ -146,6 +158,12 @@ export class Store {
       (r) => !r.used && now - r.created > UNUSED_ROOM_AFTER,
     );
     await this.deleteRooms(unused.map((r) => r.room));
+  }
+
+  private async savedFiles(id: string): Promise<SavedFile[]> {
+    const saved = await this.read<(SavedFile | true)[]>("saved", (s) => s.getAll(within(id)));
+    // An earlier version stored only `true`. That can't be checked, so those files come again.
+    return saved.filter((one) => one !== true);
   }
 
   private open(): Promise<IDBDatabase> {
