@@ -68,8 +68,9 @@ impl Server {
             _ => &["--port", "0", "--no-discovery", "--no-qr"],
         };
         let mut command = command(&[arguments, quiet].concat());
+        command.stderr(Stdio::inherit());
         change(&mut command);
-        let mut child = command.stderr(Stdio::inherit()).spawn().unwrap();
+        let mut child = command.spawn().unwrap();
         let (sender, later) = mpsc::channel();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         std::thread::spawn(move || {

@@ -40,6 +40,7 @@ const peer = (id: string, name: string, device: string | null = null): Peer => (
 const state = (...devices: ReturnType<typeof device>[]): ServerState => ({
   me: device("me", "My phone"),
   computer: "laptop",
+  saveFolder: "files",
   devices: [device("me", "My phone"), ...devices],
   transfers: [],
   nearby: [],

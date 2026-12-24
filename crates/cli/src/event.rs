@@ -34,6 +34,8 @@ pub enum Event {
         transfer: String,
         what: String,
     },
+    /// Something that has to be fixed on this computer.
+    Trouble(String),
     /// The PIN and the link.
     InvitationChanged,
 }
@@ -72,6 +74,7 @@ impl fmt::Display for Event {
                 "{} was removed on the page and is no longer offered",
                 tidy(what)
             ),
+            Event::Trouble(what) => f.write_str(what),
             Event::InvitationChanged => f.write_str(
                 "The PIN and the link for new devices have changed. The settings on the page show them",
             ),
