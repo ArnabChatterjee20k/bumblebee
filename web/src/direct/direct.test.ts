@@ -825,6 +825,96 @@ test("a new try while files are being saved is still known after both pages relo
   await eventually(() => expect(reloaded.first().transferred).toBe(11));
 });
 
+/** Two of three pieces have arrived. */
+async function stuckInTheMiddle() {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("film", 3 * CHUNK_SIZE)];
+  const putChunks = tablet.store.putChunks.bind(tablet.store);
+  let left = 2;
+  tablet.store.putChunks = async (id, chunks) => {
+    const some = chunks.slice(0, left);
+    left -= some.length;
+    await putChunks(id, some);
+    if (left === 0) await new Promise(() => {});
+  };
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  const { id } = tablet.first();
+  await tablet.device.accept(id);
+  await eventually(async () => {
+    expect((await tablet.store.arrived(id)).chunks.get(0)?.size).toBe(2);
+  });
+  return { phone, tablet, files };
+}
+
+async function reloadedInTheMiddle() {
+  const { phone, tablet, files } = await stuckInTheMiddle();
+  tablet.device.stop();
+  phone.device.stop(); // or it would come back by itself
+  return { phone, reloaded: start("Tablet", new Store(tablet.store.name)), files };
+}
+
+test("what arrived before a reload is shown, and goes on when it is sent again", async () => {
+  const { phone, reloaded, files } = await reloadedInTheMiddle();
+  await eventually(() => expect(reloaded.device.state.stored).toHaveLength(1));
+  expect(reloaded.device.state.stored[0]).toMatchObject({
+    ...{ label: "film", from: "Phone", files: 1, size: 3 * CHUNK_SIZE },
+    ...{ arrived: 2 * CHUNK_SIZE, bytes: 2 * CHUNK_SIZE, downloaded: false },
+  });
+  const again = start("Phone", phone.store);
+  await eventually(() => expect(again.device.state.peers[0]?.name).toBe("Tablet"));
+  await again.device.send(again.device.state.peers[0]?.id ?? "", files);
+  await eventually(() => reloaded.is("waiting"));
+  expect(reloaded.device.state.stored).toEqual([]); // one row for one transfer
+  await eventually(() => expect(reloaded.first().transferred).toBe(2 * CHUNK_SIZE));
+});
+
+test("what arrived before a reload can be deleted", async () => {
+  const { reloaded } = await reloadedInTheMiddle();
+  await eventually(() => expect(reloaded.device.state.stored).toHaveLength(1));
+  const id = reloaded.device.state.stored[0]?.id ?? "";
+  // Chrome lets reading wait after deleting many files.
+  const reading = vi.spyOn(reloaded.store, "storedFiles").mockReturnValue(new Promise(() => {}));
+  await reloaded.device.deleteStored(id);
+  expect(reloaded.device.state.stored).toEqual([]);
+  reading.mockRestore();
+  expect(await reloaded.store.transfers()).toEqual([]);
+  expect((await reloaded.store.arrived(id)).chunks.size).toBe(0);
+});
+
+test("what another tab took over is not deleted", async () => {
+  const { reloaded } = await reloadedInTheMiddle();
+  await eventually(() => expect(reloaded.device.state.stored).toHaveLength(1));
+  const [record] = await reloaded.store.transfers();
+  if (!record) throw new Error("Nothing is stored.");
+  await reloaded.store.putTransfer({ ...record, owner: "another tab" });
+  await reloaded.device.deleteStored(record.id);
+  expect((await reloaded.store.arrived(record.id)).chunks.get(0)?.size).toBe(2);
+});
+
+test("the copy of a finished download is shown after a reload", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => tablet.is("done"));
+  const reloaded = start("Tablet", new Store(tablet.store.name));
+  await eventually(() => expect(reloaded.device.state.stored).toHaveLength(1));
+  expect(reloaded.device.state.stored[0]).toMatchObject({ label: "a", bytes: 5, downloaded: true });
+});
+
+test("what another tab still receives is not shown as left over", async () => {
+  const { tablet } = await stuckInTheMiddle();
+  const reconnect = { tag: "1".repeat(32), secret: "2".repeat(32) };
+  const old = { id: "old", owner: "a closed tab", updated: Date.now(), downloaded: false };
+  const store = new Store(tablet.store.name);
+  await store.putTransfer({ ...old, reconnect }); // as an earlier version stored it
+  await store.putChunks("old", [{ file: 0, chunk: 0, data: new Uint8Array(7) }]);
+  const other = start("Tablet", store);
+  await eventually(() => expect(other.device.state.stored).toHaveLength(1));
+  expect(other.device.state.stored[0]).toMatchObject({ id: "old", files: 1, size: 7, bytes: 7 });
+});
+
 test("removing a declined offer also removes what an earlier try stored", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   const big = [file("big", 3 * CHUNK_SIZE)];

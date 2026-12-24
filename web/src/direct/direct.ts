@@ -15,7 +15,7 @@ import { download } from "./save";
 import { isSameSecret } from "./secret";
 import { Sending } from "./sending";
 import { prove } from "./session";
-import { StorageError, Store } from "./store";
+import { StorageError, Store, type StoredFiles } from "./store";
 import { Tabs } from "./tabs";
 import { FORGET_AFTER, REFUSE_AFTER, type Try, TryGuard } from "./try-guard";
 import { WakeLock } from "./wake-lock";
@@ -90,6 +90,7 @@ export class DirectMode extends Observable implements Direct {
   private readonly keptMark: KeptMark;
   private lost: Kept = { pin: false, paired: false };
   private isUnreadable = false;
+  private stored: StoredFiles[] = [];
   private readAgain: ReturnType<typeof setTimeout> | undefined;
   private rooms: string[] = [];
   /** Only tabs of this browser know it, so whoever is in it is this device. */
@@ -120,6 +121,7 @@ export class DirectMode extends Observable implements Direct {
       })),
       transfers: this.transfers.map((transfer) => transfer.snapshot),
       warning: this.warning,
+      stored: this.stored.filter(({ id }) => !this.transfer(id)),
       lost: lostText(this.lost),
     };
   }
@@ -287,12 +289,34 @@ export class DirectMode extends Observable implements Direct {
     const transfer = this.transfer(id);
     if (!transfer) return;
     this.hide(transfer);
-    if (transfer instanceof Receiving)
+    if (transfer instanceof Receiving) {
       await transfer.dismiss((owner) => this.isBusyElsewhere(owner));
-    else {
+      this.unlist(id);
+    } else {
       transfer.cancel();
       if (transfer.searchTag) this.removed.push(transfer);
     }
+  }
+
+  async deleteStored(id: string): Promise<void> {
+    const one = this.stored.find((stored) => stored.id === id);
+    if (!one) return;
+    if (await this.isBusyElsewhere(one.owner)) throw new Error("Another tab is working on it.");
+    await this.store.forget(id, one.owner);
+    this.unlist(id);
+  }
+
+  /** Reading everything again could take long: Chrome is busy for a while after many files. */
+  private unlist(id: string): void {
+    this.stored = this.stored.filter((stored) => stored.id !== id);
+    this.changed();
+  }
+
+  private async findStored(): Promise<void> {
+    const all = await this.store.storedFiles();
+    const areBusy = await Promise.all(all.map(({ owner }) => this.isBusyElsewhere(owner)));
+    this.stored = all.filter((_, i) => !areBusy[i]);
+    this.changed();
   }
 
   private async isBusyElsewhere(owner: string): Promise<boolean> {
@@ -696,6 +720,7 @@ export class DirectMode extends Observable implements Direct {
     } finally {
       this.changed();
     }
+    this.findStored().catch(() => {}); // it asks the other tabs, and nothing waits for it
     await this.loadRooms();
     this.introducer.greet();
   }

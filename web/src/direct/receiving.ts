@@ -196,6 +196,12 @@ export class Receiving extends Session {
       owner: this.owner,
       updated: Date.now(),
       downloaded: false,
+      about: {
+        label: this.label,
+        from: this.peer.name,
+        files: this.files.length,
+        size: this.size,
+      },
     });
     if (this.folder) await removeUnfinished(this.store, this.id, this.folder);
     const missing = await this.findMissing();
