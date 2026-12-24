@@ -81,7 +81,7 @@ bumblebee introduce
 ```
 
 This only serves the page and introduces devices. It never sees files, so it can run on a small public server; see
-[docs/hosting.md](docs/hosting.md). Phones on the same Wi-Fi find each other. If not, one shows a code and the other types it.
+[docs/hosting.md](docs/hosting.md). At home, scan its QR code to open the page. Phones on the same Wi-Fi find each other. If not, one shows a code and the other types it.
 
 ### Which one?
 
