@@ -20,6 +20,7 @@ beforeEach(() => {
   downloads = [];
   started = [];
   FakePeerConnection.reachable = true;
+  FakePeerConnection.losesAll = false;
   FakeChannel.lie = null;
   vi.stubGlobal("WebSocket", server.socketClass);
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
@@ -244,6 +245,65 @@ test("sending again after cancelling goes on from what is there", async () => {
   await eventually(() => tablet.is("waiting"));
   await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
   expect(tablet.device.state.transfers).toHaveLength(1);
+});
+
+test.each([false, true])(
+  "the receiver hears of a cancel without a connection, removed from the list: %s",
+  async (removed) => {
+    const { phone, tablet, tabletId } = await twoDevices();
+    const storeOn = holdBack(tablet.store);
+    await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
+    await eventually(() => tablet.is("waiting"));
+    await tablet.device.accept(tablet.first().id);
+    await eventually(() => phone.is("active"));
+    for (const connection of FakePeerConnection.all) connection.cut();
+    await eventually(() => phone.is("reconnecting"));
+    const { id } = phone.first();
+    phone.device.cancel(id);
+    phone.is("cancelled");
+    if (removed) await phone.device.dismiss(id);
+    storeOn();
+    await eventually(() => tablet.is("cancelled"));
+    if (!removed) phone.is("cancelled");
+  },
+);
+
+test("the receiver hears of a cancel that was made before anyone noticed the loss", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const storeOn = holdBack(tablet.store);
+  await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("active"));
+  FakePeerConnection.losesAll = true;
+  phone.device.cancel(phone.first().id);
+  await pause(20);
+  FakePeerConnection.losesAll = false;
+  for (const connection of FakePeerConnection.all) connection.cut();
+  storeOn();
+  await eventually(() => tablet.is("cancelled"));
+  phone.is("cancelled");
+});
+
+test("sending again after a cancel without a connection goes on by itself", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  const storeOn = holdBack(tablet.store);
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("active"));
+  for (const connection of FakePeerConnection.all) connection.cut();
+  await eventually(() => phone.is("reconnecting"));
+  const { id } = phone.first();
+  phone.device.cancel(id);
+  await phone.device.dismiss(id);
+  const seen = new Set<string>();
+  tablet.device.subscribe(() => seen.add(tablet.first().status));
+  await phone.device.send(tabletId(), files);
+  storeOn();
+  await eventually(() => phone.is("done"));
+  expect(seen).not.toContain("cancelled");
 });
 
 test("what the receiver cancelled while the sender reloaded is asked again", async () => {
