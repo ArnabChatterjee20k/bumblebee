@@ -10,6 +10,9 @@ export { expect };
 export const PIN = "482913";
 export const COMPUTER = "office-pc";
 
+const lines: string[] = [];
+const path = (url: string) => new URL(url).pathname;
+
 interface Options {
   /** Set it where a test cuts the connection, because browsers then write errors themselves. */
   connectionLossExpected: boolean;
@@ -71,7 +74,7 @@ export const test = base.extend<Options & Fixtures>({
   // biome-ignore lint/correctness/noEmptyPattern: as above.
   host: async ({}, use) => use(thisComputer()),
 
-  start: async ({ scratch, host, serverSettings }, use) => {
+  start: async ({ scratch, host, serverSettings }, use, info) => {
     const running: Bumblebee[] = [];
     await use(async (...args) => {
       const bumblebee = await Bumblebee.start(host, args, join(scratch, "config"), serverSettings);
@@ -79,6 +82,11 @@ export const test = base.extend<Options & Fixtures>({
       return bumblebee;
     });
     await Promise.all(running.map((bumblebee) => bumblebee.kill()));
+    lines.push(...running.flatMap((bumblebee) => bumblebee.timeline));
+    if (info.status !== info.expectedStatus) {
+      console.log(`TIMELINE ${info.title}\n${lines.sort().join("\n")}\nTIMELINE END`);
+    }
+    lines.length = 0;
   },
 
   startOnAnotherComputer: async ({ scratch, host, serverSettings }, use) => {
@@ -108,6 +116,21 @@ export const test = base.extend<Options & Fixtures>({
       );
       contexts.push(context);
       const page = await context.newPage();
+      const note = (what: string) => lines.push(`@${Date.now()} ${kind} ${what}`);
+      page.on("request", (r) => note(`> ${r.method()} ${path(r.url())}`));
+      page.on("requestfinished", (r) => note(`= ${r.method()} ${path(r.url())}`));
+      page.on("requestfailed", (r) => note(`x ${r.method()} ${path(r.url())} ${r.failure()?.errorText}`));
+      page.on("websocket", (w) => {
+        note(`ws open ${path(w.url())}`);
+        w.on("close", () => note("ws close"));
+        const type = (text: string | Buffer) => {
+          const m = JSON.parse(String(text));
+          return `${m.type} ${m.peers?.length ?? ""} ${m.data ? Object.keys(m.data) : ""}`;
+        };
+        w.on("framesent", (f) => note(`ws > ${type(f.payload)}`));
+        w.on("framereceived", (f) => note(`ws < ${type(f.payload)}`));
+      });
+      page.on("framenavigated", () => note("navigated"));
       await watchPage(page, connectionLossExpected, problems);
       // Leaving in the middle of a transfer asks first.
       page.on("dialog", (dialog) => dialog.accept());

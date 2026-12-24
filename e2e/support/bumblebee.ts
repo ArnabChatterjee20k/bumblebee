@@ -72,6 +72,10 @@ export class Bumblebee {
     return bumblebee;
   }
 
+  get timeline(): string[] {
+    return this.output.split("\n").filter((line) => line.startsWith("@"));
+  }
+
   /** The link printed for this computer. */
   get ownerLink(): string {
     return this.printed(/http\S+#owner=\S+/);

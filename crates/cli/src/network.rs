@@ -159,6 +159,10 @@ pub async fn serve(
     let _ = timeout(GOODBYE, stopping.closed()).await;
 }
 
+fn now() -> u128 {
+    std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis()
+}
+
 /// Answers the requests of one connection. `axum::serve` would do, but it waits for them forever.
 async fn talk(
     stream: impl Connection,
@@ -166,6 +170,7 @@ async fn talk(
     routes: TowerToHyperService<Router>,
     mut stopped: watch::Receiver<()>,
 ) {
+    eprintln!("@{} server + {}", now(), from.port());
     let slow = Arc::new(Mutex::new(None));
     let stream = Patient {
         stream: Some(stream),
@@ -174,9 +179,12 @@ async fn talk(
     };
     let answer = service_fn(move |mut request: Request<_>| {
         request.extensions_mut().insert(ConnectInfo(from));
+        let what = format!("{} {} {}", from.port(), request.method(), request.uri().path());
+        eprintln!("@{} server > {what}", now());
         let (answer, slow) = (routes.call(request), slow.clone());
         async move {
             let mut answer = answer.await?;
+            eprintln!("@{} server < {what} {}", now(), answer.status().as_u16());
             if let Some(taken) = answer.extensions_mut().remove::<TakesItsTime>() {
                 *slow.lock().unwrap_or_else(PoisonError::into_inner) = Some(taken);
                 // The browser closes the connection when it has read all of it.
@@ -191,6 +199,13 @@ async fn talk(
         .header_read_timeout(REQUEST_TIMEOUT)
         .serve_connection(TokioIo::new(stream), answer)
         .with_upgrades();
+    struct Gone(u16);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            eprintln!("@{} server - {}", now(), self.0);
+        }
+    }
+    let _gone = Gone(from.port());
     // Visitors that leave in the middle are nothing special.
     let mut connection = pin!(connection);
     tokio::select! {

@@ -1,112 +1,20 @@
 name: Release
-
-# Push a tag such as v0.1.0. The version in Cargo.toml has to be the same.
-on:
-  push:
-    tags: ["v*"]
-
+on: workflow_dispatch
 permissions:
   contents: read
-
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  web:
+  timeline:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
-      - name: Tag and Cargo.toml agree
-        run: |
-          version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[] | select(.name == "bumblebee-share").version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Cargo.toml says $version, the tag says $GITHUB_REF_NAME"
-            exit 1
-          fi
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+          cache: npm
       - run: npm ci
       - run: npm run build
-      - uses: actions/upload-artifact@v7
-        with:
-          name: web-dist
-          path: web/dist
-          if-no-files-found: error
-          retention-days: 3
-
-  build:
-    needs: web
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # musl: one file that runs on any Linux
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    env:
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: web-dist
-          path: web/dist
-      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
-      - run: rustup default stable
-      - name: Install the musl compiler
-        if: endsWith(matrix.target, '-musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked -p bumblebee-share --target "$TARGET"
-      - name: Package
-        run: |
-          name="bumblebee-$GITHUB_REF_NAME-$TARGET"
-          mkdir -p "$name" out
-          cp README.md LICENSE "$name/"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/$TARGET/release/bumblebee.exe" "$name/"
-            7z a "out/$name.zip" "$name"
-          else
-            cp "target/$TARGET/release/bumblebee" "$name/"
-            "$name/bumblebee" --version
-            tar -czf "out/$name.tar.gz" "$name"
-          fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: bumblebee-${{ matrix.target }}
-          path: out/*
-          if-no-files-found: error
-          retention-days: 3
-
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: bumblebee-*
-          path: files
-          merge-multiple: true
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          cd files
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
-          options=(--verify-tag --generate-notes)
-          case "$GITHUB_REF_NAME" in *-*) options+=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" "${options[@]}" ./*
+      - run: cargo build --release --locked -p bumblebee-share
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --workers=4 --retries=0 --repeat-each=100 --max-failures=8 --reporter=line -g "leaves no empty file there|drive with the save folder is back"
+        working-directory: e2e
