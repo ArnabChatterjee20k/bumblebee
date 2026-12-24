@@ -448,6 +448,13 @@ test("the same files to the same device continue the interrupted row, also when 
   await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
   tablet.device.stop();
   await eventually(() => phone.is("reconnecting"));
+  // Nobody hears that it is back before the second row is there.
+  const twoRows = () => expect(phone.device.state.transfers).toHaveLength(2);
+  const readTransfers = tablet.store.transfers.bind(tablet.store);
+  vi.spyOn(tablet.store, "transfers").mockImplementation(async () => {
+    if (phone.device.state.peers.length > 0) await eventually(twoRows);
+    return readTransfers();
+  });
   start("Tablet", tablet.store);
   await eventually(() => expect(phone.device.state.peers).toHaveLength(1));
   const readKeys = phone.store.sendingKeys.bind(phone.store);
