@@ -47,9 +47,10 @@ test("before removing it is clear whose files are deleted, and where", () => {
 
 test("what was saved on the computer says where it is, and its name when it got another one", () => {
   const saved = (savedAs: string | null, saveDir: string | null) => {
-    const transfer = { id: "t", label: "report.txt", problems: 0, savedAs } as Transfer;
+    const recipient = { kind: "computer" };
+    const transfer = { id: "t", recipient, label: "report.txt", problems: 0, savedAs } as Transfer;
     const state = { computer: "office-pc", saveFolder: "Received", transfers: [transfer] };
-    const upload = { status: "done", recipient: { kind: "computer" }, transfer };
+    const upload = { status: "done", recipient, transfer };
     return uploadStatus(upload as Upload, state as unknown as ServerState, saveDir);
   };
   expect(saved(null, null)).toBe("Saved on office-pc, in the folder “Received”");
