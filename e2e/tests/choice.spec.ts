@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, Request } from "@playwright/test";
 import type { Device } from "../support/device";
 import { contentsOf, hashFile, makeFile } from "../support/files";
 import { COMPUTER, expect, PIN, test } from "../support/test";
@@ -228,11 +228,13 @@ test("a device is one choice with several tabs, and has the number it shows itse
       const { device } = message.peers.find((peer) => peer.id === id) ?? {};
       heard ||= !!device && message.peers.find((peer) => peer.device === device)?.id === id;
     });
-    pc.page.on("request", async (request) => {
+    const answered = async (request: Request) => {
       if (!heard || !request.url().endsWith("/api/state")) return;
+      pc.page.off("request", answered);
       await request.response();
       resolve();
-    });
+    };
+    pc.page.on("request", answered);
   });
   await pc.page.reload();
   await expect.poll(() => pc.page.locator(".target-name").count()).toBe(4);
