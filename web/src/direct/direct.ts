@@ -53,6 +53,8 @@ export class DirectMode extends Observable implements Direct {
     onSignal: (from, data) => this.receiveSignal(from, data as Signal),
   });
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
+  /** Cancelled and no longer in the list, but the other device doesn't know yet. */
+  private removed: Sending[] = [];
   /** Those who wait to hear that a device knows a key. */
   private readonly asked = new Set<(tag: string, from: string) => void>();
   private tabs: Tabs | null = null;
@@ -240,7 +242,10 @@ export class DirectMode extends Observable implements Direct {
     this.hide(transfer);
     if (transfer instanceof Receiving)
       await transfer.dismiss((owner) => this.isBusyElsewhere(owner));
-    else transfer.cancel();
+    else {
+      transfer.cancel();
+      if (transfer.searchTag) this.removed.push(transfer);
+    }
   }
 
   private async isBusyElsewhere(owner: string): Promise<boolean> {
@@ -318,19 +323,24 @@ export class DirectMode extends Observable implements Direct {
 
   /** The same files to the same device continue, so an earlier row would be a second copy. */
   private replaceEarlier(peer: IntroducedPeer, transfer: string): void {
-    for (const earlier of this.transfers) {
-      if (!(earlier instanceof Sending) || earlier.transfer !== transfer) continue;
-      const lostSameName = earlier.searchTag !== null && earlier.peer.name === peer.name;
-      if (earlier.peer.id !== peer.id && !lostSameName) continue;
-      earlier.cancel();
+    const isEarlier = (sending: Sending) =>
+      sending.transfer === transfer &&
+      (sending.peer.id === peer.id ||
+        (sending.searchTag !== null && sending.peer.name === peer.name));
+    for (const earlier of this.sendings.filter(isEarlier)) {
+      earlier.replace();
       this.hide(earlier);
     }
   }
 
+  private get sendings(): Sending[] {
+    this.removed = this.removed.filter(({ searchTag }) => searchTag !== null);
+    return [...this.transfers.filter((t) => t instanceof Sending), ...this.removed];
+  }
+
   private lookForLost(): void {
-    for (const transfer of this.transfers) {
-      if (!(transfer instanceof Sending) || !transfer.searchTag) continue;
-      if (this.seeking.has(transfer)) continue;
+    for (const transfer of this.sendings) {
+      if (!transfer.searchTag || this.seeking.has(transfer)) continue;
       for (const { id } of this.introducer.peers) {
         this.sendSignal(id, { looking: transfer.searchTag });
       }
@@ -345,8 +355,8 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private reconnect(tag: string, peer: IntroducedPeer): void {
-    const sending = this.transfers.find((t) => t instanceof Sending && t.searchTag === tag);
-    if (!(sending instanceof Sending) || this.seeking.has(sending)) return;
+    const sending = this.sendings.find(({ searchTag }) => searchTag === tag);
+    if (!sending || this.seeking.has(sending)) return;
     this.seeking.add(sending);
     this.connect(sending, peer);
   }

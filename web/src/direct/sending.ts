@@ -18,6 +18,8 @@ import { within } from "./within";
 
 /** How long to look for a device that maybe never accepted. */
 const GIVE_UP_AFTER = 20_000;
+/** How long to look for a device that should hear of the end. */
+const TELL_FOR = 60 * 60 * 1000;
 /** The page answers this by itself, without the person. */
 const PROOF_TIMEOUT = 10_000;
 
@@ -29,6 +31,9 @@ export class Sending extends Session {
   /** From an earlier try. It proves that this is the same device. */
   private earlierKey: ReconnectKey | null = null;
   private accepted = false;
+  /** Ended on this side. The connection may have been lost by then, without anyone knowing yet. */
+  private untold = false;
+  private endedAt = 0;
   private givingUp: ReturnType<typeof setTimeout> | undefined;
   private chunks: ChunkSender | null = null;
   /** What the receiver already had when this connection opened. */
@@ -49,7 +54,8 @@ export class Sending extends Session {
 
   /** Set while the other device should be looked for. */
   get searchTag(): string | null {
-    return this.stage === "reconnecting" ? this.reconnectKey.tag : null;
+    const tells = this.untold && Date.now() - this.endedAt < TELL_FOR;
+    return this.stage === "reconnecting" || tells ? this.reconnectKey.tag : null;
   }
 
   /** The other device knows this key from an earlier try at the same files. */
@@ -73,11 +79,17 @@ export class Sending extends Session {
     const reconnect = control === this.first ? this.reconnectKey : undefined;
     // Kept before it is told, so the other device never knows a key that is lost here.
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
-    if (this.ended) {
+    if (this.ended && !this.untold) {
       control.close();
       return true;
     }
     control.send({ type: "offer", device, transfer, label, files, reconnect, proof });
+    if (this.ended) {
+      control.send({ type: "cancel" });
+      control.close();
+      this.untold = false;
+      return true;
+    }
     this.setStage("waiting");
     await this.converse(control);
     return true;
@@ -87,6 +99,22 @@ export class Sending extends Session {
     if (this.stage !== "pinNeeded") return;
     this.control?.send({ type: "pin", pin });
     this.setStage("waiting");
+  }
+
+  override cancel(): void {
+    this.tellLater();
+    super.cancel();
+  }
+
+  /** A new try goes on with it, so nobody should hear later that it was cancelled. */
+  replace(): void {
+    this.cancel();
+    this.untold = false;
+  }
+
+  override fail(error: unknown): void {
+    this.tellLater();
+    super.fail(error);
   }
 
   protected handle(message: Control): void {
@@ -150,6 +178,12 @@ export class Sending extends Session {
     this.chunks?.stop();
     this.chunks = null;
     super.hangUp();
+  }
+
+  private tellLater(): void {
+    if (this.ended || !this.accepted) return;
+    this.untold = true;
+    this.endedAt = Date.now();
   }
 
   private forget(...keys: (ReconnectKey | null)[]): void {

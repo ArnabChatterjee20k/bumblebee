@@ -253,6 +253,8 @@ export class FakePeerConnection {
   static readonly all: FakePeerConnection[] = [];
   /** False: like a network that keeps devices apart. */
   static reachable = true;
+  /** As in the seconds before a browser notices that a connection is gone. */
+  static losesAll = false;
   /** How many of the next connections the browser refuses to start. */
   static startsToFail = 0;
   connectionState = "new";
@@ -341,7 +343,7 @@ export class FakeChannel {
     }
     setImmediate(() => {
       this.bufferedAmount -= size;
-      if (this.other?.readyState === "open") {
+      if (this.other?.readyState === "open" && !FakePeerConnection.losesAll) {
         if (typeof copy === "string") this.other.confirmed = Number(copy);
         const isConfirmation = typeof copy === "string" && /^\d+$/.test(copy);
         this.other.onmessage({ data: isConfirmation ? (FakeChannel.lie ?? copy) : copy });
