@@ -22,6 +22,11 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const PORT: u16 = 7878;
 
+/// The memory allocator of musl halves the speed of downloads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Send files and folders between your devices over your own network.
 #[derive(Parser)]
 #[command(version)]
