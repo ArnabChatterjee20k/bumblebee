@@ -20,7 +20,7 @@ test("a file and a folder sent directly from a computer's browser end up in Down
   await card.getByRole("button", { name: "Accept", exact: true }).click();
   expect(await bare.hashDownload("video.mp4")).toBe(await hashFile(video));
   await expect(laptop.transfer("video.mp4")).toContainText("Anna’s phone has it");
-  await expect(card).toContainText("Saved on this device");
+  await expect(card).toContainText("In this phone’s Downloads");
 
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, { "beach.jpg": 300_000, "day 1/boat.mp4": 9_000_000 });
