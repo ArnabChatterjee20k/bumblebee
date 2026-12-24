@@ -557,6 +557,21 @@ test("what is set up again is not called gone any more", async () => {
   await eventually(() => expect(phone.device.state.lost).toBeNull());
 });
 
+test("what is gone is told, and what is left still works, while nothing can be written", async () => {
+  const { phone, tablet } = await twoDevices();
+  await phone.device.setReceivePin("2468");
+  await tablet.device.useCode((await phone.device.createCode()).code);
+  await eventually(async () => expect((await phone.store.rooms())[0]?.used).toBe(true));
+  phone.device.stop();
+  await phone.store.setSetting("pin", null);
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+    throw new DOMException("Failed to write blobs (IOError)", "DataError");
+  });
+  const reloaded = start("Phone", phone.store);
+  await eventually(() => expect(reloaded.device.state.lost).toMatch(/PIN/));
+  await eventually(() => expect(reloaded.device.state.peers[0]?.paired).toBe(true));
+});
+
 test("what the person removed is not called gone", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   await phone.device.setReceivePin("2468");

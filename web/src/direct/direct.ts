@@ -130,8 +130,9 @@ export class DirectMode extends Observable implements Direct {
     document.addEventListener("visibilitychange", this.onWake);
     this.store
       .cleanUp()
-      .then(() => this.loadRooms())
+      .catch(() => {}) // on a full disk nothing can be written, but still be read
       .then(() => this.lookForLoss())
+      .then(() => this.loadRooms())
       .catch(() => {}) // without storage, devices nearby still work
       .finally(() => {
         if (this.look !== undefined) this.introducer.connect();
