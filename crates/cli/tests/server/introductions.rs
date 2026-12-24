@@ -317,6 +317,45 @@ async fn one_address_cannot_open_endless_connections() {
         .unwrap();
 }
 
+/// A connected device: its cookie and its id.
+async fn paired(server: &Server, name: &str) -> (String, String) {
+    let pair = json!({"name": name, "join": server.join_token});
+    let answer = server.stranger().post("/api/pair", pair).await;
+    let cookie = answer.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let device = body(answer).await["device"]["id"].clone();
+    (cookie, device.as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn many_tabs_of_one_device_leave_room_for_others() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let (many, _) = paired(&server, "many").await;
+    let (other, _) = paired(&server, "other").await;
+    let mut tabs = Vec::new();
+    let refusal = loop {
+        match open(&server, &[("cookie", &many)]).await {
+            Ok(tab) => tabs.push(tab),
+            Err(Error::Http(refusal)) => break refusal,
+            Err(error) => panic!("{error}"),
+        }
+    };
+    assert_eq!((refusal.status().as_u16(), tabs.len()), (429, 16));
+    open(&server, &[("cookie", &other)]).await.unwrap();
+
+    // A closed tab makes room for the next one.
+    tabs.pop().unwrap().socket.close(None).await.unwrap();
+    let again = async {
+        while open(&server, &[("cookie", &many)]).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), again)
+        .await
+        .expect("no room for another tab");
+}
+
 #[tokio::test]
 async fn at_home_a_session_is_needed_and_everyone_is_nearby() {
     let dir = folder();
@@ -329,16 +368,9 @@ async fn at_home_a_session_is_needed_and_everyone_is_nearby() {
     let mut cookies = Vec::new();
     let mut ids = Vec::new();
     for name in ["a", "b"] {
-        let pair = json!({"name": name, "join": server.join_token});
-        let answer = server.stranger().post("/api/pair", pair).await;
-        let cookie = answer.headers()["set-cookie"].to_str().unwrap();
-        cookies.push(cookie.split(';').next().unwrap().to_string());
-        ids.push(
-            body(answer).await["device"]["id"]
-                .as_str()
-                .unwrap()
-                .to_string(),
-        );
+        let (cookie, id) = paired(&server, name).await;
+        cookies.push(cookie);
+        ids.push(id);
     }
     let foreign = [
         ("cookie", cookies[0].as_str()),
