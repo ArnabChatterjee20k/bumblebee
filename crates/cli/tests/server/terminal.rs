@@ -5,10 +5,11 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+use bumblebee_core::chunk::CHUNK_SIZE;
 use reqwest::Method;
 use serde_json::json;
 
-use crate::support::{Device, Server, body, computer, everyone, folder, only};
+use crate::support::{Device, Server, body, computer, data, everyone, folder, only};
 
 async fn download(device: &Device, path: &str, range: Option<&str>) {
     let mut request = device.request(Method::GET, path);
@@ -227,6 +228,9 @@ async fn removing_the_last_offer_lets_running_transfers_finish() {
         server.next_line(),
         "All transfers are finished, so bumblebee stops"
     );
+    // The page of the computer asks every 1.5 seconds, and shows this until the end.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(owner.state().await["transfers"][0]["complete"], true);
     assert!(server.wait().success());
 }
 
@@ -257,6 +261,40 @@ async fn an_upload_that_nobody_continues_does_not_keep_send_open() {
         .delete(&format!("/api/transfers/{}", offer.unwrap()))
         .await;
     while !server.next_line().starts_with("film was removed") {}
+    assert_eq!(
+        server.next_line(),
+        "Nothing is offered any more, so bumblebee stops"
+    );
+    assert!(server.wait().success());
+}
+
+/// Takes a minute: that is how long it waits for an upload that stands still.
+#[tokio::test]
+async fn it_says_which_upload_is_not_complete_when_it_stops() {
+    let (dir, source) = (folder(), folder());
+    let film = source.path().join("film");
+    fs::write(&film, b"film").unwrap();
+    let (film, dir) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::run(&["send", film, "--dir", dir]);
+    let tablet = server.device("tablet").await;
+    let owner = server.owner().await;
+    let offer = tablet.state().await["transfers"][0]["id"].clone();
+    let song = data(2 * CHUNK_SIZE as usize);
+    let begun = tablet.begin(computer(), &[("song", &song)]).await;
+    let upload = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(tablet.send_chunk(upload, 0, 0, &song).await.status(), 204);
+    let offer = offer.as_str().unwrap();
+    owner.delete(&format!("/api/transfers/{offer}")).await;
+    while !server
+        .next_line()
+        .starts_with("Nothing is offered any more. bumblebee stops when")
+    {}
+
+    tokio::time::sleep(Duration::from_secs(58)).await;
+    assert_eq!(
+        server.next_line(),
+        "song from tablet is not complete, 50% is here. To go on, start bumblebee with the same folder again and open its page on tablet"
+    );
     assert_eq!(
         server.next_line(),
         "Nothing is offered any more, so bumblebee stops"
