@@ -253,8 +253,9 @@ export class Sending extends Session {
 }
 
 const explain: Record<Reason, (name: string) => string> = {
-  full: (name) =>
-    `${name} is out of space. Free some up there and send the same files again: what has arrived is kept.`,
+  full: (name) => `${name} is out of space. Free some up there and send the same files again.`,
+  storage: (name) =>
+    `${name} can’t store anything right now. Its disk may be full: free some up there and send the same files again.`,
   tries: (name) =>
     `${name} takes no new files right now, because too many offers are waiting there or disappeared unanswered. The page there says more.`,
 };
