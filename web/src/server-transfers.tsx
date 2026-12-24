@@ -34,9 +34,20 @@ export const senderName = ({ sender }: Transfer, state: ServerState) =>
     ? state.computer
     : (state.devices.find(({ id }) => id === sender)?.name ?? "a removed device");
 
-function sentText(recipient: Recipient, state: ServerState, saveDir: string | null): string {
+/** Where files are that were sent, and under which name when it is not the one they had. */
+function sentText(
+  recipient: Recipient,
+  transfer: Transfer | null,
+  state: ServerState,
+  saveDir: string | null,
+): string {
   if (recipient.kind === "computer") {
-    return saveDir ? `Saved in ${saveDir} on ${state.computer}` : `Saved on ${state.computer}`;
+    const savedAs = transfer?.savedAs;
+    const name = savedAs && savedAs !== transfer.label ? ` as “${savedAs}”` : "";
+    // Only the owner of the computer is told the whole path.
+    return saveDir
+      ? `Saved${name} in ${saveDir} on ${state.computer}`
+      : `Saved on ${state.computer}${name}, in the folder “${state.saveFolder}”`;
   }
   if (recipient.kind === "everyone") return "Sent. Every connected device can download it now.";
   return `Sent. ${recipientName(recipient, state)} can download it now, or later.`;
@@ -57,7 +68,7 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
       const transfer = upload.transfer && latest(upload.transfer, state);
       return (
         (transfer && (unsavedText(transfer, state, saveDir) ?? downloadedText(transfer, state))) ??
-        sentText(upload.recipient, state, saveDir)
+        sentText(upload.recipient, transfer, state, saveDir)
       );
     }
     case "cancelled":
@@ -174,7 +185,7 @@ function SentCard({ transfer, session, state, saveDir }: CardProps) {
         problem ??
         unsaved ??
         downloadedText(transfer, state) ??
-        sentText(transfer.recipient, state, saveDir)
+        sentText(transfer.recipient, transfer, state, saveDir)
       }
       problem={(problem ?? unsaved) !== null}
       progress={null}
@@ -417,7 +428,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
   const status = () => {
     if (!transfer.complete) return arrivingStatus(transfer, state);
     if (unsaved) return unsaved;
-    if (forComputer) return sentText(transfer.recipient, state, saveDir);
+    if (forComputer) return sentText(transfer.recipient, transfer, state, saveDir);
     if (!downloaded) return "Ready to download";
     return afterDownload(transfer);
   };
