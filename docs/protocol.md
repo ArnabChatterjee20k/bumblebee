@@ -155,6 +155,15 @@ The receiver answers on the same `data` channel with text: the number of bytes o
 | receiver | `{"type": "done"}`                                                                                                                                    | Every file is whole, and saved or handed to the browser's downloads                          |
 | both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
 
+A connection that is lost comes back without another Accept. For that both sides know a key, `{"tag", "secret"}`, each part 32 random hex digits:
+
+- The sender makes it and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`.
+- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it.
+- That offer has `"proof"` in place of `"reconnect"`: blake3 hex of `secret:sender:<both DTLS fingerprints>`. `accept` has a `"proof"` with `receiver` in place of `sender`. A wrong one is not answered with files. The proof is of no use on another connection.
+- When nobody answers within 20 seconds and the sender never heard an `accept`, it gives up.
+
+A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`.
+
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
