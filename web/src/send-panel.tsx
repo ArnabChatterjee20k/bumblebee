@@ -21,21 +21,26 @@ import {
 } from "./targets";
 import { ChooseButton, errorText } from "./ui";
 
-const about = (target: Target, inServerMode: boolean): string => {
+const about = (target: Target): string => {
   if (target.key === COMPUTER) return "Computer";
   if (target.kind === "everyone") return "All connected devices";
-  if (!target.online) return "Not here right now";
-  return target.recipient || !inServerMode ? "Online" : "Online, direct";
+  return target.online ? "Online" : "Not here right now";
 };
 
 /** Why nothing can be sent right now, and what to do. */
-function awayText({ target }: Choice, removed: boolean): string {
-  if (removed) return `${target.name} was removed from the list. Choose who to send to.`;
-  if (!target.recipient) {
-    return `${target.name} is not here right now. Wait until it’s back, or choose another device.`;
+function awayText({ target }: Choice, removed: boolean, targets: Target[]): string {
+  const { name } = target;
+  if (removed && target.recipient) {
+    return `${name} was removed from the list. Choose who to send to.`;
+  }
+  if (removed) {
+    const isHere = targets.some((t) => t.kind === "device" && t.online && t.name === name);
+    return isHere
+      ? `The connection to ${name} was interrupted. Tap ${name} again to send files there.`
+      : `${name} is no longer connected. Choose who to send to.`;
   }
   const otherWay = target.key === COMPUTER ? "Save it there" : "Through a computer";
-  return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
+  return `${name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
 
 export function SendPanel(props: {
@@ -64,31 +69,23 @@ export function SendPanel(props: {
     present,
     // Files meant for someone who can't be found again must not go to the computer instead.
     earlier ? undefined : defaultTarget(present),
-    session !== null,
   );
   const { choice = null, targets = present, ready = false, removed = false } = current ?? {};
   const target = removed ? undefined : choice?.target;
   // Keep the default too, so that it does not move when someone else arrives, and keep the newest
-  // name and id, to find the same device again when it comes back.
+  // name and id.
   useEffect(() => {
     // Not when something was tapped since this was drawn.
     setChosen((now) => (now === chosen ? choice : now));
-    // A device chosen before the computer listed it can only be remembered from now on.
+    // With its newest name.
     if (chosen && choice && !choice.isDefault && target) rememberChoice(choice);
-  }, [target?.key, target?.name, target?.peerId, choice?.position]);
+  }, [target?.key, target?.name, target?.peerId]);
 
   const isDirect = choice !== null && goesDirectly(choice);
 
   // Once used, the choice of way stays on the screen, also when only one is possible right now.
   const showsWays =
     target?.recipient && (target.peerId || choice?.direct || target.key === waysUsedFor);
-
-  /**
-   * "Online, direct" on the screen is a choice of the way too. While the computer can't be asked it
-   * only means that the device is not listed yet.
-   */
-  const isOnlyDirect = ({ recipient }: Target) =>
-    recipient === null && (session === null || session.reachable);
 
   const pick = (option: Choice) => {
     setChosen(option);
@@ -183,8 +180,7 @@ export function SendPanel(props: {
         aria-describedby={`${id}-${option.key}-about`}
         onChange={() => {
           setPickedInFold(folded.includes(option) ? option.key : null);
-          const position = targets.indexOf(option);
-          pick({ ...choose(option, isOnlyDirect(option)), position });
+          pick(choose(option));
         }}
       />
       <span class={option.online ? "cell" : "cell offline"}>
@@ -195,7 +191,7 @@ export function SendPanel(props: {
           {option.name}
         </span>
         <span class="target-about" id={`${id}-${option.key}-about`}>
-          {about(option, session !== null)}
+          {about(option)}
         </span>
       </span>
     </label>
@@ -281,7 +277,7 @@ export function SendPanel(props: {
         />
       )}
       <p class="away" aria-live="polite">
-        {choice && !ready && awayText(choice, removed)}
+        {choice && !ready && awayText(choice, removed, targets)}
       </p>
       {targets.length > 0 && !removed && (
         <p class="recipient" id={`${id}-recipient`}>

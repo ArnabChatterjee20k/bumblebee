@@ -45,7 +45,9 @@ test("a phone sends a file and a folder directly to another phone", async ({
   expect(download.name).toBe("video.mp4");
   expect(await hashFile(download.path)).toBe(await hashFile(video));
   await expect(phone.transfer("video.mp4")).toContainText("Everything arrived at Ravi’s phone");
-  await expect(question).toContainText("Arrived. Look for it in this phone’s Downloads.");
+  await expect(question).toContainText(
+    "Arrived. If the browser asks about it, choose “Download”. Then look for it in this phone’s Downloads. There may be a number after its name.",
+  );
 
   await phone.chooseFolder(trip);
   const zip = await otherPhone.accept("Goa trip");
@@ -54,7 +56,7 @@ test("a phone sends a file and a folder directly to another phone", async ({
   // Over http, Chrome holds a zip back until the person agrees, and the page can't see the answer.
   const received = otherPhone.transfer("Goa trip");
   await expect(received).toContainText(
-    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”. Then look for it in this phone’s Downloads.",
+    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”, “Download” or “Download anyway”. Then look for it in this phone’s Downloads.",
   );
   await expect(received).not.toContainText("Saved");
   await expect(phone.transfer("Goa trip")).toContainText("Everything arrived at Ravi’s phone");
@@ -199,4 +201,22 @@ test("a device with its own PIN asks for it", async ({ phone, otherPhone, scratc
   await sent.getByRole("button", { name: "Send PIN" }).click();
   const download = await otherPhone.accept("note.txt");
   expect(await hashFile(download.path)).toBe(await hashFile(note));
+});
+
+test("a page whose stored data was deleted says that its PIN is gone", async ({ phone }) => {
+  const settings = await phone.openSettings();
+  await settings.getByLabel("PIN to send to this device directly").fill("7351");
+  await settings.getByRole("button", { name: "Turn on" }).click();
+  await expect(settings.getByRole("button", { name: "Turn off PIN" })).toBeVisible();
+  // Chrome does this by itself when the disk is full.
+  await phone.page.evaluate(() => void indexedDB.deleteDatabase("bumblebee-direct"));
+  await phone.page.reload();
+  const banner = phone.page.getByRole("alert").filter({ hasText: "deleted" });
+  await expect(banner).toContainText("The PIN to send to this device directly is gone");
+  await phone.page.reload();
+  await banner.getByRole("button", { name: "OK" }).click();
+  await expect(banner).toHaveCount(0);
+  await phone.page.reload();
+  await phone.isReady();
+  await expect(banner).toHaveCount(0);
 });

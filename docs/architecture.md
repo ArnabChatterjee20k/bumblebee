@@ -61,6 +61,11 @@ chosen over the newer private file system because it works on plain http, which 
 `http://192.168.…`. The stored pieces are themselves the record of what arrived, so data and progress can't disagree. The
 cost: for a moment, a received file needs space twice, in the browser and in the downloads.
 
+**A mark in a cookie says what was stored.** When the disk is full, Chrome deletes the page's database, and with it the PIN for direct
+transfers, without a word. So the page notes in localStorage and in a cookie that there was a PIN or a connected device, never which, and
+says so when it is gone. Both, because Chrome also empties localStorage when it starts on a full disk, and Safari keeps such cookies for
+a week. The server gets this cookie too and has no use for it.
+
 **No STUN and no TURN.** These servers help devices in different networks connect. We don't want files to leave the local
 network, so there are none, and no outside company learns that you are sending something. The cost: if the two devices
 can't reach each other, as in guest Wi-Fi that separates its users, direct mode doesn't work.
@@ -72,8 +77,10 @@ through a computer is the faster way, with 37 to 39 MB/s.
 
 **A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
 happen to be there, and tries are limited. A device that connected while there was no PIN is out as soon
-as there is one, until it has entered it, so that one evening without a PIN among strangers doesn't leave the door open. Direct mode is always encrypted by the browser. Both people can compare a
-six-digit number to be sure nobody sits in between, not even the server that introduced them.
+as there is one, until it has entered it, so that one evening without a PIN among strangers doesn't leave the door open. Direct mode
+is always encrypted by the browser. Both people can compare a six-digit number and so notice others in between. It can't protect
+from the computer that delivers the page, or on plain http from someone who controls the network: a changed page can show any
+number. So that computer has to be one they trust.
 
 ## Where things are
 

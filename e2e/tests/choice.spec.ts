@@ -7,7 +7,7 @@ test.use({ connectionLossExpected: true });
 
 const chooseFiles = ({ page }: Device) => page.getByRole("button", { name: "Choose files" });
 
-test("files for a device that left go to nobody else, and to it once it is back", async ({
+test("files for a device that left go to nobody until someone is chosen again", async ({
   start,
   newDevice,
   scratch,
@@ -33,13 +33,21 @@ test("files for a device that left go to nobody else, and to it once it is back"
   await expect(chooseFiles(cem)).toBeDisabled();
   await chooser.setFiles(letter);
   await expect(cem.page.getByRole("alert")).toContainText("Nothing was sent");
-  await expect(cem.page.getByText("Bob is not here right now.")).toBeVisible();
-  await expect(cem.page.getByRole("radio", { name: "Bob" })).toBeChecked();
+  await expect(
+    cem.page.getByText("Bob is no longer connected. Choose who to send to."),
+  ).toBeVisible();
   await expect(cem.transfer("letter.txt")).toHaveCount(0);
 
+  // Someone called Bob is there. Nothing shows that it is the same device, so the page asks.
   await bob.page.goto(address);
-  await expect(chooseFiles(cem)).toBeEnabled();
-  await expect(cem.page.getByRole("radio", { name: "Bob" })).toBeChecked();
+  const newBob = cem.page.getByRole("radio", { name: "Bob" });
+  await expect(
+    cem.page.getByText("The connection to Bob was interrupted. Tap Bob again to send files there."),
+  ).toBeVisible();
+  await expect(cem.page.getByText("no longer connected")).toHaveCount(0);
+  await expect(newBob).not.toBeChecked();
+  await expect(chooseFiles(cem)).toBeDisabled();
+  await newBob.check();
   await cem.chooseFiles(letter);
   const { path } = await bob.accept("letter.txt");
   expect(await hashFile(path)).toBe(await hashFile(letter));
@@ -165,6 +173,25 @@ test("a device chosen before the computer listed it is still chosen after a relo
   await expect(through).toBeChecked();
   await pc.page.reload();
   await expect(radio).toBeChecked();
+});
+
+test("after a reload nothing can be sent until the computer has answered", async ({
+  phone,
+  otherPhone,
+}) => {
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.page.route("**/api/state", (route) => route.abort());
+  let introductions = 0;
+  phone.page.on("websocket", () => introductions++);
+  await phone.page.reload();
+  await expect(phone.page.getByText("Looking for office-pc…")).toBeVisible();
+  await phone.page.waitForTimeout(2000); // the computer is asked again meanwhile
+  await expect(chooseFiles(phone)).toHaveCount(0);
+  expect(introductions).toBe(0);
+
+  await phone.page.unroute("**/api/state");
+  await expect(phone.page.getByRole("radio", { name: "Through a computer" })).toBeChecked();
+  await expect(chooseFiles(phone)).toBeEnabled();
 });
 
 test("after a reload a choice that can't be found again never becomes the computer", async ({
