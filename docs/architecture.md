@@ -34,6 +34,14 @@ goes on. The page has to ask for the files again because a browser forgets them 
 **The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
 pieces themselves. A file gets its final name only when it is complete.
 
+**The PIN and the connected devices belong to the computer, not to the save folder.** They are in `computer.db` in the settings
+folder of the person who runs it (`BUMBLEBEE_CONFIG_DIR` changes it), readable only for them. So choosing another folder
+disconnects nobody, and two bumblebees side by side share one PIN. Each of them asks that file again every time, because the
+other may have changed it. Only transfers are in the save folder. A removed device leaves its id in `computer.db`, so that a bumblebee that
+was not running, or runs next to it, can clean up. Earlier versions kept all of it in each save folder; it moves the first time
+such a folder is used, and the first one decides the PIN. When the settings folder can't be used, say for a service that may
+only write to its save folder, it stays there.
+
 **Written down first, then done.** Data is on the disk before the records say it arrived, and the name a file will get is in the
 records before the file takes it. So a crash or a power cut at any moment leaves something the next start can finish, and one
 function finishes files in every case: when they arrive, when a sender comes back, and at the start. A file that can't be
