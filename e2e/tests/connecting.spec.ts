@@ -1,4 +1,5 @@
-import { hashFile, makeFile } from "../support/files";
+import { join } from "node:path";
+import { contentsOf, hashFile, makeFile } from "../support/files";
 import { COMPUTER, expect, PIN, test } from "../support/test";
 
 test("a wrong PIN is refused in words, the right one works", async ({ server, newDevice }) => {
@@ -165,6 +166,25 @@ test("no address is offered that only works on this computer", async ({
   // The owner's page knows a good one.
   await pc.page.getByRole("button", { name: "Add device" }).click();
   await expect(pc.page.getByRole("dialog").getByRole("img")).toBeVisible();
+});
+
+test("another save folder disconnects nobody", async ({ start, saveDir, scratch, newDevice }) => {
+  const options = ["--no-qr", "--no-discovery"];
+  const before = await start("serve", "--dir", saveDir, "--port", "0", ...options);
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(before.joinLink);
+  await phone.isReady();
+  await phone.leave();
+  await before.kill();
+
+  const other = join(scratch, "other");
+  const port = String(before.port);
+  const after = await start("serve", "--dir", other, "--port", port, ...options);
+  await phone.page.goto(after.address);
+  await phone.isReady();
+  await phone.chooseFiles(await makeFile(scratch, "note.txt", 12));
+  await expect(phone.page.getByRole("listitem")).toContainText("Saved on");
+  expect(Object.keys(await contentsOf(other))).toEqual(["note.txt"]);
 });
 
 test("a PIN may have letters", async ({ start, saveDir, newDevice }) => {
