@@ -42,14 +42,23 @@ function commonName(userAgent: string): string {
   return kind === "Device" ? "device" : "computer";
 }
 
+// An iPad says that it is a Mac, but no Mac has a touch screen.
+const isIpad = (userAgent: string, touchPoints: number) =>
+  /iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
+
+/** A phone or a tablet. They turn the screen off, and stop pages that are out of sight. */
+export const isHandheld = (
+  userAgent = navigator.userAgent,
+  touchPoints = navigator.maxTouchPoints,
+): boolean => /Android|iPhone/.test(userAgent) || isIpad(userAgent, touchPoints);
+
 /** Where people find what the browser downloaded. */
 export function downloadsPlace(
   userAgent = navigator.userAgent,
   touchPoints = navigator.maxTouchPoints,
 ): string {
-  // An iPad says that it is a Mac, but no Mac has a touch screen.
-  const isIpad = /iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
-  if (isIpad || /iPhone/.test(userAgent)) return "Downloads in the Files app";
+  if (isIpad(userAgent, touchPoints) || /iPhone/.test(userAgent))
+    return "Downloads in the Files app";
   return `this ${commonName(userAgent)}’s Downloads`;
 }
 
