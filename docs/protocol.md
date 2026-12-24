@@ -32,6 +32,7 @@ another; see [below](#handing-files-to-a-running-server).
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
   whole upload or download takes does not matter, and a download may pause. An answer with a
   file or zip ends its connection, and counts as downloaded when the browser has closed it.
+- A request may have a body of 16 KiB, the list of files 64 MiB and the pieces of files 9 MiB. More is `invalid`.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
