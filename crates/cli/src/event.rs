@@ -14,6 +14,8 @@ pub enum Event {
         to: Option<String>,
         /// The name in the save folder, when it had to be another one.
         saved_as: Option<String>,
+        /// Files that arrived but could not be saved.
+        problems: u64,
     },
     Downloaded {
         transfer: String,
@@ -45,14 +47,19 @@ impl fmt::Display for Event {
                 what,
                 to,
                 saved_as,
+                problems,
             } => {
                 write!(f, "{} sent {}", tidy(by), tidy(what))?;
                 if let Some(to) = to {
                     write!(f, " for {}", tidy(to))?;
                 }
-                match saved_as {
-                    Some(name) => write!(f, ", saved as {}", tidy(name)),
-                    None => Ok(()),
+                if let Some(name) = saved_as {
+                    write!(f, ", saved as {}", tidy(name))?;
+                }
+                match problems {
+                    0 => Ok(()),
+                    1 => f.write_str(", but 1 file could not be saved. The page says why"),
+                    n => write!(f, ", but {n} files could not be saved. The page says why"),
                 }
             }
             Event::Downloaded { by, what, .. } => {
