@@ -463,6 +463,40 @@ test("a sender that leaves before the answer", async () => {
   await reaches(sending, "failed");
 });
 
+const TB = 1024 ** 4;
+const claims = (count: number, size: number): Offer => ({
+  type: "offer",
+  device: DEVICE,
+  transfer: "a".repeat(64),
+  label: "claims",
+  files: Array.from({ length: count }, (_, i) => ({ path: `${i}`, size, modified: 1 })),
+});
+
+test("an offer with invented sizes costs nothing and can't be accepted", async () => {
+  const receiving = receive(claims(100, 10 * TB));
+  const [link] = FakeLink.pair();
+  const before = process.memoryUsage().heapUsed;
+  receiving.ask(new ControlStream(link));
+  await store.transfer(receiving.id);
+  await pause(50);
+  expect(process.memoryUsage().heapUsed - before).toBeLessThan(500_000_000);
+  expect(receiving.snapshot).toMatchObject({ status: "waiting", transferred: 0 });
+  await receiving.accept();
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/too much to send at once/);
+  expect(link.controlSent.join()).toMatch(/cancel/);
+});
+
+test("a file of 100 GB can be accepted", async () => {
+  const receiving = receive(claims(1, 100e9));
+  const [link, other] = FakeLink.pair();
+  const sender = new ControlStream(other);
+  receiving.ask(new ControlStream(link));
+  await receiving.accept();
+  const accept = await sender.next();
+  expect(accept?.type === "accept" && accept.missing[0]?.[1].length).toBe(11_921);
+});
+
 test("at most 64 MiB are on their way without being stored", async () => {
   const chunk = new Blob([noise(CHUNK_SIZE)]);
   const big = new File(Array(12).fill(chunk), "big");
