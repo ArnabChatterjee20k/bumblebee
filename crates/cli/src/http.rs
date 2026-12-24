@@ -1221,8 +1221,10 @@ mod tests {
         let hold = lock(&server.arrived);
         let answer = tokio::spawn(receive(
             State(server.clone()),
-            Paired(tablet),
-            Path(id.clone()),
+            SendingPart {
+                me: tablet,
+                id: id.clone(),
+            },
             Body(frames.into()),
         ));
         while !server.store.transfer(&id).unwrap().complete {
