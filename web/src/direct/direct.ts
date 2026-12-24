@@ -5,6 +5,7 @@ import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
+import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
 import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
 import { PinGuard } from "./pin-guard";
@@ -39,12 +40,15 @@ const VANISHING =
   "Several offers disappeared before you could answer. The connection may be bad, or someone may be trying to get between your devices. Compare the check number before you accept.";
 const TOO_MANY =
   "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don’t expect. Sending through a computer still works.";
+const UNREADABLE =
+  "This browser can’t read what this page has stored here, perhaps because the disk is full. Free some space. Until then, no files can be sent directly to or from this device.";
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 /** Time for a device to say that it knows a key. */
 const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
+const READ_AGAIN_AFTER = 1000;
 const DISTRUST_FOR = 60_000;
 const OTHERS_FIRST = 1000;
 const OFFER_TIMEOUT = 20_000;
@@ -83,6 +87,10 @@ export class DirectMode extends Observable implements Direct {
   private readonly pinGuard = new PinGuard();
   private readonly tryGuard = new TryGuard();
   private readonly wakeLock = new WakeLock();
+  private readonly keptMark: KeptMark;
+  private lost: Kept = { pin: false, paired: false };
+  private isUnreadable = false;
+  private readAgain: ReturnType<typeof setTimeout> | undefined;
   private rooms: string[] = [];
   /** Only tabs of this browser know it, so whoever is in it is this device. */
   private ownRoom = randomId();
@@ -96,6 +104,8 @@ export class DirectMode extends Observable implements Direct {
     private readonly downloadFile: Download = download,
   ) {
     super();
+    this.keptMark = new KeptMark(`${store.name}.kept`);
+    store.onClosed = () => this.readStored().catch(() => {});
   }
 
   get state(): DirectState {
@@ -109,7 +119,8 @@ export class DirectMode extends Observable implements Direct {
         paired: rooms.some((room) => this.rooms.includes(room)),
       })),
       transfers: this.transfers.map((transfer) => transfer.snapshot),
-      warning: this.takesNoMore ? TOO_MANY : this.tryGuard.isSuspicious ? VANISHING : null,
+      warning: this.warning,
+      lost: lostText(this.lost),
     };
   }
 
@@ -124,7 +135,8 @@ export class DirectMode extends Observable implements Direct {
     document.addEventListener("visibilitychange", this.onWake);
     this.store
       .cleanUp()
-      .then(() => this.loadRooms())
+      .catch(() => {}) // on a full disk nothing can be written, but still be read
+      .then(() => this.readStored())
       .catch(() => {}) // without storage, devices nearby still work
       .finally(() => {
         if (this.look !== undefined) this.introducer.connect();
@@ -133,6 +145,7 @@ export class DirectMode extends Observable implements Direct {
 
   stop(): void {
     clearInterval(this.look);
+    clearTimeout(this.readAgain);
     this.look = undefined;
     this.tabs?.close();
     removeEventListener("online", this.onWake);
@@ -147,8 +160,20 @@ export class DirectMode extends Observable implements Direct {
     this.introducer.greet();
   }
 
-  setReceivePin(pin: string | null): Promise<void> {
-    return this.store.setSetting("pin", pin);
+  async setReceivePin(pin: string | null): Promise<void> {
+    await saved(this.store.setSetting("pin", pin));
+    this.keptMark.set({ pin: pin !== null });
+    await this.lookForLoss();
+  }
+
+  confirmLost(): void {
+    const kept = this.keptMark.get();
+    this.keptMark.set({
+      pin: kept.pin && !this.lost.pin,
+      paired: kept.paired && !this.lost.paired,
+    });
+    this.lost = { pin: false, paired: false };
+    this.changed();
   }
 
   getReceivePin(): Promise<string | null> {
@@ -176,7 +201,7 @@ export class DirectMode extends Observable implements Direct {
   async useLink(room: string): Promise<void> {
     if (!/^[\w-]{16,128}$/.test(room)) throw new Error("This link does not work. Make a new one.");
     if (!this.rooms.includes(room)) {
-      await this.store.putRoom({ room, created: Date.now(), used: false });
+      await saved(this.store.putRoom({ room, created: Date.now(), used: false }));
       await this.loadRooms();
     }
     this.introducer.greet();
@@ -184,7 +209,8 @@ export class DirectMode extends Observable implements Direct {
 
   async unpair(peerId: string): Promise<void> {
     const shared = this.peer(peerId)?.rooms ?? [];
-    await this.store.deleteRooms(shared);
+    await saved(this.store.deleteRooms(shared));
+    if (!(await this.isPaired())) this.keptMark.set({ paired: false });
     await this.loadRooms();
     this.introducer.greet();
   }
@@ -531,7 +557,10 @@ export class DirectMode extends Observable implements Direct {
 
   private async checkPin(names: string[], control: ControlStream): Promise<boolean> {
     const pin = await this.getReceivePin();
-    if (pin === null) return true;
+    if (pin === null) {
+      this.lookForLoss().catch(() => {});
+      return true;
+    }
     let wrong = false;
     while (!this.pinGuard.isBlocked(names)) {
       control.send({ type: "pinNeeded", wrong });
@@ -611,8 +640,50 @@ export class DirectMode extends Observable implements Direct {
   private async markUsed(met: Set<string>): Promise<void> {
     if (met.size === 0) return;
     for (const room of await this.store.rooms()) {
-      if (!room.used && met.has(room.room)) await this.store.putRoom({ ...room, used: true });
+      if (room.used || !met.has(room.room)) continue;
+      await this.store.putRoom({ ...room, used: true });
+      this.keptMark.set({ paired: true });
+      await this.lookForLoss();
     }
+  }
+
+  private async isPaired(): Promise<boolean> {
+    return (await this.store.rooms()).some(({ used }) => used);
+  }
+
+  /** Compares what is stored with what should be. */
+  private async lookForLoss(): Promise<void> {
+    const pin = (await this.getReceivePin()) !== null;
+    const paired = await this.isPaired();
+    const before = this.keptMark.get();
+    const kept = { pin: before.pin || pin, paired: before.paired || paired };
+    this.keptMark.set(kept);
+    this.lost = { pin: kept.pin && !pin, paired: kept.paired && !paired };
+    this.changed();
+  }
+
+  /** Tries until it works: on a full disk, or while the browser deletes it, it can't be opened. */
+  private async readStored(): Promise<void> {
+    clearTimeout(this.readAgain);
+    try {
+      await this.lookForLoss();
+      this.isUnreadable = false;
+    } catch {
+      this.isUnreadable = true;
+      if (this.look === undefined) return;
+      this.readAgain = setTimeout(() => this.readStored().catch(() => {}), READ_AGAIN_AFTER);
+      return;
+    } finally {
+      this.changed();
+    }
+    await this.loadRooms();
+    this.introducer.greet();
+  }
+
+  private get warning(): string | null {
+    if (this.isUnreadable) return UNREADABLE;
+    if (this.takesNoMore) return TOO_MANY;
+    return this.tryGuard.isSuspicious ? VANISHING : null;
   }
 
   private peer(id: string): IntroducedPeer | undefined {
@@ -682,6 +753,15 @@ export class DirectMode extends Observable implements Direct {
 
   private readonly onPageHide = () => this.dropConnections();
 }
+
+/** What the person set up, not files. */
+const saved = (writing: Promise<void>): Promise<void> =>
+  writing.catch((cause) => {
+    throw new Error(
+      "This could not be saved. The disk of this device may be full: free some up and try again.",
+      { cause },
+    );
+  });
 
 /** The same for every try. Not a secret: everyone who was sent these files knows it. */
 const transferName = ({ device, transfer }: Offer) => `${device}-${transfer}`;
