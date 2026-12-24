@@ -62,14 +62,15 @@ impl Server {
         Self::launch(arguments, |_| {})
     }
 
-    fn launch(arguments: &[&str], change: impl FnOnce(&mut Command)) -> Self {
+    pub fn launch(arguments: &[&str], change: impl FnOnce(&mut Command)) -> Self {
         let quiet: &[&str] = match arguments[0] {
             "introduce" => &["--port", "0"],
             _ => &["--port", "0", "--no-discovery", "--no-qr"],
         };
         let mut command = command(&[arguments, quiet].concat());
+        command.stderr(Stdio::inherit());
         change(&mut command);
-        let mut child = command.stderr(Stdio::inherit()).spawn().unwrap();
+        let mut child = command.spawn().unwrap();
         let (sender, later) = mpsc::channel();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         std::thread::spawn(move || {
