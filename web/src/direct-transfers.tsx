@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import { afterDownload, keepHint } from "./device-name";
+import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import { percent } from "./format";
 import { stayHint } from "./standstill";
@@ -17,7 +17,7 @@ const chosenFolders = new Map<string, string>();
 
 /** Said early, because the browser asks as soon as everything is here. */
 const keepHintFor = (transfer: DirectTransfer) =>
-  transfer.savedTo === "downloads" ? (keepHint(transfer) ?? "") : "";
+  transfer.savedTo === "downloads" ? (shortKeepHint(transfer) ?? "") : "";
 
 /** Only a chosen folder is sure to have it. What a browser does with a download can't be seen. */
 function arrivedAt(transfer: DirectTransfer): string {
@@ -180,8 +180,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
         <p class="check-number">
           <strong>{checkNumber.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</strong>
           <span>
-            {peer.name} should show the same number. If the network or the computer running
-            bumblebee is not yours, compare them before{" "}
+            {peer.name} should show the same number. If you want to check, compare them before{" "}
             {sending ? `${peer.name} accepts` : "you accept"}. If they differ, someone may be in
             between: press {sending ? "Cancel" : "Decline"}.
           </span>

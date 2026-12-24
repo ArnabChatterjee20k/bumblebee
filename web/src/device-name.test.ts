@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { cleanName, downloadsPlace, freeName, rightAnswer } from "./device-name";
+import { cleanName, downloadsPlace, freeName, rightAnswer, shortKeepHint } from "./device-name";
 
 test.each([
   ["Mozilla/5.0 (Linux; Android 14) Mobile", "this phone’s Downloads"],
@@ -41,4 +41,14 @@ test("the page names the answers to what Chrome may ask, and only then", () => {
   expect(rightAnswer(["Goa trip.zip"], pc, false)).toBe("“Keep”");
   expect(rightAnswer(["Goa trip.zip"], pc, true)).toBe(null);
   expect(rightAnswer(["Goa trip.zip"], firefox, false)).toBe(null);
+});
+
+test("a file on its way says in short what to choose", () => {
+  const phone = "Mozilla/5.0 (Linux; Android 14) Chrome/149.0 Mobile Safari/537.36";
+  const hint = (label: string, files = 1, isSecure = false) =>
+    shortKeepHint({ label, files }, phone, isSecure);
+  expect(hint("game.apk")).toBe("If the browser asks, choose “Keep” or “Download”.");
+  expect(hint("Goa trip", 3)).toBe("If the browser asks, choose “Keep” or “Download”.");
+  expect(hint("film.mp4")).toBe("If the browser asks, choose “Download”.");
+  expect(shortKeepHint({ label: "film.mp4", files: 1 }, "Firefox/140.0", false)).toBe(null);
 });
