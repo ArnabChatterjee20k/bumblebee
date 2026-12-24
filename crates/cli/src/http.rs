@@ -1133,7 +1133,7 @@ mod tests {
 
     /// A device and an upload of one small file from it.
     fn upload(server: &Server) -> (Device, String) {
-        let (tablet, _) = server.store.add_device("tablet", false).unwrap();
+        let (tablet, _) = server.computer.add_device("tablet", false).unwrap();
         let film = FileMeta {
             path: "film.mp4".into(),
             size: 4,
@@ -1155,7 +1155,8 @@ mod tests {
             tls: false,
             discovery: None,
         };
-        Server::new(Store::open(folder).unwrap(), options).unwrap()
+        let computer = Computer::open(&folder.join("settings")).unwrap();
+        Server::new(Store::open(folder).unwrap(), computer, options).unwrap()
     }
 
     #[tokio::test(flavor = "multi_thread")]
