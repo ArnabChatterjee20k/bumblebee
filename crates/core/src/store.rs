@@ -2,6 +2,7 @@ mod saving;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,6 +29,8 @@ pub struct Store {
     parts: RwLock<()>,
     /// The disk, or the system, refuses names that Windows does.
     windows_names: bool,
+    /// The save folder was missing or locked when something was to be saved.
+    save_failed: AtomicBool,
     _lock: File,
 }
 
@@ -166,6 +169,7 @@ impl Store {
         let store = Self {
             db: Mutex::new(db),
             parts: RwLock::new(()),
+            save_failed: AtomicBool::new(false),
             windows_names: cfg!(windows) || !allows_any_name(&state_dir),
             save_dir,
             state_dir,

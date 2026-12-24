@@ -12,13 +12,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Store, path_text};
 use crate::chunk::{self, CHUNK_SIZE, Frame};
-use crate::{Error, Result, paths};
+use crate::{Error, Result, paths, secret};
 
 /// Waiting for a disk one by one is slow; together, many small files share a wait.
 const PARALLEL_SYNCS: usize = 16;
@@ -177,7 +178,7 @@ impl Store {
             let interrupted = interrupted.contains(&file.index);
             match self.save_file(&db, transfer, file, &folder, name, interrupted) {
                 Ok(location) => saved.push((file.index, location)),
-                Err(Error::Io(error)) if self.is_reachable() => {
+                Err(Error::Io(error)) if self.folder_problem().is_none() => {
                     self.remove_empty_folders(&folder);
                     problems.push((file.index, problem(&error)));
                 }
@@ -461,20 +462,49 @@ impl Store {
         Ok(())
     }
 
-    fn is_reachable(&self) -> bool {
-        self.state_dir.join("incoming").is_dir()
+    /// What keeps every file from being saved, as long as it does: `SaveFolderMissing` or
+    /// `SaveFolderLocked`. Only looks after something could not be saved.
+    pub fn save_problem(&self) -> Option<Error> {
+        if !self.save_failed.load(Relaxed) {
+            return None;
+        }
+        let problem = self.folder_problem();
+        self.save_failed.store(problem.is_some(), Relaxed);
+        problem
     }
 
-    /// Without the save folder everything fails in some way; say that instead.
-    pub(super) fn explain(&self, error: Error) -> Error {
-        if matches!(error, Error::Io(_) | Error::Database(_)) && !self.is_reachable() {
+    fn folder_problem(&self) -> Option<Error> {
+        let incoming = self.state_dir.join("incoming");
+        if !incoming.is_dir() {
             let name = self
                 .save_dir
                 .file_name()
                 .unwrap_or(self.save_dir.as_os_str());
-            return Error::SaveFolderMissing(name.to_string_lossy().into_owned());
+            return Some(Error::SaveFolderMissing(
+                name.to_string_lossy().into_owned(),
+            ));
         }
-        error
+        let is_locked = |folder: &Path| {
+            let path = folder.join(format!(".bumblebee-{}", secret::id()));
+            let tried = File::create(&path);
+            let _ = fs::remove_file(path);
+            tried.is_err_and(|e| is_refused(&e))
+        };
+        (is_locked(&self.save_dir) || is_locked(&incoming)).then_some(Error::SaveFolderLocked)
+    }
+
+    /// When the save folder is missing or locked, everything fails in some way; say that instead.
+    pub(super) fn explain(&self, error: Error) -> Error {
+        if !matches!(error, Error::Io(_) | Error::Database(_)) {
+            return error;
+        }
+        match self.folder_problem() {
+            Some(problem) => {
+                self.save_failed.store(true, Relaxed);
+                problem
+            }
+            None => error,
+        }
     }
 }
 
@@ -532,19 +562,24 @@ fn is_empty_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
 }
 
+fn is_refused(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+    )
+}
+
 /// Why a file could not be saved, for the person who sent it.
 fn problem(error: &io::Error) -> String {
     match error.kind() {
         ErrorKind::AlreadyExists | ErrorKind::NotADirectory => {
             "Another file has the name of its folder.".into()
         }
-        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
-            "The computer does not allow saving it there.".into()
-        }
+        _ if is_refused(error) => "The computer does not allow saving it there.".into(),
         ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
             "The computer’s disk does not allow this name.".into()
         }
-        _ => format!("The computer could not save it: {error}."),
+        _ => "The computer could not save it.".into(),
     }
 }
 

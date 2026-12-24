@@ -164,6 +164,7 @@ test("sending goes on by itself after the computer lost power", async ({
 });
 
 test("a folder is saved once the drive with the save folder is back", async ({
+  pc,
   phone,
   saveDir,
   scratch,
@@ -187,11 +188,14 @@ test("a folder is saved once the drive with the save folder is back", async ({
   const card = phone.transfer("docs");
   await expect(card).toContainText("can’t be reached. If it is on a drive, connect it again.");
   await expect(card).toContainText("Sending goes on by itself");
+  const told = pc.page.getByText(`Can’t reach the save folder ${saveDir}`);
+  await expect(told).toBeVisible();
   for (let i = 0; i < 2; i++) await phone.page.waitForResponse(/\/api\/state$/);
   expect(asked).toBeLessThan(15);
 
   await rename(elsewhere, saveDir);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  await expect(told).toHaveCount(0);
   expect(await contentsOf(saveDir)).toEqual(inFolder("docs", await contentsOf(folder)));
 });
 
@@ -321,6 +325,21 @@ test("stopping a file that is still arriving asks first", async ({ pc, phone, sc
   await card.getByRole("button", { name: "Cancel" }).click();
   await card.getByRole("button", { name: "Stop receiving?" }).click();
   await expect(card).toHaveCount(0);
+});
+
+test("a phone that was disconnected learns that its files wait", async ({ pc, phone, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await pc.forgetOther();
+  const why = `You were disconnected from ${COMPUTER}. Connect again and “film.mp4” goes on.`;
+  await expect(phone.page.getByText(why)).toBeVisible();
+  await phone.goOnline();
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
 });
 
 test.describe("on a phone that falls asleep", () => {

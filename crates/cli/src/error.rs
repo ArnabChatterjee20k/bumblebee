@@ -28,6 +28,10 @@ impl<E: Into<bumblebee_core::Error>> From<E> for ApiError {
     }
 }
 
+fn answer(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, Json(json!({"code": code, "message": message}))).into_response()
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         use bumblebee_core::Error;
@@ -64,17 +68,25 @@ impl IntoResponse for ApiError {
                     Error::SaveFolderMissing(_) => {
                         (StatusCode::SERVICE_UNAVAILABLE, "save_folder_missing")
                     }
+                    Error::SaveFolderLocked => {
+                        (StatusCode::SERVICE_UNAVAILABLE, "save_folder_locked")
+                    }
                     Error::DiskFull => (StatusCode::INSUFFICIENT_STORAGE, "disk_full"),
                     _ => {
+                        // The details are for whoever runs it, not for other devices.
                         eprintln!("Something went wrong: {error}");
-                        (StatusCode::INTERNAL_SERVER_ERROR, "internal")
+                        let message = "Something went wrong on the computer.";
+                        return answer(StatusCode::INTERNAL_SERVER_ERROR, "internal", message);
                     }
                 };
+                if status == StatusCode::SERVICE_UNAVAILABLE {
+                    // It has to be fixed on this computer.
+                    eprintln!("{error}");
+                }
                 (status, code, error.to_string())
             }
         };
-        let mut response =
-            (status, Json(json!({"code": code, "message": message}))).into_response();
+        let mut response = answer(status, code, &message);
         if let ApiError::TooManyAttempts { retry_after } = self {
             response
                 .headers_mut()

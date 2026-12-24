@@ -142,6 +142,18 @@ test("after the sender reloads its page, the receiver need not accept again", as
   expect(sessionStorage.getItem("bumblebee-sending")).toBe("[]");
 });
 
+test("a sender that can't prove who it is has to be accepted again", async () => {
+  // The device id and the files are the same, only the key is missing.
+  const { tablet, reloaded } = await reloadWhileSending(() =>
+    sessionStorage.setItem("bumblebee-sending", "[]"),
+  );
+  await eventually(() => tablet.is("waiting"));
+  await pause(50);
+  tablet.is("waiting");
+  reloaded.is("waiting");
+  expect(downloads).toEqual([]);
+});
+
 test("what the receiver cancelled while the sender reloaded is asked again", async () => {
   const { tablet, reloaded } = await reloadWhileSending(({ device, first }) =>
     device.cancel(first().id),
