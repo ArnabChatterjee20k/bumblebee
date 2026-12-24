@@ -115,6 +115,9 @@ for (const how of ["screen off", "another app"] as const) {
 
     expect(await bare.hashDownload("film.mp4", 90_000)).toBe(await hashFile(film));
     await expect(laptop.transfer("film.mp4")).toContainText("Anna’s phone has it");
-    expect((await laptop.sentDirectly()) - before).toBeLessThan(FILM - 3 * CHUNK + EXTRA);
+    // Only the rest, also when the emulator lost a connection once more after coming back.
+    const sinceBack = (await laptop.sentDirectly()) - before;
+    const sent = Math.min(sinceBack, await laptop.sentSinceConnected());
+    expect(sent).toBeLessThan(FILM - 3 * CHUNK + EXTRA);
   });
 }

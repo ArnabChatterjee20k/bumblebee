@@ -83,6 +83,10 @@ export class Device {
     return this.page.evaluate(() => window.sentDirectly);
   }
 
+  sentSinceConnected(): Promise<number> {
+    return this.page.evaluate(() => window.sentSinceConnected);
+  }
+
   /** Taps something that makes the browser download, and gives name and place of the file. */
   async download(tap: Locator, timeout = 40_000): Promise<{ name: string; path: string }> {
     const downloading = this.page.waitForEvent("download", { timeout });
