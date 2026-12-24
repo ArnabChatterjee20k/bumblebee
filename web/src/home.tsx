@@ -11,6 +11,7 @@ import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
 import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
+import { useScreenOn } from "./screen-on";
 import { SendPanel } from "./send-panel";
 import {
   arrivingStatus,
@@ -23,6 +24,7 @@ import {
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
+import { useStandstill } from "./standstill";
 import { listTargets, ownName, type Target } from "./targets";
 import { errorText } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
@@ -61,6 +63,18 @@ export function Home(props: {
     addEventListener("beforeunload", warn);
     return () => removeEventListener("beforeunload", warn);
   }, [isSending]);
+
+  const isRunning =
+    session?.uploads.some((upload) => upload.active) ||
+    direct.state.transfers.some(
+      (transfer) =>
+        directActive(transfer) && !["waiting", "pinNeeded", "paused"].includes(transfer.status),
+    );
+  const transferred = () =>
+    sum(session?.uploads.map((upload) => upload.transferred) ?? []) +
+    sum(direct.state.transfers.map((transfer) => transfer.transferred));
+  useScreenOn(isRunning ?? false, transferred);
+  useStandstill(isRunning ?? false, transferred);
 
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
   const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
@@ -109,6 +123,11 @@ export function Home(props: {
       {session && !session.reachable && (
         <p class="banner" role="alert">
           Can’t reach {session.state?.computer}. Trying again…
+        </p>
+      )}
+      {direct.state.warning && (
+        <p class="banner" role="alert">
+          {direct.state.warning}
         </p>
       )}
       {session?.reachable && session.state?.saveProblem && (
@@ -164,6 +183,8 @@ export function Home(props: {
     </>
   );
 }
+
+const sum = (numbers: number[]) => numbers.reduce((total, number) => total + number, 0);
 
 /** More accepted files than these would push everything else off the screen. */
 const ACCEPTED_SHOWN = 3;

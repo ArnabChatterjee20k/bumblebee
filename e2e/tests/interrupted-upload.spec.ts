@@ -283,14 +283,13 @@ test("a folder is saved once the drive with the save folder is back", async ({
     if (/\/api\/transfers(\/[^/]+)?$/.test(request.url())) asked++;
   });
   const elsewhere = `${saveDir}-elsewhere`;
-  await phone.page.route(
-    "**/chunks",
-    async (route) => {
-      await rename(saveDir, elsewhere);
-      await route.continue();
-    },
-    { times: 1 },
-  );
+  let driveIsThere = true;
+  // Not `times: 1`: a request of the page got lost once while Playwright stopped intercepting.
+  await phone.page.route("**/chunks", async (route) => {
+    if (driveIsThere) await rename(saveDir, elsewhere);
+    driveIsThere = false;
+    await route.continue();
+  });
   await phone.chooseFolder(folder);
   const card = phone.transfer("docs");
   await expect(card).toContainText("can’t be reached. If it is on a drive, connect it again.");
@@ -447,6 +446,72 @@ test("a phone that was disconnected learns that its files wait", async ({ pc, ph
   await phone.page.getByLabel("PIN").fill(PIN);
   await phone.page.getByRole("button", { name: "Connect" }).click();
   await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+});
+
+test("a phone is told to stay on, and that sending stood still while it was away", async ({
+  phone,
+  scratch,
+}) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText("Keep the screen on and this page in front.");
+  // It keeps the screen of an Android phone on. Over http nothing else can.
+  const plays = () =>
+    phone.page.evaluate(() => {
+      const video = document.querySelector("video");
+      return video !== null && !video.paused && video.currentTime > 0;
+    });
+  await expect.poll(plays).toBe(true);
+  await isHalfWay(stored);
+
+  const setHidden = (hidden: boolean) =>
+    phone.page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  // Android cuts the network of a page that is out of sight.
+  await setHidden(true);
+  await phone.goOffline();
+  await phone.page.waitForTimeout(8000);
+  await phone.slowDown(SLOW);
+  await setHidden(false);
+  await expect(card).toContainText(
+    "It stood still while the screen was off or another app was open. It goes on now.",
+  );
+  await phone.goOnline();
+  await expect(card).toContainText("Saved on", { timeout: 60_000 });
+  await expect(phone.page.locator("video")).toHaveCount(0);
+});
+
+test("the screen of a phone may turn off when nothing has moved for two minutes", async ({
+  phone,
+  scratch,
+}) => {
+  test.slow();
+  const { page } = phone;
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
+  await isHalfWay(stored);
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  await phone.goOffline();
+  await page.clock.install();
+  await page.clock.fastForward(60_000);
+  await page.waitForTimeout(2000);
+  await expect(video).toHaveCount(1);
+  // More than another minute, because the page's own clock starts anew here.
+  await page.clock.fastForward(120_000);
+  await expect(video).toHaveCount(0);
+  await expect(phone.transfer("film.mp4").getByRole("button", { name: "Cancel" })).toBeVisible();
+
+  await phone.slowDown(SLOW);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Try again" }).click();
+  await expect(video).toHaveCount(1);
 });
 
 test.describe("on a phone that falls asleep", () => {

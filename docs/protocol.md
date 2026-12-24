@@ -86,7 +86,8 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   Files sent to the computer can only be downloaded by an owner.
 - `GET /api/transfers/{id}/zip` → every file as one uncompressed zip, with `Content-Length`, `Range` and `ETag`.
   `invalid` while files are still arriving.
-- `DELETE /api/transfers/{id}` → 204. The sender, the one device it is for, or an owner.
+- `DELETE /api/transfers/{id}` → 204. The sender, the one device it is for, or an owner. When everything was saved on the computer, it only
+  leaves the list of the side that asked: the sender, or the owners. Otherwise it stops, and its data is deleted, for everyone.
 
 Owner only:
 
@@ -112,7 +113,8 @@ request: fill it up to 8 MiB of data.
 
 ## Introductions: `GET /api/introduce` (WebSocket), both modes
 
-JSON text messages, at most 64 KiB. In server mode it needs a session.
+JSON text messages, at most 64 KiB. In server mode it needs a session, and one device may have 16 connections. One more is refused with 429, as is
+the 65th from one address; the page tries again by itself.
 
 Client → server:
 
@@ -164,16 +166,40 @@ The receiver answers on the same `data` channel with text: the number of bytes o
 | receiver | `{"type": "done"}`                                                                                                                                    | Every file is whole, and saved or handed to the browser's downloads                          |
 | both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
 
-A connection that is lost comes back without another Accept. For that both sides know a key, `{"tag", "secret"}`, each part 32 random hex digits:
+Both sides of a transfer know a key, `{"tag", "secret"}`, each part 32 random hex digits. With it a lost connection comes back without another Accept, and a later try at the same files goes on from what is there.
 
-- The sender makes it and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`.
-- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it.
-- That offer has `"proof"` in place of `"reconnect"`: blake3 hex of `secret:sender:<both DTLS fingerprints>`. `accept` has a `"proof"` with `receiver` in place of `sender`. A wrong one is not answered with files. The proof is of no use on another connection.
+- The sender makes a new key for every try and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`. Both sides remember it: the sender until everything has arrived, at most 7 days.
+- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it. Anyone can say that, so both prove it first, see below. Before a new try, the sender asks the chosen device in the same way about the keys of earlier tries.
+- On a connection that came back both sides first send `{"type": "known", "proof"}`, the sender before the receiver. The proof is blake3 hex of `secret:sender:<both DTLS fingerprints>`, or with `receiver` in place of `sender`, so it is of no use on another connection. Only then comes the offer. A device without the right proof, or that says nothing for 10 seconds, is told nothing about the files, nothing it says counts, and the search goes on. For a minute, others that answer go before it.
+- The first offer of a new try has the sender's `"proof"` too, when the chosen device knows a key from an earlier try.
 - When nobody answers within 20 seconds and the sender never heard an `accept`, it gives up.
 
-A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`.
+What the receiver does with an offer:
 
-Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
+| `reconnect` | proof                 |                                                                                                                                                            |
+| ----------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| no          | right, before `offer` | The connection is back. An accepted transfer goes on, a cancelled one is answered with `cancel`                                                            |
+| yes         | right                 | A new try by the same device. A running transfer goes on with the new key. Otherwise the person is asked, and what has arrived counts                      |
+| yes         | none or wrong         | Could be anyone, because the device id and the list of files are no secret. It is a transfer of its own: it neither ends another nor uses what has arrived |
+
+A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`. It doesn't know `known` either: after a loss it sends its proof in the offer, which the receiver still takes. As the receiver it can't answer, so the sender keeps looking and says that the page there should be reloaded. What has arrived still counts then.
+
+A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and after the proofs sends its offer followed by `cancel`. A receiver that knew already answers with `cancel`.
+
+`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), or `"tries"`, see the check number below. A page of an earlier version doesn't send it and ignores it.
+
+Both sides show the same 6-digit check number, so people can see that nobody sits in between:
+
+1. The sender picks 32 random hex digits, its part, and puts `"commitment"` in the offer: blake3 hex of `part:<both DTLS fingerprints>`.
+2. The receiver answers at once with a part of its own: `{"type": "random", "part"}`.
+3. Only then the sender tells its part in the same way, once per connection. The receiver ends the connection when it doesn't fit the commitment.
+4. The number is made of blake3 of `<sender's part>:<receiver's part>:<both DTLS fingerprints>`: the first 12 hex digits, modulo 1,000,000.
+
+Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, there is no number.
+
+- Hanging up and trying again must not give more guesses. An offer has one number: on a connection that came back both sides prove the secret that was told on the first one, so that number still holds. There the offer has no `commitment`, and both pages keep showing the first number.
+- For new offers the receiver counts those that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns. After 20, with those that are waiting, it answers new offers with `cancel` and `"reason": "tries"`, and its page says so. New tries at an accepted transfer are counted on that transfer alone, with the same limit of 20, so nobody else can keep it from going on.
+- Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.
