@@ -146,19 +146,20 @@ async fn take_over(stream: TcpStream, secret: Arc<str>, server: Arc<Server>) {
     let events = server.events();
     let offering = {
         let server = server.clone();
-        spawn_blocking(move || server.offer(&paths)).await
+        spawn_blocking(move || Ok((server.invitation()?, server.offer(&paths)?))).await
     };
-    let offer = match offering {
-        Ok(Ok(offer)) => offer,
+    let (invitation, offer) = match offering {
+        Ok(Ok(offered)) => offered,
         Ok(Err(error)) => {
+            let error: bumblebee_core::Error = error;
             let _ = write_line(&mut stream, &Answer::Refused(error.to_string())).await;
             return;
         }
         Err(_) => return,
     };
-    let answer = Answer::Offered(server.invitation(), offer.clone());
+    let answer = Answer::Offered(invitation.clone(), offer.clone());
     if write_line(&mut stream, &answer).await.is_ok() {
-        pass_on_news(&mut stream, events, &server, &offer.id).await;
+        pass_on_news(&mut stream, events, &server, &offer.id, invitation).await;
     }
     let _ = spawn_blocking(move || server.withdraw(&offer)).await;
 }
@@ -167,8 +168,9 @@ async fn take_over(stream: TcpStream, secret: Arc<str>, server: Arc<Server>) {
 async fn pass_on_news(
     stream: &mut BufReader<TcpStream>,
     mut events: broadcast::Receiver<Event>,
-    server: &Server,
+    server: &Arc<Server>,
     offer: &str,
+    mut shown: Invitation,
 ) {
     loop {
         let event = tokio::select! {
@@ -184,7 +186,13 @@ async fn pass_on_news(
                 News::Removed(event.to_string())
             }
             Ok(Event::InvitationChanged) | Err(RecvError::Lagged(_)) => {
-                News::InvitationChanged(server.invitation())
+                let server = server.clone();
+                let now = spawn_blocking(move || server.invitation()).await;
+                match now {
+                    Ok(Ok(now)) if now != shown => shown = now,
+                    _ => continue,
+                }
+                News::InvitationChanged(shown.clone())
             }
             Ok(_) => continue,
             Err(RecvError::Closed) => return,

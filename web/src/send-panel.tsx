@@ -1,11 +1,10 @@
 import { useEffect, useId, useState } from "preact/hooks";
 import { ChooseComputer } from "./choose-computer";
 import { onComputer } from "./device-name";
-import type { Direct, OutgoingFile } from "./direct";
+import type { OutgoingFile, Peer } from "./direct";
 import { filesFromDrop } from "./files";
 import { Icon } from "./icons";
 import type { Session } from "./session";
-import { useSettledPeers } from "./settled-peers";
 import {
   type Choice,
   COMPUTER,
@@ -46,10 +45,10 @@ function awayText({ target }: Choice, removed: boolean, targets: Target[]): stri
 
 export function SendPanel(props: {
   session: Session | null;
-  direct: Direct;
+  peers: Peer[];
   onSendDirectly: (peerId: string, files: OutgoingFile[]) => Promise<void>;
 }) {
-  const { session, direct, onSendDirectly } = props;
+  const { session, peers, onSendDirectly } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
   const [earlier] = useState(earlierChoice);
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
@@ -59,7 +58,7 @@ export function SendPanel(props: {
   const id = useId();
 
   const state = session?.state ?? null;
-  const present = listTargets(state, useSettledPeers(session, direct.state.peers)).filter(
+  const present = listTargets(state, peers).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
   const again = chosen ?? (earlier && findEarlier(earlier, present)) ?? null;
