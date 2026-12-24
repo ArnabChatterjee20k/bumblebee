@@ -39,7 +39,7 @@ use crate::error::ApiError;
 use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
 use crate::zip::{Zip, ZipReader};
-use crate::{network, web};
+use crate::{network, reachable, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
 /// An upload that got nothing for this long is not waited for. A locked phone may still go on.
@@ -128,6 +128,7 @@ pub struct Server {
     access: Mutex<Access>,
     owner_token: String,
     wrong_pins: Attempts,
+    reachable_questions: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
     /// When each upload began or last got something, in this run.
     last_received: Mutex<HashMap<String, Instant>>,
@@ -187,6 +188,7 @@ impl Server {
             access: Mutex::new(Access::new(pin)),
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
+            reachable_questions: Attempts::new(10, 30),
             last_seen: Mutex::default(),
             last_received: Mutex::default(),
             zips: Mutex::default(),
@@ -422,6 +424,7 @@ impl Server {
             .route("/api/settings", get(settings).put(change_settings))
             .route("/api/devices/{id}", delete(remove_device))
             .route("/api/introduce", get(introduce_paired))
+            .route("/api/reachable", post(reachable))
             .with_state(self);
         with_web_app(api.layer(host_check))
     }
@@ -962,6 +965,30 @@ async fn zip(
             s.send(me, id, download, transfer.label, &headers, open)
         })
         .await
+}
+
+#[derive(Deserialize)]
+struct ReachableRequest {
+    address: String,
+}
+
+/// Whether another computer runs bumblebee. The page can't find that out itself.
+async fn reachable(
+    State(server): State<Arc<Server>>,
+    _: Paired,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    body: Body,
+) -> Result<Json<Value>> {
+    let request: ReachableRequest = body.json()?;
+    let address = reachable::parse(&request.address).ok_or_else(|| {
+        ApiError::Invalid("Only addresses like http://192.168.1.5:7878 can be checked.".into())
+    })?;
+    // Every question counts, whatever the answer.
+    server
+        .reachable_questions
+        .limit(from.ip(), || None::<()>)
+        .map_err(|retry_after| ApiError::TooManyAttempts { retry_after })?;
+    Ok(Json(json!({"answers": reachable::answers(address).await})))
 }
 
 async fn settings(State(server): State<Arc<Server>>, _: Owner) -> Result<Json<Value>> {
