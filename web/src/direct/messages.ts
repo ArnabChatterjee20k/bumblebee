@@ -32,8 +32,8 @@ export interface Accept {
   proof?: string;
 }
 
-const reasons = ["full", "tries"] as const;
-/** Why a transfer was cancelled: no space left, or too many offers that came to nothing. */
+const reasons = ["full", "storage", "tries"] as const;
+/** Why a transfer was cancelled: no space left, storage that fails, or too many offers that came to nothing. */
 export type Reason = (typeof reasons)[number];
 
 export type Control =
