@@ -6,6 +6,10 @@ jobs:
   timeline:
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ["off", "stays", "none"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -16,5 +20,7 @@ jobs:
       - run: npm run build
       - run: cargo build --release --locked -p bumblebee-share
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --workers=4 --retries=0 --repeat-each=100 --max-failures=8 --reporter=line -g "leaves no empty file there|drive with the save folder is back"
+      - run: npx playwright test --workers=4 --retries=0 --repeat-each=600 --max-failures=12 --reporter=line try-278
         working-directory: e2e
+        env:
+          MODE: ${{ matrix.mode }}
