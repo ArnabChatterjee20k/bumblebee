@@ -8,7 +8,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -58,6 +58,9 @@ static MAX_PAUSE: LazyLock<Duration> = LazyLock::new(|| {
     let given = std::env::var("BUMBLEBEE_MAX_PAUSE_SECONDS");
     Duration::from_secs(given.ok().and_then(|s| s.parse().ok()).unwrap_or(60))
 });
+/// A download from which nothing was taken for this long stands still. Slow Wi-Fi needs a while for
+/// what the system holds ready.
+static STANDS_STILL: LazyLock<Duration> = LazyLock::new(|| *MAX_PAUSE * 2);
 /// "off" when the PIN is turned off.
 const PIN_SETTING: &str = "pin";
 const SERVER_ID_SETTING: &str = "server-id";
@@ -167,8 +170,11 @@ struct DownloadKey {
     etag: String,
 }
 
-#[derive(Default)]
 struct Downloaded {
+    /// Every open request for it holds a copy.
+    requests: Arc<()>,
+    /// When something was last sent.
+    moved: Instant,
     /// Empty again when the device has all of it, because it may ask for it once more.
     parts: Coverage,
     /// It had all of it at least once.
@@ -419,17 +425,50 @@ impl Server {
         Ok(())
     }
 
-    /// Notes which bytes of a download were sent, and announces it when it was all of them.
-    fn note_download(&self, key: &DownloadKey, size: u64, sent: Sent, by: &str, what: &str) {
+    /// The downloads that are open but did not move for a while, in words. None of them is cut: a
+    /// paused one looks the same, and goes on over the same connection. The system ends it when
+    /// the other one doesn't answer for long.
+    pub fn standing_still(&self) -> Vec<String> {
+        let downloads = lock(&self.downloads);
+        let still = downloads.values().filter(|download| {
+            Arc::strong_count(&download.requests) > 1 && download.moved.elapsed() > *STANDS_STILL
+        });
+        let mut lines: Vec<String> = still
+            .map(|Downloaded { by, what, .. }| {
+                let (by, what) = (tidy(by), tidy(what));
+                format!(
+                    "{by}'s download of {what} stands still. It may be paused, or {by} lost its connection. bumblebee keeps waiting; Ctrl-C stops it"
+                )
+            })
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    /// Notes which bytes of a download were sent, and announces it when it was all of them. The
+    /// request keeps what this returns until it ends.
+    fn note_download(
+        &self,
+        key: &DownloadKey,
+        size: u64,
+        sent: Sent,
+        by: &str,
+        what: &str,
+    ) -> Arc<()> {
         let mut downloads = lock(&self.downloads);
         let download = downloads.entry(key.clone()).or_insert_with(|| Downloaded {
             by: by.to_string(),
             what: what.to_string(),
-            ..Downloaded::default()
+            requests: Arc::default(),
+            moved: Instant::now(),
+            parts: Coverage::default(),
+            complete: false,
         });
+        download.moved = Instant::now();
+        let requests = download.requests.clone();
         download.parts.add(sent);
         if !download.parts.is_all_of(size) {
-            return;
+            return requests;
         }
         download.parts = Coverage::default();
         download.complete = true;
@@ -439,6 +478,7 @@ impl Server {
             by: by.to_string(),
             what: what.to_string(),
         });
+        requests
     }
 
     /// The answer to a request for `download`, which gets announced when the device has it.
@@ -458,9 +498,11 @@ impl Server {
         };
         let (server, size) = (self.clone(), download.size);
         let running = self.running.clone();
+        let open_request = OnceLock::new();
         Ok(download.respond(request, open, move |sent| {
             let _ = &running;
-            server.note_download(&key, size, sent, &device.name, &what);
+            let requests = server.note_download(&key, size, sent, &device.name, &what);
+            let _ = open_request.set(requests);
         })?)
     }
 

@@ -251,7 +251,7 @@ async fn send_says_which_download_it_waits_for() {
     // This one was cancelled, so nobody waits for it.
     let phone = server.device("phone").await;
     let path = format!("/api/transfers/{offer}/files/0");
-    drop(phone.get(&path).await);
+    assert!(phone.get(&path).await.chunk().await.unwrap().is_some());
     let mut downloading = begin_download(&server, &cookie, offer);
     owner.delete(&format!("/api/transfers/{offer}")).await;
     while !server
@@ -261,13 +261,19 @@ async fn send_says_which_download_it_waits_for() {
 
     let still = "tablet's download of film stands still. It may be paused, or tablet lost its connection. bumblebee keeps waiting; Ctrl-C stops it";
     assert_eq!(server.next_line(), still);
-    // It goes on for a moment, and stands still again. That is said once each time.
-    downloading.read_exact(&mut vec![0; 15_000_000]).unwrap();
-    assert_eq!(server.next_line(), still);
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    // It is said only once.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    server.device("laptop").await;
+    assert_eq!(server.next_line(), "laptop connected");
+    // Going on still works. This client waits for the server to close the connection, which can
+    // count as standing still with this short limit.
     downloading.read_to_end(&mut Vec::new()).unwrap();
     drop(downloading);
-    assert_eq!(server.next_line(), "tablet downloaded film");
+    let mut line = server.next_line();
+    while line == still {
+        line = server.next_line();
+    }
+    assert_eq!(line, "tablet downloaded film");
     assert!(server.next_line().starts_with("phone did not get all"));
     assert!(server.next_line().ends_with("so bumblebee stops"));
     assert!(server.wait().success());
