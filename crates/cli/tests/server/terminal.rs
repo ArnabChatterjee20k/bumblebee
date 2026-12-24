@@ -293,6 +293,44 @@ async fn a_download_that_went_on_or_was_there_already_is_complete() {
     assert!(!lines.contains(&NOT_ALL.to_string()), "{lines:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn send_does_not_say_all_is_finished_when_it_cannot_know() {
+    let (dir, source) = (folder(), folder());
+    let film = source.path().join("film");
+    fs::write(&film, vec![1; 30_000_000]).unwrap();
+    let (film, save) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::run(&["send", film, "--dir", save]);
+    let (tablet, cookie) = tablet(&server).await;
+    let owner = server.owner().await;
+    let offer = tablet.state().await["transfers"][0]["id"].clone();
+    let offer = offer.as_str().unwrap();
+    let photos: [(&str, &[u8]); 2] = [("a", b"1"), ("b", b"2")];
+    let begun = tablet.begin(computer(), &photos).await;
+    let upload = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(tablet.send_chunk(upload, 0, 0, b"1").await.status(), 204);
+    let mut downloading = begin_download(&server, &cookie, offer);
+    owner.delete(&format!("/api/transfers/{offer}")).await;
+    while !server
+        .next_line()
+        .starts_with("Nothing is offered any more. ")
+    {}
+
+    // Now the list of transfers can't be read, as on a drive that is gone.
+    let list = rusqlite::Connection::open(dir.path().join(".bumblebee/state.db")).unwrap();
+    list.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE transfers;")
+        .unwrap();
+    downloading.read_to_end(&mut Vec::new()).unwrap();
+    drop(downloading);
+    assert_eq!(server.next_line(), "tablet downloaded film");
+    assert_eq!(
+        server.next_line(),
+        "The save folder can't be read, so some files that were sent to this computer may not be complete"
+    );
+    let last = "Nothing is offered any more, so bumblebee stops";
+    assert_eq!(server.next_line(), last);
+    assert!(server.wait().success());
+}
+
 #[tokio::test]
 async fn an_upload_that_nobody_continues_does_not_keep_send_open() {
     let (dir, source) = (folder(), folder());

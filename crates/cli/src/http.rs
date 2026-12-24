@@ -322,22 +322,17 @@ impl Server {
     }
 
     /// What devices began to send or to download during this run and is not complete, in words.
-    pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
-        let devices = self.computer.devices()?;
-        let began = |id: &str| lock(&self.last_received).contains_key(id);
-        let transfers = self.store.transfers()?.into_iter();
-        let unfinished = transfers.filter(|t| !t.complete && began(&t.id));
-        let mut lines: Vec<String> = unfinished
-            .map(|t| {
-                let sender = devices.iter().find(|d| Some(&d.id) == t.sender.as_ref());
-                let sender = tidy(sender.map_or("a removed device", |device| &device.name));
-                let percent = u128::from(t.received) * 100 / u128::from(t.size.max(1));
-                format!(
-                    "{} from {sender} is not complete, {percent}% is here. To go on, start bumblebee with the same folder again and open its page on {sender}",
-                    tidy(&t.label)
-                )
-            })
-            .collect();
+    pub fn unfinished(&self) -> Vec<String> {
+        let mut lines = self.unfinished_uploads().unwrap_or_else(|_| {
+            let arrived = lock(&self.arrived);
+            let all_arrived = lock(&self.last_received).keys().all(|id| arrived.contains(id));
+            match all_arrived {
+                true => Vec::new(),
+                false => vec![
+                    "The save folder can't be read, so some files that were sent to this computer may not be complete".to_string(),
+                ],
+            }
+        });
         let downloads = lock(&self.downloads);
         let mut stopped: Vec<String> = downloads
             .values()
@@ -351,7 +346,25 @@ impl Server {
             .collect();
         stopped.sort();
         lines.append(&mut stopped);
-        Ok(lines)
+        lines
+    }
+
+    fn unfinished_uploads(&self) -> bumblebee_core::Result<Vec<String>> {
+        let devices = self.computer.devices()?;
+        let began = |id: &str| lock(&self.last_received).contains_key(id);
+        let transfers = self.store.transfers()?.into_iter();
+        let unfinished = transfers.filter(|t| !t.complete && began(&t.id));
+        Ok(unfinished
+            .map(|t| {
+                let sender = devices.iter().find(|d| Some(&d.id) == t.sender.as_ref());
+                let sender = tidy(sender.map_or("a removed device", |device| &device.name));
+                let percent = u128::from(t.received) * 100 / u128::from(t.size.max(1));
+                format!(
+                    "{} from {sender} is not complete, {percent}% is here. To go on, start bumblebee with the same folder again and open its page on {sender}",
+                    tidy(&t.label)
+                )
+            })
+            .collect())
     }
 
     /// Everything this computer offers right now.

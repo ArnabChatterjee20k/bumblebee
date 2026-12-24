@@ -303,6 +303,7 @@ dependencies = [
  "qrcode",
  "rcgen",
  "reqwest",
+ "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",
