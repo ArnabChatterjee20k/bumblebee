@@ -114,11 +114,11 @@ export class FakeFolder {
       name,
       getFile: async () => this.files.get(name) as File,
       createWritable: async () => ({
-        write: async (content: Blob) => {
+        write: async (piece: Blob) => {
           const top = this.top ?? this;
           if (top.writeError) throw top.writeError;
           if (top.closeWhileWriting === name) await new Promise(() => {});
-          this.write(name, content);
+          this.write(name, this.files.get(name) as File, piece);
         },
         abort: async () => {},
         close: async () => {},
@@ -126,8 +126,8 @@ export class FakeFolder {
     };
   }
 
-  private write(name: string, content: Blob): void {
-    this.files.set(name, new File([content], name, { lastModified: ++FakeFolder.changes }));
+  private write(name: string, ...content: Blob[]): void {
+    this.files.set(name, new File(content, name, { lastModified: ++FakeFolder.changes }));
   }
 
   async removeEntry(name: string): Promise<void> {

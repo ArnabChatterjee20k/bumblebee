@@ -7,12 +7,6 @@ const ABANDONED_AFTER = 7 * DAY;
 const DOWNLOADED_AFTER = DAY / 24;
 const UNUSED_ROOM_AFTER = DAY;
 
-/**
- * Keeps the pieces of a file as long as the file. Chrome 159 ends the page when they are
- * garbage-collected before it has put the file together, which happened with 10,000 files.
- */
-const piecesOf = new WeakMap<Blob, Blob[]>();
-
 export interface Room {
   room: string;
   created: number;
@@ -117,12 +111,13 @@ export class Store {
     });
   }
 
-  /** Refers to the stored chunks without loading them. */
-  async file(id: string, file: number): Promise<Blob> {
-    const pieces = await this.read<Blob[]>("chunks", (s) => s.getAll(within(id, file)));
-    const whole = new Blob(pieces);
-    piecesOf.set(whole, pieces);
-    return whole;
+  /**
+   * Refers to the stored chunks without loading them. Use them as they are: now and then Chrome 159
+   * ends the page when a new Blob is made from these, also with `slice`. One for each of 10,000
+   * files ended it half of the time, so a transfer makes one at most.
+   */
+  pieces(id: string, file: number): Promise<Blob[]> {
+    return this.read("chunks", (s) => s.getAll(within(id, file)));
   }
 
   /** Files that nobody finished if no page is saving now. */

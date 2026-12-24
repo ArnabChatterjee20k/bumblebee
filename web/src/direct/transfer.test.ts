@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CHUNK_SIZE, encodeFrame, fileListHash } from "../chunk";
 import { zip } from "../zip";
 import { WINDOW } from "./chunk-sender";
@@ -27,6 +27,11 @@ beforeEach(() => {
   store = new Store(`test${++databases}`);
   downloads = [];
   vi.stubGlobal("navigator", { locks: new FakeLocks() });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const file = (path: string, content: BlobPart) => ({
@@ -124,6 +129,39 @@ test("thousands of small and empty files need few messages", async () => {
   expect(contents["many/5"]).toBe("");
   expect(links[1].controlSent.length).toBeLessThan(200);
   expect(await store.transfers()).toEqual([]);
+});
+
+// Chrome ends the page about once in 10,000 times when that is done.
+test.each([
+  ["folder", 0],
+  ["zip", 1],
+])("a %s of many files makes few new Blobs from stored ones", async (kind, most) => {
+  const files = [file("big", noise(2 * CHUNK_SIZE)), ...["a", "b", "c"].map((n) => file(n, n))];
+  const sending = await makeSending(files);
+  const { receiving } = await connect(sending);
+  let made = 0;
+  vi.stubGlobal(
+    "Blob",
+    new Proxy(Blob, {
+      construct(target, [parts = [], options]) {
+        if (parts.some((part: unknown) => part instanceof target)) made++;
+        return new target(parts, options);
+      },
+    }),
+  );
+  const { slice } = Blob.prototype;
+  vi.spyOn(Blob.prototype, "slice").mockImplementation(function (this: Blob, ...range) {
+    if (!(this instanceof File)) made++; // the sender reads its files like this
+    return slice.apply(this, range);
+  });
+  const folder = new FakeFolder();
+  await receiving.accept(kind === "folder" ? folder.handle : undefined);
+  await vi.waitFor(
+    () => expect(receiving.snapshot).toMatchObject({ status: "done", message: null }),
+    WAIT,
+  );
+  expect(made).toBe(most);
+  if (kind === "folder") expect(folder.files.get("big")?.size).toBe(2 * CHUNK_SIZE);
 });
 
 test("only empty files", async () => {
@@ -571,8 +609,8 @@ test("the sender hears that all is well only after saving", async () => {
 test("a transfer never ends well when stored chunks are gone", async () => {
   const sending = await makeSending([file("a", "hello"), file("b", "bee")]);
   const { receiving } = await connect(sending);
-  const read = store.file.bind(store);
-  store.file = async (id, index) => {
+  const read = store.pieces.bind(store);
+  store.pieces = async (id, index) => {
     if (index === 1) {
       const { owner } = (await store.transfer(id)) as TransferRecord;
       await store.markSaved(id, { file: index, path: "b", size: 3, modified: 1 }, owner);
@@ -701,7 +739,7 @@ test.each(Array.from({ length: Number(process.env.SEEDS ?? 10) }, (_, i) => i))(
     const files = Array.from({ length: 1 + below(12) }, (_, i) =>
       file(`${i}`, noise(random() < 0.3 ? below(2.5 * CHUNK_SIZE) : below(3) * below(3000))),
     );
-    for (const name of ["putChunks", "arrived", "putTransfer", "markSaved", "file"] as const) {
+    for (const name of ["putChunks", "arrived", "putTransfer", "markSaved", "pieces"] as const) {
       const real = store[name].bind(store) as (...args: unknown[]) => Promise<unknown>;
       Object.assign(store, {
         [name]: async (...args: unknown[]) => {
@@ -752,7 +790,7 @@ test.each(Array.from({ length: Number(process.env.SEEDS ?? 10) }, (_, i) => i))(
     const whole = files.map(({ path, file }) => ({
       path,
       modified: file.lastModified,
-      content: file,
+      pieces: [file],
     }));
     const expected = files.length === 1 ? (files[0]?.file as File) : await zip(whole);
     expect(await same(downloads[0]?.content, new Uint8Array(await expected.arrayBuffer()))).toBe(

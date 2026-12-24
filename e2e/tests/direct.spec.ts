@@ -60,24 +60,6 @@ test("a phone sends a file and a folder directly to another phone", async ({
   expect(await contentsOf(saveDir)).toEqual({});
 });
 
-test("a folder of 10,000 files arrives whole", async ({ browser, server, phone, scratch }) => {
-  test.setTimeout(240_000);
-  // With a profile on disk, as people have. The other test browsers keep what arrives in memory,
-  // where the page did not crash.
-  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
-  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
-  await laptop.pair(server.address, PIN);
-  const folder = join(scratch, "Notes");
-  const names = Array.from({ length: 10_000 }, (_, i) => `note ${i}.txt`);
-  await makeFiles(folder, Object.fromEntries(names.map((name) => [name, 4000])));
-  await phone.sendTo(laptop.name, "Directly");
-  await phone.chooseFolder(folder);
-  const zip = await laptop.accept("Notes", 180_000);
-  expect(await unzip(zip.path, scratch)).toEqual(inFolder("Notes", await contentsOf(folder)));
-  await expect(phone.transfer("Notes")).toContainText("Everything arrived at Meera’s laptop");
-  await profile.close();
-});
-
 test("the computer's page and a phone send to each other directly", async ({
   pc,
   phone,
@@ -97,6 +79,12 @@ test("the computer's page and a phone send to each other directly", async ({
   expect(await hashFile((await pc.accept("photo.jpg")).path)).toBe(await hashFile(photo));
   expect(await contentsOf(saveDir)).toEqual({});
 });
+
+/** The picker belongs to the system, where tests can't tap. A folder of the browser's own stands in. */
+const useBrowserFolder = (device: Device) =>
+  device.page.evaluate(() => {
+    Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
+  });
 
 /** What is in the folder that stands in for the chosen one, with hashes. */
 const inChosenFolder = (device: Device): Promise<Record<string, string>> =>
@@ -119,6 +107,26 @@ const inChosenFolder = (device: Device): Promise<Record<string, string>> =>
     return files;
   });
 
+test("10,000 files go into a folder of choice", async ({ browser, server, phone, scratch }) => {
+  test.setTimeout(240_000);
+  // With a profile on disk, as people have: only then Chrome ended the page in the middle.
+  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
+  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
+  await laptop.pair(server.address.replace(/\/\/[^:]+/, "//localhost"), PIN);
+  await useBrowserFolder(laptop);
+  const folder = join(scratch, "Notes");
+  const names = Array.from({ length: 10_000 }, (_, i) => `note ${i}.txt`);
+  await makeFiles(folder, Object.fromEntries(names.map((name) => [name, 4000])));
+  await phone.sendTo(laptop.name, "Directly");
+  await phone.chooseFolder(folder);
+  await laptop.page.getByRole("button", { name: "Accept into folder…" }).click();
+  await expect(phone.transfer("Notes")).toContainText("Everything arrived at Meera’s laptop", {
+    timeout: 180_000,
+  });
+  expect(await inChosenFolder(laptop)).toEqual(inFolder("Notes", await contentsOf(folder)));
+  await profile.close();
+});
+
 test("files sent directly go into a folder of choice, next to what is there", async ({
   pc,
   phone,
@@ -126,10 +134,7 @@ test("files sent directly go into a folder of choice, next to what is there", as
 }) => {
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, TRIP);
-  // The picker belongs to the system, where tests can't tap. A folder of the browser's own stands in.
-  await pc.page.evaluate(() => {
-    Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
-  });
+  await useBrowserFolder(pc);
   await phone.sendTo(COMPUTER, "Directly");
   const folder = inFolder("Goa trip", await contentsOf(trip));
 
