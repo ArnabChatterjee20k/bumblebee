@@ -2,7 +2,6 @@ import type { Link } from "./link";
 
 /** Two connected links. Whatever is sent arrives a moment later, in order per channel. */
 export class FakeLink implements Link {
-  readonly checkNumber = "123456";
   readonly maxMessage = 64 * 1024;
   onControl: Link["onControl"] = () => {};
   onData: Link["onData"] = () => {};
@@ -78,7 +77,7 @@ export function pause(milliseconds: number): Promise<void> {
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
   /** Every change has its own time, as on a disk. */
-  private static changes = 0;
+  private static lastChange = 0;
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
@@ -114,11 +113,11 @@ export class FakeFolder {
       name,
       getFile: async () => this.files.get(name) as File,
       createWritable: async () => ({
-        write: async (content: Blob) => {
+        write: async (piece: Blob) => {
           const top = this.top ?? this;
           if (top.writeError) throw top.writeError;
           if (top.closeWhileWriting === name) await new Promise(() => {});
-          this.write(name, content);
+          this.write(name, this.files.get(name) as File, piece);
         },
         abort: async () => {},
         close: async () => {},
@@ -126,8 +125,10 @@ export class FakeFolder {
     };
   }
 
-  private write(name: string, content: Blob): void {
-    this.files.set(name, new File([content], name, { lastModified: ++FakeFolder.changes }));
+  private write(name: string, ...content: Blob[]): void {
+    const lastModified = Math.max(Date.now(), FakeFolder.lastChange + 1);
+    FakeFolder.lastChange = lastModified;
+    this.files.set(name, new File(content, name, { lastModified }));
   }
 
   async removeEntry(name: string): Promise<void> {
@@ -253,6 +254,8 @@ export class FakePeerConnection {
   static readonly all: FakePeerConnection[] = [];
   /** False: like a network that keeps devices apart. */
   static reachable = true;
+  /** As in the seconds before a browser notices that a connection is gone. */
+  static losesAll = false;
   /** How many of the next connections the browser refuses to start. */
   static startsToFail = 0;
   connectionState = "new";
@@ -341,7 +344,7 @@ export class FakeChannel {
     }
     setImmediate(() => {
       this.bufferedAmount -= size;
-      if (this.other?.readyState === "open") {
+      if (this.other?.readyState === "open" && !FakePeerConnection.losesAll) {
         if (typeof copy === "string") this.other.confirmed = Number(copy);
         const isConfirmation = typeof copy === "string" && /^\d+$/.test(copy);
         this.other.onmessage({ data: isConfirmation ? (FakeChannel.lie ?? copy) : copy });
@@ -363,19 +366,40 @@ export class FakeChannel {
 /** Give `{ locks: new FakeLocks() }` to `vi.stubGlobal("navigator", …)`. A new one: all pages closed. */
 export class FakeLocks {
   private readonly held = new Map<string, number>();
+  private last: Promise<unknown> = Promise.resolve();
 
-  async request(
+  async request<T>(
     name: string,
     options: { mode?: "shared"; ifAvailable?: boolean },
-    work: (lock: object | null) => Promise<void>,
-  ): Promise<void> {
+    work: (lock: object | null) => Promise<T>,
+  ): Promise<T> {
+    if (options.ifAvailable && this.held.get(name)) return work(null);
+    if (!options.ifAvailable && options.mode !== "shared") {
+      const done = this.last.then(() => work({}));
+      this.last = done.catch(() => {});
+      return done;
+    }
     const count = this.held.get(name) ?? 0;
-    if (options.ifAvailable && count > 0) return work(null);
     this.held.set(name, count + 1);
     try {
-      await work({});
+      return await work({});
     } finally {
       this.held.set(name, (this.held.get(name) ?? 1) - 1);
     }
+  }
+}
+
+/** Keeps cookies like a browser, without their dates. */
+export class FakeDocument extends EventTarget {
+  readonly visibilityState = "visible";
+  private readonly cookies = new Map<string, string>();
+
+  get cookie(): string {
+    return [...this.cookies].map((pair) => pair.join("=")).join("; ");
+  }
+
+  set cookie(text: string) {
+    const [name = "", value = ""] = (text.split(";")[0] ?? "").split("=");
+    this.cookies.set(name, value);
   }
 }

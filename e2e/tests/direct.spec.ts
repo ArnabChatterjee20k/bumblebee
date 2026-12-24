@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Device } from "../support/device";
+import { Device } from "../support/device";
 import {
   CHUNK,
   contentsOf,
@@ -9,7 +9,7 @@ import {
   makeFiles,
   unzip,
 } from "../support/files";
-import { COMPUTER, expect, test } from "../support/test";
+import { COMPUTER, expect, PIN, test } from "../support/test";
 
 const TRIP = {
   "beach.jpg": 300_000,
@@ -35,11 +35,19 @@ test("a phone sends a file and a folder directly to another phone", async ({
   // Both people see the same number, so nobody sits in between.
   const number = /\d{3} \d{3}/.exec(await question.innerText())?.[0] ?? "no number";
   await expect(phone.transfer("video.mp4")).toContainText(number);
+  await expect(question).toContainText("compare them before you accept");
+  await expect(phone.transfer("video.mp4")).toContainText(
+    "compare them before Ravi’s phone accepts",
+  );
+  await expect(question).toContainText("If they differ, someone may be in between: press Decline");
+  await expect(phone.transfer("video.mp4")).toContainText("press Cancel");
   const download = await otherPhone.accept("video.mp4");
   expect(download.name).toBe("video.mp4");
   expect(await hashFile(download.path)).toBe(await hashFile(video));
   await expect(phone.transfer("video.mp4")).toContainText("Everything arrived at Ravi’s phone");
-  await expect(question).toContainText("Arrived. Look for it in this phone’s Downloads.");
+  await expect(question).toContainText(
+    "Arrived. If the browser asks about it, choose “Download”. Then look for it in this phone’s Downloads. There may be a number after its name.",
+  );
 
   await phone.chooseFolder(trip);
   const zip = await otherPhone.accept("Goa trip");
@@ -48,7 +56,7 @@ test("a phone sends a file and a folder directly to another phone", async ({
   // Over http, Chrome holds a zip back until the person agrees, and the page can't see the answer.
   const received = otherPhone.transfer("Goa trip");
   await expect(received).toContainText(
-    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”. Then look for it in this phone’s Downloads.",
+    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”, “Download” or “Download anyway”. Then look for it in this phone’s Downloads.",
   );
   await expect(received).not.toContainText("Saved");
   await expect(phone.transfer("Goa trip")).toContainText("Everything arrived at Ravi’s phone");
@@ -80,6 +88,12 @@ test("the computer's page and a phone send to each other directly", async ({
   expect(await contentsOf(saveDir)).toEqual({});
 });
 
+/** The picker belongs to the system, where tests can't tap. A folder of the browser's own stands in. */
+const useBrowserFolder = (device: Device) =>
+  device.page.evaluate(() => {
+    Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
+  });
+
 /** What is in the folder that stands in for the chosen one, with hashes. */
 const inChosenFolder = (device: Device): Promise<Record<string, string>> =>
   device.page.evaluate(async () => {
@@ -101,6 +115,31 @@ const inChosenFolder = (device: Device): Promise<Record<string, string>> =>
     return files;
   });
 
+test("thousands of files go into a folder of choice", async ({
+  browser,
+  server,
+  phone,
+  scratch,
+}) => {
+  test.setTimeout(240_000);
+  // With a profile on disk, as people have: only then Chrome ended the page in the middle.
+  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
+  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
+  await laptop.pair(server.address.replace(/\/\/[^:]+/, "//localhost"), PIN);
+  await useBrowserFolder(laptop);
+  const folder = join(scratch, "Notes");
+  const names = Array.from({ length: 1500 }, (_, i) => `note ${i}.txt`);
+  await makeFiles(folder, Object.fromEntries(names.map((name) => [name, 4000])));
+  await phone.sendTo(laptop.name, "Directly");
+  await phone.chooseFolder(folder);
+  await laptop.page.getByRole("button", { name: "Accept into folder…" }).click();
+  await expect(phone.transfer("Notes")).toContainText("Everything arrived at Meera’s laptop", {
+    timeout: 90_000,
+  });
+  expect(await inChosenFolder(laptop)).toEqual(inFolder("Notes", await contentsOf(folder)));
+  await profile.close();
+});
+
 test("files sent directly go into a folder of choice, next to what is there", async ({
   pc,
   phone,
@@ -108,10 +147,7 @@ test("files sent directly go into a folder of choice, next to what is there", as
 }) => {
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, TRIP);
-  // The picker belongs to the system, where tests can't tap. A folder of the browser's own stands in.
-  await pc.page.evaluate(() => {
-    Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
-  });
+  await useBrowserFolder(pc);
   await phone.sendTo(COMPUTER, "Directly");
   const folder = inFolder("Goa trip", await contentsOf(trip));
 
@@ -133,33 +169,58 @@ test("files sent directly go into a folder of choice, next to what is there", as
   expect(received).toEqual({ ...folder, ...Object.fromEntries(again) });
 });
 
-test("a reload while saving into a folder leaves no empty file there", async ({
-  pc,
-  phone,
-  scratch,
-}) => {
-  const film = await makeFile(scratch, "film.mp4", CHUNK);
-  await pc.page.addInitScript(() => {
-    Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
-  });
-  await pc.page.reload();
-  // Saving stands still after the browser has made the file, and before there is anything in it.
-  await pc.page.evaluate(() => {
-    FileSystemWritableFileStream.prototype.write = () => new Promise(() => {});
-  });
-  await phone.sendTo(COMPUTER, "Directly");
-  await phone.chooseFiles(film);
-  const accept = pc.page.getByRole("button", { name: "Accept into folder…" });
-  await accept.click();
-  await expect.poll(async () => Object.keys(await inChosenFolder(pc))).toContain("film.mp4");
+for (const moment of ["is made", "is still empty", "is whole"]) {
+  test(`a reload when a file in the chosen folder ${moment} leaves it there once`, async ({
+    pc,
+    phone,
+    scratch,
+  }) => {
+    const film = await makeFile(scratch, "film.mp4", CHUNK);
+    const chooseFolder = () => {
+      Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
+    };
+    // Now, and after the reload below. Not with a reload before sending: until the phone has heard
+    // of it, it sends to the page that is gone, and then asks to choose the device again.
+    await pc.page.evaluate(chooseFolder);
+    await pc.page.addInitScript(chooseFolder);
+    // The browser does its part, but the page never hears of it.
+    await pc.page.evaluate((moment) => {
+      const stopped = new Promise<never>(() => {});
+      const folder = FileSystemDirectoryHandle.prototype;
+      const writable = FileSystemWritableFileStream.prototype;
+      if (moment === "is made") {
+        const getFileHandle = folder.getFileHandle;
+        folder.getFileHandle = async function (name, options) {
+          const file = await getFileHandle.call(this, name, options);
+          return options?.create ? stopped : file;
+        };
+      } else if (moment === "is still empty") {
+        writable.write = () => stopped;
+      } else {
+        const close = writable.close;
+        writable.close = async function () {
+          await close.call(this);
+          return stopped;
+        };
+      }
+    }, moment);
+    await phone.sendTo(COMPUTER, "Directly");
+    await phone.chooseFiles(film);
+    const accept = pc.page.getByRole("button", { name: "Accept into folder…" });
+    await accept.click();
+    const whole = { "film.mp4": await hashFile(film) };
+    await expect
+      .poll(() => inChosenFolder(pc))
+      .toMatchObject(moment === "is whole" ? whole : { "film.mp4": expect.any(String) });
 
-  await pc.page.reload();
-  await accept.click();
-  await expect(phone.transfer("film.mp4")).toContainText(
-    `Everything arrived at Browser on ${COMPUTER}`,
-  );
-  expect(await inChosenFolder(pc)).toEqual({ "film.mp4": await hashFile(film) });
-});
+    await pc.page.reload();
+    await accept.click();
+    await expect(phone.transfer("film.mp4")).toContainText(
+      `Everything arrived at Browser on ${COMPUTER}`,
+    );
+    expect(await inChosenFolder(pc)).toEqual(whole);
+  });
+}
 
 test("the other person says no", async ({ phone, otherPhone, scratch }) => {
   await phone.sendTo(otherPhone.name, "Directly");
@@ -190,4 +251,22 @@ test("a device with its own PIN asks for it", async ({ phone, otherPhone, scratc
   await sent.getByRole("button", { name: "Send PIN" }).click();
   const download = await otherPhone.accept("note.txt");
   expect(await hashFile(download.path)).toBe(await hashFile(note));
+});
+
+test("a page whose stored data was deleted says that its PIN is gone", async ({ phone }) => {
+  const settings = await phone.openSettings();
+  await settings.getByLabel("PIN to send to this device directly").fill("7351");
+  await settings.getByRole("button", { name: "Turn on" }).click();
+  await expect(settings.getByRole("button", { name: "Turn off PIN" })).toBeVisible();
+  // Chrome does this by itself when the disk is full.
+  await phone.page.evaluate(() => void indexedDB.deleteDatabase("bumblebee-direct"));
+  await phone.page.reload();
+  const banner = phone.page.getByRole("alert").filter({ hasText: "deleted" });
+  await expect(banner).toContainText("The PIN to send to this device directly is gone");
+  await phone.page.reload();
+  await banner.getByRole("button", { name: "OK" }).click();
+  await expect(banner).toHaveCount(0);
+  await phone.page.reload();
+  await phone.isReady();
+  await expect(banner).toHaveCount(0);
 });

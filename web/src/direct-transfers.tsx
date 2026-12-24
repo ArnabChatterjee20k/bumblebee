@@ -1,7 +1,9 @@
 import { useState } from "preact/hooks";
-import { afterDownload, keepHint } from "./device-name";
-import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
-import { percent } from "./format";
+import { afterDownload, shortKeepHint } from "./device-name";
+import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
+import { formatSize, percent } from "./format";
+import { useSettling } from "./settling";
+import { stayHint } from "./standstill";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText, FieldForm } from "./ui";
@@ -16,7 +18,7 @@ const chosenFolders = new Map<string, string>();
 
 /** Said early, because the browser asks as soon as everything is here. */
 const keepHintFor = (transfer: DirectTransfer) =>
-  transfer.savedTo === "downloads" ? (keepHint(transfer) ?? "") : "";
+  transfer.savedTo === "downloads" ? (shortKeepHint(transfer) ?? "") : "";
 
 /** Only a chosen folder is sure to have it. What a browser does with a download can't be seen. */
 function arrivedAt(transfer: DirectTransfer): string {
@@ -38,12 +40,12 @@ export function directStatus(transfer: DirectTransfer): string {
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;
     case "active":
-      return `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices. ${keepHintFor(transfer)}`.trim();
+      return `${sending ? "Sending" : "Receiving"}. ${stayHint(true)} ${keepHintFor(transfer)}`.trim();
     case "paused":
       return "Paused";
     case "reconnecting":
       return sending
-        ? "Connection lost. Trying again…"
+        ? (message ?? "Connection lost. Trying again…")
         : `Connection lost. Trying again… If ${peer.name} closed the page, they can choose the same files again to continue.`;
     case "saving":
       return "Putting the files together…";
@@ -129,10 +131,59 @@ export function UnfinishedSendCard(props: {
   );
 }
 
+function storedText(stored: StoredFiles): string {
+  const { from, size, arrived, bytes, downloaded } = stored;
+  if (downloaded) {
+    return `Arrived. ${afterDownload(stored)} This browser still has a copy of ${formatSize(bytes)}. You can delete it once the download is there.`;
+  }
+  const next = from
+    ? `To continue, ${from} can send the same files again.`
+    : "To continue, send the same files again.";
+  return `Not finished. ${formatSize(arrived)} of ${formatSize(size)} arrived. ${next} What arrived is kept for 7 days.`;
+}
+
+/** From before this page was reloaded. */
+export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Direct }) {
+  const { id, label, from, files, size, bytes } = stored;
+  const [deleting, setDeleting] = useState<"no" | "now" | "failed">("no");
+  const failed = deleting === "failed";
+  const remove = () => {
+    setDeleting("now");
+    direct.deleteStored(id).catch(() => setDeleting("failed"));
+  };
+  const status = {
+    no: storedText(stored),
+    now: "Deleting…",
+    failed: "This could not be deleted. Close other tabs with this page and try again.",
+  }[deleting];
+  return (
+    <TransferCard
+      label={label}
+      who={from ? `From ${from}, directly` : undefined}
+      files={files}
+      size={size}
+      status={status}
+      problem={failed}
+      progress={null}
+    >
+      {deleting !== "now" && (
+        <div class="actions">
+          <ConfirmButton
+            label={stored.downloaded ? "Delete the copy" : "Delete what arrived"}
+            question={`Delete ${formatSize(bytes)}?`}
+            onConfirm={remove}
+          />
+        </div>
+      )}
+    </TransferCard>
+  );
+}
+
 export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
-  const { id, direction, peer, status, checkNumber } = transfer;
+  const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
+  const settling = useSettling(status);
   const asksMe = !sending && status === "waiting";
   const started = ["active", "paused", "reconnecting", "saving"].includes(status);
 
@@ -178,7 +229,18 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
       {checkNumber && (status === "waiting" || status === "pinNeeded") && (
         <p class="check-number">
           <strong>{checkNumber.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</strong>
-          <span>{peer.name} should show the same number.</span>
+          <span>
+            {peer.name} should show the same number. If you want to check, compare them before{" "}
+            {sending ? `${peer.name} accepts` : "you accept"}. If they differ, someone may be in
+            between: press {sending ? "Cancel" : "Decline"}.
+          </span>
+        </p>
+      )}
+      {numberMissing && directActive(transfer) && (
+        <p class="check-number">
+          No check number: {peer.name} did not take part in making one. Its page may be from an
+          earlier version, or someone may be in between. Reload the page on both devices and send
+          again. If it is still missing then, don’t {sending ? "send it" : "accept"}.
         </p>
       )}
       {sending && status === "pinNeeded" && (
@@ -197,7 +259,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
           )}
         </>
       )}
-      <div class="actions">
+      <div class={`actions ${settling}`}>
         {asksMe && (
           <>
             <button type="button" class="button primary" onClick={() => accept()}>

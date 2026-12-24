@@ -8,6 +8,7 @@ const PATHS = {
   add: "M12 5v14M5 12h14",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5",
   close: "M6 6l12 12M18 6L6 18",
+  more: "M6 9.500l6 6 6-6",
   down: "M12 4v12M6.5 11l5.5 5.5 5.5-5.500M5 20.500h14",
 } as const;
 

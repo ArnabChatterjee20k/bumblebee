@@ -28,9 +28,9 @@ print(json.dumps([[i.filename, i.file_size, z.read(i)[:20].decode(), i.date_time
 test("Python reads the zip", async () => {
   const big = new Uint8Array(9 * 1024 * 1024).fill(65);
   const blob = await zip([
-    { path: "a/hello.txt", modified, content: new Blob(["hello ", "bee"]) },
-    { path: "फ़ोटो 🐝.txt", modified: -1, content: new Blob([]) },
-    { path: "big", modified, content: new Blob([big]) },
+    { path: "a/hello.txt", modified, pieces: [new Blob(["hello "]), new Blob(["bee"])] },
+    { path: "फ़ोटो 🐝.txt", modified: -1, pieces: [] },
+    { path: "big", modified, pieces: [new Blob([big])] },
   ]);
   expect(await readBack(blob)).toEqual([
     ["a/hello.txt", 9, "hello bee", [2024, 5, 6, 7, 8, 10]],

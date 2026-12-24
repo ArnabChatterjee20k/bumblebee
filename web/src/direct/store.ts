@@ -6,6 +6,7 @@ const ABANDONED_AFTER = 7 * DAY;
 /** The browser may still be copying a download out of our storage. */
 const DOWNLOADED_AFTER = DAY / 24;
 const UNUSED_ROOM_AFTER = DAY;
+const SENDING = "sending";
 
 export interface Room {
   room: string;
@@ -14,11 +15,21 @@ export interface Room {
   used: boolean;
 }
 
+/** Proves to the receiver that a later try comes from the same device. */
+export interface SendingKey extends ReconnectKey {
+  transfer: string;
+  created: number;
+}
+
 export interface TransferRecord {
   id: string;
   reconnect: ReconnectKey;
+  /** From the connection on which the key was told. */
+  checkNumber?: string | null;
   updated: number;
   downloaded: boolean;
+  /** What to show after a reload. An earlier version did not store it. */
+  about?: { label: string; from: string; files: number; size: number };
   /**
    * The try that works on it, on any tab. Only this one may delete stored chunks, or it would take
    * them away from a newer try that counts on them.
@@ -35,7 +46,10 @@ export interface SavedFile {
   path: string;
   size: number;
   modified: number;
-  /** Its name was taken, but it is still empty. */
+  /**
+   * Noted before the file is there, so a closed page never leaves one that nobody knows. It may be
+   * missing, empty or whole.
+   */
   unfinished?: boolean;
 }
 
@@ -45,14 +59,50 @@ export interface Arrived {
   chunks: Map<number, Set<number>>;
 }
 
+/** What the browser still holds of a transfer that no page works on. */
+export interface StoredFiles {
+  id: string;
+  label: string;
+  /** Null when an earlier version stored it. */
+  from: string | null;
+  files: number;
+  size: number;
+  /** Including what was saved in a folder. */
+  arrived: number;
+  /** The space it takes in the browser. */
+  bytes: number;
+  /** It went to the downloads, and this is a copy. */
+  downloaded: boolean;
+  updated: number;
+  owner: string;
+}
+
+/** The browser could not read or write. Chrome 153 also says it like this when the disk is full. */
+export class StorageError extends Error {
+  constructor(
+    cause?: unknown,
+    message = "This device can’t store anything right now. Its disk may be full: free some up and send the same files again.",
+  ) {
+    super(message, { cause });
+  }
+}
+
+/** Errors from a frame are not of this page's `Error`. */
+const isFull = (error: unknown) => (error as Error | null)?.name === "QuotaExceededError";
+
 /**
  * What direct mode remembers in IndexedDB. A chunk's presence is the record that it arrived, so
  * data and progress cannot disagree.
  */
 export class Store {
   private database: Promise<IDBDatabase> | null = null;
+  private isCutOff = false;
+  private frame: HTMLIFrameElement | null = null;
 
-  constructor(private readonly name = "bumblebee-direct") {}
+  /** The browser closed the database by itself, and may have deleted it. */
+  onClosed = () => {};
+
+  constructor(readonly name = "bumblebee-direct") {}
 
   async setting(key: string): Promise<string | null> {
     return (await this.read<string | undefined>("settings", (s) => s.get(key))) ?? null;
@@ -63,6 +113,23 @@ export class Store {
       if (value === null) store("settings").delete(key);
       else store("settings").put(value, key);
     });
+  }
+
+  async sendingKeys(transfer: string): Promise<SendingKey[]> {
+    const keys = await this.read<SendingKey[] | undefined>("settings", (s) => s.get(SENDING));
+    return (keys ?? []).filter((key) => key.transfer === transfer);
+  }
+
+  async keepSendingKey(transfer: string, { tag, secret }: ReconnectKey): Promise<void> {
+    const created = Date.now();
+    await this.changeSendingKeys((keys) => [
+      ...keys.filter((key) => isRecent(key, created)),
+      { transfer, tag, secret, created },
+    ]);
+  }
+
+  async forgetSendingKey(tag: string): Promise<void> {
+    await this.changeSendingKeys((keys) => keys.filter((key) => key.tag !== tag));
   }
 
   rooms(): Promise<Room[]> {
@@ -91,6 +158,16 @@ export class Store {
     return this.write(["transfers"], (store) => store("transfers").put(record));
   }
 
+  changeKey(
+    id: string,
+    key: Pick<TransferRecord, "reconnect" | "checkNumber">,
+    owner: string,
+  ): Promise<void> {
+    return this.writeAsOwner(id, owner, (store, record) =>
+      store("transfers").put({ ...record, ...key }),
+    );
+  }
+
   async arrived(id: string): Promise<Arrived> {
     const saved = await this.savedFiles(id);
     const keys = await this.read("chunks", (s) => s.getAllKeys(within(id)));
@@ -103,17 +180,49 @@ export class Store {
     return { saved: saved.filter(({ unfinished }) => !unfinished), chunks };
   }
 
-  putChunks(id: string, chunks: Chunk[]): Promise<void> {
-    return this.write(["chunks"], (store) => {
-      for (const { file, chunk, data } of chunks) {
-        store("chunks").put(new Blob([data]), [id, file, chunk]);
-      }
-    });
+  /** Everything that takes space here. */
+  async storedFiles(): Promise<StoredFiles[]> {
+    const found: StoredFiles[] = [];
+    for (const { id, about, downloaded, updated, owner } of await this.transfers()) {
+      // Refers to the pieces without loading them.
+      const pieces = await this.read<Blob[]>("chunks", (s) => s.getAll(within(id)));
+      if (pieces.length === 0) continue;
+      const { saved, chunks } = await this.arrived(id);
+      const sum = (items: { size: number }[]) => items.reduce((all, { size }) => all + size, 0);
+      const bytes = sum(pieces);
+      const arrived = bytes + sum(saved);
+      found.push({
+        ...{ label: "Files from before", from: null, files: chunks.size, size: arrived },
+        ...about,
+        ...{ id, arrived, bytes, downloaded, updated, owner },
+      });
+    }
+    return found;
   }
 
-  /** Refers to the stored chunks without loading them. */
-  async file(id: string, file: number): Promise<Blob> {
-    return new Blob(await this.read<Blob[]>("chunks", (s) => s.getAll(within(id, file))));
+  /** Only while the transfer is recorded: without the record nobody would ever delete them. */
+  async putChunks(id: string, chunks: Chunk[]): Promise<void> {
+    let isRecorded = false;
+    await this.write(["transfers", "chunks"], (store) => {
+      const request = store("transfers").getKey(id);
+      request.onsuccess = () => {
+        isRecorded = request.result !== undefined;
+        if (!isRecorded) return;
+        for (const { file, chunk, data } of chunks) {
+          store("chunks").put(new Blob([data]), [id, file, chunk]);
+        }
+      };
+    });
+    if (!isRecorded) throw new StorageError();
+  }
+
+  /**
+   * Refers to the stored chunks without loading them. Use them as they are: now and then Chrome 159
+   * ends the page when a new Blob is made from these, also with `slice`. One for each of 10,000
+   * files ended it half of the time, so a transfer makes one at most.
+   */
+  pieces(id: string, file: number): Promise<Blob[]> {
+    return this.read("chunks", (s) => s.getAll(within(id, file)));
   }
 
   /** Files that nobody finished if no page is saving now. */
@@ -150,6 +259,7 @@ export class Store {
   }
 
   async cleanUp(now = Date.now()): Promise<void> {
+    await this.changeSendingKeys((keys) => keys.filter((key) => isRecent(key, now)));
     for (const { id, updated, downloaded, owner } of await this.transfers()) {
       if (now - updated > (downloaded ? DOWNLOADED_AFTER : ABANDONED_AFTER))
         await this.forget(id, owner);
@@ -166,9 +276,18 @@ export class Store {
     return saved.filter((one) => one !== true);
   }
 
+  /** Reads and writes in one transaction, so no other tab gets in between. */
+  private changeSendingKeys(change: (keys: SendingKey[]) => SendingKey[]): Promise<void> {
+    return this.write(["settings"], (store) => {
+      const settings = store("settings");
+      const request: IDBRequest<SendingKey[] | undefined> = settings.get(SENDING);
+      request.onsuccess = () => settings.put(change(request.result ?? []), SENDING);
+    });
+  }
+
   private open(): Promise<IDBDatabase> {
     this.database ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open(this.name, 1);
+      const request = this.factory().open(this.name, 1);
       request.onupgradeneeded = () => {
         const database = request.result;
         database.createObjectStore("settings");
@@ -178,18 +297,65 @@ export class Store {
         database.createObjectStore("chunks"); // [transfer, file, chunk]
       };
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onerror = () => {
+        this.isCutOff = request.error?.name === "UnknownError";
+        reject(request.error);
+      };
     });
-    return this.database;
+    const opening = this.database;
+    opening.then(
+      (database) => {
+        database.onclose = () => {
+          this.forgetDatabase(opening);
+          this.onClosed();
+        };
+      },
+      () => this.forgetDatabase(opening), // so the next one tries again
+    );
+    return opening;
+  }
+
+  /**
+   * After the disk was full, Chrome 159 refuses this page the storage until it is reloaded, even
+   * when there is room again. A new frame in the page is let in, unless the disk is still full.
+   */
+  private factory(): IDBFactory {
+    if (this.isCutOff) {
+      this.frame?.remove();
+      this.frame = document.createElement("iframe");
+      this.frame.hidden = true;
+      document.body.append(this.frame);
+    }
+    return this.frame?.contentWindow?.indexedDB ?? indexedDB;
+  }
+
+  private forgetDatabase(opened: Promise<IDBDatabase>): void {
+    if (this.database === opened) this.database = null;
+  }
+
+  private async transaction(names: string[], mode: IDBTransactionMode): Promise<IDBTransaction> {
+    const opened = this.open();
+    const database = await opened;
+    try {
+      return database.transaction(names, mode);
+    } catch {
+      // The browser closes it when the disk is full, and may have deleted what was in it.
+      this.forgetDatabase(opened);
+      return (await this.open()).transaction(names, mode);
+    }
   }
 
   private async read<T>(name: string, ask: (store: IDBObjectStore) => IDBRequest): Promise<T> {
-    const database = await this.open();
-    return new Promise((resolve, reject) => {
-      const request = ask(database.transaction(name).objectStore(name));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
+    try {
+      const transaction = await this.transaction([name], "readonly");
+      return await new Promise((resolve, reject) => {
+        const request = ask(transaction.objectStore(name));
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } catch (error) {
+      throw new StorageError(error);
+    }
   }
 
   /** Checks and changes in one transaction, so no other tab gets in between. */
@@ -210,15 +376,21 @@ export class Store {
     names: string[],
     change: (store: (name: string) => IDBObjectStore) => void,
   ): Promise<void> {
-    const database = await this.open();
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction(names, "readwrite");
-      transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(transaction.error);
-      change((name) => transaction.objectStore(name));
-    });
+    try {
+      const transaction = await this.transaction(names, "readwrite");
+      await new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+        change((name) => transaction.objectStore(name));
+      });
+    } catch (error) {
+      if (!isFull(error)) throw new StorageError(error);
+      throw new DOMException("The disk is full.", "QuotaExceededError");
+    }
   }
 }
+
+const isRecent = ({ created }: SendingKey, now: number) => now - created < ABANDONED_AFTER;
 
 /** Every key that starts with these values: arrays sort after numbers. */
 function within(...start: (string | number)[]): IDBKeyRange {

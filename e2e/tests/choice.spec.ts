@@ -1,3 +1,4 @@
+import type { Page, Request } from "@playwright/test";
 import type { Device } from "../support/device";
 import { contentsOf, hashFile, makeFile } from "../support/files";
 import { COMPUTER, expect, PIN, test } from "../support/test";
@@ -6,7 +7,7 @@ test.use({ connectionLossExpected: true });
 
 const chooseFiles = ({ page }: Device) => page.getByRole("button", { name: "Choose files" });
 
-test("files for a device that left go to nobody else, and to it once it is back", async ({
+test("files for a device that left go to nobody until someone is chosen again", async ({
   start,
   newDevice,
   scratch,
@@ -32,13 +33,21 @@ test("files for a device that left go to nobody else, and to it once it is back"
   await expect(chooseFiles(cem)).toBeDisabled();
   await chooser.setFiles(letter);
   await expect(cem.page.getByRole("alert")).toContainText("Nothing was sent");
-  await expect(cem.page.getByText("Bob is not here right now.")).toBeVisible();
-  await expect(cem.page.getByRole("radio", { name: "Bob" })).toBeChecked();
+  await expect(
+    cem.page.getByText("Bob is no longer connected. Choose who to send to."),
+  ).toBeVisible();
   await expect(cem.transfer("letter.txt")).toHaveCount(0);
 
+  // Someone called Bob is there. Nothing shows that it is the same device, so the page asks.
   await bob.page.goto(address);
-  await expect(chooseFiles(cem)).toBeEnabled();
-  await expect(cem.page.getByRole("radio", { name: "Bob" })).toBeChecked();
+  const newBob = cem.page.getByRole("radio", { name: "Bob" });
+  await expect(
+    cem.page.getByText("The connection to Bob was interrupted. Tap Bob again to send files there."),
+  ).toBeVisible();
+  await expect(cem.page.getByText("no longer connected")).toHaveCount(0);
+  await expect(newBob).not.toBeChecked();
+  await expect(chooseFiles(cem)).toBeDisabled();
+  await newBob.check();
   await cem.chooseFiles(letter);
   const { path } = await bob.accept("letter.txt");
   expect(await hashFile(path)).toBe(await hashFile(letter));
@@ -166,6 +175,25 @@ test("a device chosen before the computer listed it is still chosen after a relo
   await expect(radio).toBeChecked();
 });
 
+test("after a reload nothing can be sent until the computer has answered", async ({
+  phone,
+  otherPhone,
+}) => {
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.page.route("**/api/state", (route) => route.abort());
+  let introductions = 0;
+  phone.page.on("websocket", () => introductions++);
+  await phone.page.reload();
+  await expect(phone.page.getByText("Looking for office-pc…")).toBeVisible();
+  await phone.page.waitForTimeout(2000); // the computer is asked again meanwhile
+  await expect(chooseFiles(phone)).toHaveCount(0);
+  expect(introductions).toBe(0);
+
+  await phone.page.unroute("**/api/state");
+  await expect(phone.page.getByRole("radio", { name: "Through a computer" })).toBeChecked();
+  await expect(chooseFiles(phone)).toBeEnabled();
+});
+
 test("after a reload a choice that can't be found again never becomes the computer", async ({
   pc,
   phone,
@@ -193,6 +221,16 @@ test("after a reload a choice that can't be found again never becomes the comput
   await expect(chooseFiles(phone)).toBeEnabled();
 });
 
+type Introduction =
+  | { type: "welcome"; id: string }
+  | { type: "peers"; peers: { id: string; device: string | null }[] };
+
+function onIntroduction(page: Page, heard: (message: Introduction) => void) {
+  page.on("websocket", (socket) =>
+    socket.on("framereceived", ({ payload }) => heard(JSON.parse(String(payload)))),
+  );
+}
+
 test("a device is one choice with several tabs, and has the number it shows itself", async ({
   pc,
   phone,
@@ -203,8 +241,33 @@ test("a device is one choice with several tabs, and has the number it shows itse
   const marias = [await newDevice("phone", "Maria"), await newDevice("phone", "Maria")];
   for (const maria of marias) await maria.pair(server.address, PIN);
   const tab = await phone.page.context().newPage();
+  const tabId = new Promise<string>((resolve) => {
+    onIntroduction(tab, (message) => {
+      if (message.type === "welcome") resolve(message.id);
+    });
+  });
+  // The computer's page is open before the tab, and follows to it once it has heard of it.
+  const follows = new Promise<void>((resolve) => {
+    let heard = false;
+    onIntroduction(pc.page, async (message) => {
+      if (message.type !== "peers") return;
+      const id = await tabId;
+      const { device } = message.peers.find((peer) => peer.id === id) ?? {};
+      heard ||= !!device && message.peers.find((peer) => peer.device === device)?.id === id;
+    });
+    const answered = async (request: Request) => {
+      if (!heard || !request.url().endsWith("/api/state")) return;
+      pc.page.off("request", answered);
+      await request.response();
+      resolve();
+    };
+    pc.page.on("request", answered);
+  });
+  await pc.page.reload();
+  await expect.poll(() => pc.page.locator(".target-name").count()).toBe(4);
   await tab.goto(server.address);
   await expect(tab.getByRole("heading", { name: "Send to" })).toBeVisible();
+  await follows;
 
   const names = (page: typeof tab) => page.locator(".target-name").allTextContents();
   for (const page of [pc.page, phone.page]) {
@@ -223,4 +286,53 @@ test("a device is one choice with several tabs, and has the number it shows itse
   await pc.chooseFiles(await makeFile(scratch, "note.txt", 12));
   await expect(tab.getByRole("listitem", { name: "note.txt" })).toBeVisible();
   await expect(phone.transfer("note.txt")).toHaveCount(0);
+});
+
+test("devices that are away take one row, and the chosen one stays on the screen", async ({
+  phone,
+  otherPhone,
+  server,
+  newDevice,
+}) => {
+  test.slow();
+  const { page } = phone;
+  const away: Device[] = [];
+  for (const name of ["Cem", "Dora", "Emil"]) {
+    const device = await newDevice("phone", name);
+    await device.pair(server.address, PIN);
+    away.push(device);
+  }
+  const radio = (name: string) => page.getByRole("radio", { name });
+  await radio("Dora").check();
+  for (const device of away) await device.leave();
+  // The computer counts a device as away after ten seconds.
+  const fold = page.getByRole("button", { name: "Not here right now (2)" });
+  await expect(fold).toBeVisible({ timeout: 30_000 });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(radio("Dora")).toBeChecked();
+  await expect(radio(otherPhone.name)).toBeVisible();
+  await expect(radio("Cem")).toHaveCount(0);
+
+  await fold.focus();
+  await page.keyboard.press("Enter");
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await radio("Emil").focus();
+  await page.keyboard.press("Space");
+  // It keeps its place under the finger, and the keyboard stays on it.
+  await expect(radio("Emil")).toBeChecked();
+  await expect(radio("Emil")).toBeFocused();
+  await expect(chooseFiles(phone)).toHaveAccessibleDescription("To Emil");
+  // Also when it moves up because it is back.
+  await away[2]?.page.goBack();
+  await expect(page.getByRole("button", { name: "Not here right now (2)" })).toBeVisible();
+  await expect(radio("Emil")).toBeChecked();
+  await expect(radio("Emil")).toBeFocused();
+  await away[2]?.leave();
+  await page.getByRole("button", { name: /Not here right now/ }).click();
+  await expect(radio("Emil")).toBeChecked();
+  await expect(radio("Dora")).toHaveCount(0);
+  await expect(fold).toBeVisible();
+
+  await away[0]?.page.goBack();
+  await expect(radio("Cem")).toBeVisible();
 });

@@ -4,5 +4,6 @@ dist
 test-results
 playwright-report
 .bumblebee
+THIRD-PARTY-LICENCES.txt
 e2e/wifi*-results
 e2e/wifi*-report

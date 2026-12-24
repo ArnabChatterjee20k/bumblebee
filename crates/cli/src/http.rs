@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 
+use crate::arriving::{Arriving, LastPiece};
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::{Coverage, Download, Sent};
@@ -44,9 +45,13 @@ use crate::{network, reachable, web};
 const ONLINE: Duration = Duration::from_secs(10);
 /// How often to look for what another bumblebee on this computer changed.
 const LOOK_AT_OTHERS: Duration = Duration::from_secs(5);
+/// How often to look whether the save folder is still there.
+const LOOK_FOR_FOLDER: Duration = Duration::from_secs(3);
 /// An upload that got nothing for this long is not waited for. A locked phone may still go on.
 const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
+/// For everything else. The longest that a page sends is a name, a PIN and the secret of a link.
+const MAX_SMALL_BODY: usize = 16 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
 /// How long to wait before trying to save files again that could not be saved. It doubles each
@@ -149,12 +154,15 @@ pub struct Server {
     wrong_pins: Attempts,
     reachable_questions: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
+    arriving: Arriving,
     /// When each upload began or last got something, in this run.
     last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     /// What each device began to download during this run.
     downloads: Mutex<HashMap<DownloadKey, Downloaded>>,
+    /// What each device has downloaded completely in this run, by transfer and device.
+    downloaded: Mutex<HashMap<String, HashMap<String, HashSet<Part>>>>,
     /// Every download holds a copy, and everything that may announce an arrival, until that is done.
     running: Arc<()>,
     /// Transfers that arrived during this run. Each is announced once.
@@ -169,6 +177,7 @@ pub struct Server {
 struct DownloadKey {
     transfer: String,
     device: String,
+    part: Part,
     /// Changes with the contents.
     etag: String,
 }
@@ -184,6 +193,14 @@ struct Downloaded {
     complete: bool,
     by: String,
     what: String,
+}
+
+/// What of a transfer is downloaded at once.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    /// The zip.
+    All,
+    File(u32),
 }
 
 type Result<T, E = ApiError> = std::result::Result<T, E>;
@@ -232,9 +249,11 @@ impl Server {
             wrong_pins: Attempts::new(5, 30),
             reachable_questions: Attempts::new(10, 30),
             last_seen: Mutex::default(),
+            arriving: Arriving::default(),
             last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
+            downloaded: Mutex::default(),
             running: Arc::default(),
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
@@ -243,6 +262,9 @@ impl Server {
         });
         tokio::spawn(follow_others(Arc::downgrade(&server)));
         tokio::spawn(retry_problems(Arc::downgrade(&server)));
+        let watched = Arc::downgrade(&server);
+        // A drive on the network can keep whoever looks at it waiting.
+        std::thread::spawn(move || watch_save_folder(&watched));
         Ok(server)
     }
 
@@ -315,6 +337,20 @@ impl Server {
     fn announce(&self, event: Event) {
         // Nobody may be listening.
         let _ = self.events.send(event);
+    }
+
+    /// Says in the terminal what has to be fixed here, but not again and again while devices keep
+    /// trying, or a drive comes and goes. False when it was said a moment ago.
+    fn tell(&self, trouble: &str) -> bool {
+        let mut told = lock(&self.told);
+        let known = told
+            .as_ref()
+            .is_some_and(|(at, known)| known == trouble && at.elapsed() < Duration::from_secs(60));
+        if !known {
+            self.announce(Event::Trouble(trouble.to_string()));
+            *told = Some((Instant::now(), trouble.to_string()));
+        }
+        !known
     }
 
     /// Offers files for another run of bumblebee.
@@ -419,6 +455,7 @@ impl Server {
 
     fn forget_progress(&self, id: &str) {
         lock(&self.zips).remove(id);
+        lock(&self.downloaded).remove(id);
         lock(&self.last_received).remove(id);
     }
 
@@ -508,6 +545,12 @@ impl Server {
         download.parts = Coverage::default();
         download.complete = true;
         drop(downloads);
+        lock(&self.downloaded)
+            .entry(key.transfer.clone())
+            .or_default()
+            .entry(key.device.clone())
+            .or_default()
+            .insert(key.part);
         self.announce(Event::Downloaded {
             transfer: key.transfer.clone(),
             by: by.to_string(),
@@ -516,11 +559,26 @@ impl Server {
         requests
     }
 
+    /// The other devices whose browser received all of a transfer.
+    fn downloaded_by(&self, transfer: &Transfer) -> Vec<String> {
+        let downloaded = lock(&self.downloaded);
+        let has_all = |parts: &HashSet<Part>| {
+            parts.contains(&Part::All) || parts.len() as u64 == transfer.files
+        };
+        let devices = downloaded.get(&transfer.id).into_iter().flatten();
+        let mut devices: Vec<_> = devices
+            .filter(|(id, parts)| transfer.sender.as_ref() != Some(id) && has_all(parts))
+            .map(|(id, _)| id.clone())
+            .collect();
+        devices.sort();
+        devices
+    }
+
     /// The answer to a request for `download`, which gets announced when the device has it.
     fn send<R: Read + Send + 'static>(
         self: &Arc<Self>,
         device: Device,
-        transfer: String,
+        (transfer, part): (String, Part),
         download: Download,
         what: String,
         request: &HeaderMap,
@@ -529,6 +587,7 @@ impl Server {
         let key = DownloadKey {
             transfer,
             device: device.id,
+            part,
             etag: download.etag.clone(),
         };
         let (server, size) = (self.clone(), download.size);
@@ -580,6 +639,7 @@ impl Server {
             .route("/api/devices/{id}", delete(remove_device))
             .route("/api/introduce", get(introduce_paired))
             .route("/api/reachable", post(reachable))
+            .layer(DefaultBodyLimit::max(MAX_SMALL_BODY))
             .layer(middleware::from_fn_with_state(self.clone(), tell_trouble))
             .with_state(self);
         with_web_app(api.layer(host_check))
@@ -641,8 +701,21 @@ impl Server {
     fn describe(&self, device: Device) -> DeviceInfo {
         let online = lock(&self.last_seen)
             .get(&device.id)
-            .is_some_and(|at| at.elapsed() < ONLINE);
+            .is_some_and(|at| at.elapsed() < ONLINE)
+            || self.arriving.is_sending_anything(&device.id);
         DeviceInfo { device, online }
+    }
+
+    fn describe_transfer(&self, me: &Device, transfer: Transfer) -> TransferInfo {
+        let sender = transfer.sender.as_deref();
+        let sending = !transfer.complete
+            && sender.is_some_and(|sender| self.arriving.is_sending(sender, &transfer.id));
+        let downloaded_by = is_sender(me, &transfer).then(|| self.downloaded_by(&transfer));
+        TransferInfo {
+            transfer,
+            sending,
+            downloaded_by,
+        }
     }
 
     /// Why nothing can be saved right now, for the owner, who may know the path and can fix it.
@@ -668,6 +741,22 @@ impl Server {
             return Err(ApiError::NOT_FOUND);
         }
         Ok(transfer)
+    }
+
+    /// Stores a part of a transfer.
+    fn receive(&self, me: &Device, id: &str, body: &Body) -> Result<()> {
+        let transfer = self.visible(me, id)?;
+        if !is_sender(me, &transfer) {
+            return Err(ApiError::Forbidden("Only the sender can add to this."));
+        }
+        let _running = self.running.clone();
+        self.store.receive(id, &chunk::decode(&body.0)?)?;
+        lock(&self.last_received).insert(id.to_string(), Instant::now());
+        if !transfer.complete {
+            // It has been stored, whatever goes wrong with telling about it.
+            let _ = self.announce_arrival(me, id);
+        }
+        Ok(())
     }
 
     /// The transfer, if this device may read its files. What was sent to this computer is in the
@@ -706,6 +795,21 @@ async fn follow_others(server: Weak<Server>) {
         let _ = server.run(|s| Ok(s.access()?)).await;
         drop(server);
         tokio::time::sleep(LOOK_AT_OTHERS).await;
+    }
+}
+
+/// Notices also while nobody sends that the save folder is gone, say with its drive.
+fn watch_save_folder(server: &Weak<Server>) {
+    let mut said = false;
+    loop {
+        std::thread::sleep(LOOK_FOR_FOLDER);
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        said = match server.store.look_for_folder() {
+            Some(problem) => said || server.tell(&problem.to_string()),
+            None => false,
+        };
     }
 }
 
@@ -763,19 +867,11 @@ fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     bare.parse().ok().or_else(with_port)
 }
 
-/// Says in the terminal what has to be fixed here, but not again and again while devices keep
-/// trying. As an event, because a terminal may keep whoever writes to it waiting.
+/// As an event, because a terminal may keep whoever writes to it waiting.
 async fn tell_trouble(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
     let response = next.run(request).await;
     if let Some(Trouble(trouble)) = response.extensions().get() {
-        let mut told = lock(&server.told);
-        let known = told
-            .as_ref()
-            .is_some_and(|(at, known)| known == trouble && at.elapsed() < Duration::from_secs(60));
-        if !known {
-            server.announce(Event::Trouble(trouble.clone()));
-            *told = Some((Instant::now(), trouble.clone()));
-        }
+        server.tell(trouble);
     }
     response
 }
@@ -804,6 +900,16 @@ struct DeviceInfo {
     online: bool,
 }
 
+#[derive(Serialize)]
+struct TransferInfo {
+    #[serde(flatten)]
+    transfer: Transfer,
+    sending: bool,
+    /// Only the sender is told.
+    #[serde(rename = "downloadedBy", skip_serializing_if = "Option::is_none")]
+    downloaded_by: Option<Vec<String>>,
+}
+
 fn is_sender(device: &Device, transfer: &Transfer) -> bool {
     transfer.sender.as_deref() == Some(&device.id)
 }
@@ -826,6 +932,29 @@ impl FromRequestParts<Arc<Server>> for Paired {
     async fn from_request_parts(parts: &mut Parts, server: &Arc<Server>) -> Result<Self> {
         let device = server.device(&parts.headers).await?;
         device.map(Paired).ok_or(ApiError::Unauthorized)
+    }
+}
+
+/// A device that sends a part of a transfer. `Body` notes every piece of it, because a part can
+/// take minutes on slow Wi-Fi.
+struct SendingPart {
+    me: Device,
+    id: String,
+}
+
+impl FromRequestParts<Arc<Server>> for SendingPart {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        server: &Arc<Server>,
+    ) -> std::result::Result<Self, Response> {
+        let paired = Paired::from_request_parts(parts, server).await;
+        let Paired(me) = paired.map_err(IntoResponse::into_response)?;
+        let path = Path::<String>::from_request_parts(parts, server).await;
+        let Path(id) = path.map_err(IntoResponse::into_response)?;
+        parts.extensions.insert(server.arriving.begin(&me.id, &id));
+        Ok(Self { me, id })
     }
 }
 
@@ -855,10 +984,14 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     async fn from_request(request: Request, state: &S) -> Result<Self> {
         // On a time limit per piece, so a slow connection may take as long as it needs.
         let stopped = Arc::new(AtomicBool::new(false));
+        let last_piece = request.extensions().get::<LastPiece>().cloned();
         let request = request.map(|body| {
             let stopped = stopped.clone();
             let pieces = body.into_data_stream().timeout(*MAX_PAUSE);
             axum::body::Body::from_stream(pieces.map(move |piece| {
+                if let (Ok(_), Some(last_piece)) = (&piece, &last_piece) {
+                    last_piece.note();
+                }
                 piece.unwrap_or_else(|too_long| {
                     stopped.store(true, Ordering::Relaxed);
                     Err(axum::Error::new(too_long))
@@ -869,6 +1002,9 @@ impl<S: Send + Sync> FromRequest<S> for Body {
             Ok(body) => Ok(Body(body)),
             // A phone that was asleep goes on by itself after this.
             Err(_) if stopped.load(Ordering::Relaxed) => Err(ApiError::TooSlow),
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::Invalid(
+                "That is too much for one request. Send less at once.".into(),
+            )),
             Err(e) => Err(ApiError::Invalid(format!(
                 "The request cannot be read: {}.",
                 e.body_text()
@@ -1020,6 +1156,8 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 .collect();
             let mut transfers = s.store.transfers()?;
             transfers.retain(|transfer| may_see(&me, transfer));
+            let transfers = transfers.into_iter().map(|t| s.describe_transfer(&me, t));
+            let transfers: Vec<_> = transfers.collect();
             let save_problem = match me.owner {
                 true => s.save_problem(),
                 false => None,
@@ -1060,12 +1198,14 @@ async fn begin(
             let _running = s.running.clone();
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
+            // The first part follows in a moment.
+            s.arriving.begin(&me.id, &transfer.id);
             lock(&s.last_received).insert(transfer.id.clone(), Instant::now());
             if transfer.complete {
                 let _ = s.announce_arrival(&me, &transfer.id);
             }
             Ok(Json(json!({
-                "transfer": transfer,
+                "transfer": s.describe_transfer(&me, transfer),
                 "chunkSize": CHUNK_SIZE,
                 "missing": missing,
             })))
@@ -1082,6 +1222,7 @@ async fn progress(
         .run(move |s| {
             let transfer = s.visible(&me, &id)?;
             let missing = s.store.missing(&id)?;
+            let transfer = s.describe_transfer(&me, transfer);
             Ok(Json(json!({"transfer": transfer, "missing": missing})))
         })
         .await
@@ -1089,23 +1230,24 @@ async fn progress(
 
 async fn receive(
     State(server): State<Arc<Server>>,
-    Paired(me): Paired,
-    Path(id): Path<String>,
+    part: SendingPart,
     body: Body,
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
-            let transfer = s.visible(&me, &id)?;
-            if !is_sender(&me, &transfer) {
-                return Err(ApiError::Forbidden("Only the sender can add to this."));
-            }
-            let _running = s.running.clone();
-            s.store.receive(&id, &chunk::decode(&body.0)?)?;
-            lock(&s.last_received).insert(id.clone(), Instant::now());
-            if !transfer.complete {
-                // It has been stored, whatever goes wrong with telling about it.
-                let _ = s.announce_arrival(&me, &id);
-            }
+            let SendingPart { me, id } = part;
+            s.receive(&me, &id, &body).or_else(|error| {
+                // It was let in when it began, and may have been removed since, with its transfers.
+                match s
+                    .computer
+                    .devices()?
+                    .iter()
+                    .any(|device| device.id == me.id)
+                {
+                    true => Err(error),
+                    false => Err(ApiError::Unauthorized),
+                }
+            })?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -1196,10 +1338,17 @@ async fn file(
                 size: metadata.len(),
                 etag: format!("{id}-{index}-{:x}-{changed:x}", metadata.len()),
             };
-            s.send(me, id, download, name, &headers, move |start| {
-                file.seek(SeekFrom::Start(start))?;
-                Ok(file)
-            })
+            s.send(
+                me,
+                (id, Part::File(index)),
+                download,
+                name,
+                &headers,
+                move |start| {
+                    file.seek(SeekFrom::Start(start))?;
+                    Ok(file)
+                },
+            )
         })
         .await
 }
@@ -1237,7 +1386,14 @@ async fn zip(
                 etag: zip.etag().to_string(),
             };
             let open = |start| Ok(ZipReader::new(zip, start));
-            s.send(me, id, download, transfer.label, &headers, open)
+            s.send(
+                me,
+                (id, Part::All),
+                download,
+                transfer.label,
+                &headers,
+                open,
+            )
         })
         .await
 }
@@ -1309,6 +1465,9 @@ async fn remove_device(
             s.computer.remove_device(&id)?;
             lock(&s.last_seen).remove(&id);
             lock(&s.downloads).retain(|key, _| key.device != id);
+            for devices in lock(&s.downloaded).values_mut() {
+                devices.remove(&id);
+            }
             // Its open connection ends even if the store has trouble.
             s.introductions.remove_device(&id);
             s.store.forget_device(&id)?;
@@ -1391,8 +1550,10 @@ mod tests {
         let hold = lock(&server.arrived);
         let answer = tokio::spawn(receive(
             State(server.clone()),
-            Paired(tablet),
-            Path(id.clone()),
+            SendingPart {
+                me: tablet,
+                id: id.clone(),
+            },
             Body(frames.into()),
         ));
         while !server.store.transfer(&id).unwrap().complete {

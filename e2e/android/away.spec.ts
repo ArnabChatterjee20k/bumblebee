@@ -55,6 +55,7 @@ for (const how of ["screen off", "another app"] as const) {
     const sentBefore = road.up;
     console.log(`${how}: ${left / MIB} MiB there when leaving, ${back / MIB} when back`);
     expect(back).toBeLessThan(FILM);
+    await expect(android.device.transfer("film.mp4")).toContainText("It stood still while");
     road.bytesPerSecond = Number.POSITIVE_INFINITY;
 
     await expect(android.device.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`, {

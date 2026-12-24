@@ -1,4 +1,7 @@
 import { DirectMode } from "./direct";
+import type { StoredFiles } from "./store";
+
+export type { StoredFiles };
 
 /**
  * Direct mode: devices send to each other over WebRTC. See docs/protocol.md.
@@ -44,7 +47,9 @@ export interface DirectTransfer {
   status: DirectStatus;
   /** Both people see the same number when nobody sits in between. */
   checkNumber: string | null;
-  /** Set when status is "failed", or "pinNeeded" after a wrong PIN. */
+  /** The other page didn't take part in making a number, so there is nothing to compare. */
+  numberMissing: boolean;
+  /** Set when status is "failed", "pinNeeded" after a wrong PIN, or "reconnecting" in vain. */
   message: string | null;
   /**
    * Where accepted files go: into the folder the person chose, or to the browser's downloads. The
@@ -62,6 +67,12 @@ export interface DirectState {
   online: boolean;
   peers: Peer[];
   transfers: DirectTransfer[];
+  /** Something the person should know, whatever they are doing. */
+  warning: string | null;
+  /** What arrived before the page was reloaded and still takes space in the browser. */
+  stored: StoredFiles[];
+  /** The browser deleted what was stored here. Says what the person has to set up again. */
+  lost: string | null;
 }
 
 export interface PairingCode {
@@ -81,6 +92,10 @@ export interface Direct {
   /** Ask senders for this PIN. Remembered on this device; null turns it off. */
   setReceivePin(pin: string | null): Promise<void>;
   getReceivePin(): Promise<string | null>;
+  /** Deletes one of `stored`. */
+  deleteStored(id: string): Promise<void>;
+  /** The person has read `lost`. */
+  confirmLost(): void;
   /** A code to type, and a link (for a QR code) that pairs the other device. */
   createCode(): Promise<PairingCode>;
   /** Throws an Error with a message for people when the code is wrong. */

@@ -32,23 +32,28 @@ another; see [below](#handing-files-to-a-running-server).
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
   whole upload or download takes does not matter, and a download may pause. An answer with a
   file or zip ends its connection, and counts as downloaded when the browser has closed it.
+- A request may have a body of 16 KiB, the list of files 64 MiB and the pieces of files 9 MiB. More is `invalid`.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
 
 ## HTTP, both modes
 
-- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "0.1.0", "pinRequired": bool, "knownAs": string|null}`. No session needed.
+- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "1.0.0", "pinRequired": bool, "knownAs": string|null}`. No session needed.
   `knownAs` is the name of this device when it has a session but first has to enter the PIN, see `POST /api/pair`.
 - `GET /*` → the web app (embedded). Unknown paths outside `/api` give `index.html`.
 
 ## HTTP, server mode
 
-`Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds.
+`Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds, or sending something.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created"}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created", "sending": bool, "downloadedBy"?: [deviceId]}`.
 `savedAs` is the name in the save folder of the one file or folder sent to the computer, once it is there: "holiday (1)" when that name
 was taken. Null when several files or folders were sent at once; then see the list of files.
+`sending`: something of it arrived in the last 5 seconds. Otherwise an unfinished transfer is paused, or its sender is gone.
+`downloadedBy`: the other devices whose browser has received all files, in the zip or one by one. Whether it kept them can't be
+known. Only the sender gets it. The server keeps this in memory, so after a restart the list is empty again; a page must not read
+an empty list as "nobody has it".
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
 `GET …/files` says which and why. The other files are saved.
@@ -169,19 +174,50 @@ The receiver answers on the same `data` channel with text: the number of bytes o
 | receiver | `{"type": "done"}`                                                                                                                                    | Every file is whole, and saved or handed to the browser's downloads                          |
 | both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
 
-A connection that is lost comes back without another Accept. For that both sides know a key, `{"tag", "secret"}`, each part 32 random hex digits:
+Both sides of a transfer know a key, `{"tag", "secret"}`, each part 32 random hex digits. With it a lost connection comes back without another Accept, and a later try at the same files goes on from what is there.
 
-- The sender makes it and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`.
-- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it.
-- That offer has `"proof"` in place of `"reconnect"`: blake3 hex of `secret:sender:<both DTLS fingerprints>`. `accept` has a `"proof"` with `receiver` in place of `sender`. A wrong one is not answered with files. The proof is of no use on another connection.
+- The sender makes a new key for every try and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`. Both sides remember it: the sender until everything has arrived, at most 7 days.
+- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it. Anyone can say that, so both prove it first, see below. Before a new try, the sender asks the chosen device in the same way about the keys of earlier tries.
+- On a connection that came back both sides first send `{"type": "known", "proof"}`, the sender before the receiver. The proof is blake3 hex of `secret:sender:<both DTLS fingerprints>`, or with `receiver` in place of `sender`, so it is of no use on another connection. Only then comes the offer. A device without the right proof, or that says nothing for 10 seconds, is told nothing about the files, nothing it says counts, and the search goes on. For a minute, others that answer go before it.
+- The first offer of a new try has the sender's `"proof"` too, when the chosen device knows a key from an earlier try.
 - When nobody answers within 20 seconds and the sender never heard an `accept`, it gives up.
 
-A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`.
+What the receiver does with an offer:
 
-Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
+| `reconnect` | proof                 |                                                                                                                                                            |
+| ----------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| no          | right, before `offer` | The connection is back. An accepted transfer goes on, a cancelled one is answered with `cancel`                                                            |
+| yes         | right                 | A new try by the same device. A running transfer goes on with the new key. Otherwise the person is asked, and what has arrived counts                      |
+| yes         | none or wrong         | Could be anyone, because the device id and the list of files are no secret. It is a transfer of its own: it neither ends another nor uses what has arrived |
+
+A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`. It doesn't know `known` either: after a loss it sends its proof in the offer, which the receiver still takes. As the receiver it can't answer, so the sender keeps looking and says that the page there should be reloaded. What has arrived still counts then.
+
+A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and after the proofs sends its offer followed by `cancel`. A receiver that knew already answers with `cancel`.
+
+`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), or `"tries"`, see the check number below. A page of an earlier version doesn't send it and ignores it.
+
+Both sides show the same 6-digit check number, so people notice others in between. It protects only while both run the real page: whoever delivers the page, or can change it on plain http, can show any number.
+
+How it is made:
+
+1. The sender picks 32 random hex digits, its part, and puts `"commitment"` in the offer: blake3 hex of `part:<both DTLS fingerprints>`.
+2. The receiver answers at once with a part of its own: `{"type": "random", "part"}`.
+3. Only then the sender tells its part in the same way, once per connection. The receiver ends the connection when it doesn't fit the commitment.
+4. The number is made of blake3 of `<sender's part>:<receiver's part>:<both DTLS fingerprints>`: the first 12 hex digits, modulo 1,000,000.
+
+Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, there is no number.
+
+- Hanging up and trying again must not give more guesses. An offer has one number: on a connection that came back both sides prove the secret that was told on the first one, so that number still holds. There the offer has no `commitment`, and both pages keep showing the first number.
+- For new offers the receiver counts those that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns. After 20, with those that are waiting, it answers new offers with `cancel` and `"reason": "tries"`, and its page says so. New tries at an accepted transfer are counted on that transfer alone, with the same limit of 20, so nobody else can keep it from going on.
+- Both pages show the number while the receiver is asked, before any file is sent (names and sizes are in the offer), and say when to compare it and what to do when they differ. It protects only people who do, and in time. The sender is not asked: a device in between that accepts at once gets the files.
+- Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
+
+Sizes in an offer are claims. Showing it needs no memory for them, and a transfer has at most 1,000,000 chunks, about 8 TB, so that the list in `accept` stays small. Neither side starts a bigger one.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.
+After a reload the page lists what is left, and the person can delete it. When a page is opened, it deletes
+what was last accepted 7 days ago, or handed to the downloads an hour ago.
 
 ## Handing files to a running server
 
