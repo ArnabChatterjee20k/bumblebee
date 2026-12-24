@@ -10,23 +10,21 @@ import {
 } from "./api";
 import { freeName, saveName } from "./device-name";
 import type { OutgoingFile } from "./direct";
+import { type Gone, updateGone } from "./gone";
 import { Observable } from "./observable";
 import { OtherTabs, type Sending } from "./other-tabs";
-import { type Stopped, updateStopped } from "./stopped";
 import { Upload } from "./upload";
 
 const POLL_MS = 1500;
 /** Still often enough for other devices to see this one as online. */
 const HIDDEN_POLL_MS = 5000;
-/** After a longer gap between two states the page may have missed something. */
-const MAX_GAP_MS = 4000;
 
 /** This device's session with the server: what the server knows, and what we are sending. */
 export class Session extends Observable {
   state: ServerState | null = null;
   uploads: Upload[] = [];
-  /** On its way to this device, but gone before it was complete. */
-  stopped: Stopped[] = [];
+  /** Was on its way to this device when the page last saw it. */
+  gone: Gone[] = [];
   signedOut = false;
   reachable = true;
   /** When the computer was asked for the state above. */
@@ -102,12 +100,12 @@ export class Session extends Observable {
   async removeReceived(id: string): Promise<void> {
     await deleteTransfer(id);
     this.removedHere.add(id);
-    this.dismissStopped(id);
+    this.dismissGone(id);
     await this.refresh();
   }
 
-  dismissStopped(id: string): void {
-    this.stopped = this.stopped.filter(({ transfer }) => transfer.id !== id);
+  dismissGone(id: string): void {
+    this.gone = this.gone.filter(({ transfer }) => transfer.id !== id);
     this.changed();
   }
 
@@ -124,8 +122,7 @@ export class Session extends Observable {
     try {
       const state = await getState();
       if (refresh !== this.refreshes) return;
-      const isCertain = this.reachable && Date.now() - this.stateAskedAt < MAX_GAP_MS;
-      this.stopped = updateStopped(this.stopped, this.state, state, this.removedHere, isCertain);
+      this.gone = updateGone(this.gone, this.state, state, this.removedHere);
       this.state = state;
       this.stateAskedAt = askedAt;
       this.reachable = true;
