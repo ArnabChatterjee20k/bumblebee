@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New
+
+- You can try direct transfers without installing anything: <https://arnabchatterjee20k.github.io/bumblebee/>. Two devices connect with two QR codes.
+
 ### Fixed
 
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.

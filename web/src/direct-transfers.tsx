@@ -44,8 +44,9 @@ export function directStatus(transfer: DirectTransfer): string {
     case "paused":
       return "Paused";
     case "reconnecting":
+      if (message) return message;
       return sending
-        ? (message ?? "Connection lost. Trying again…")
+        ? "Connection lost. Trying again…"
         : `Connection lost. Trying again… If ${peer.name} closed the page, they can choose the same files again to continue.`;
     case "saving":
       return "Putting the files together…";
@@ -72,6 +73,8 @@ export function UnfinishedSendCard(props: {
   /** Also those that came while the computer can't be reached. */
   shownTargets: Target[];
   inServerMode: boolean;
+  /** Devices don't find each other again by themselves. */
+  connectsByHand: boolean;
   onSend: (peerId: string, files: OutgoingFile[]) => Promise<void>;
   onForget: () => void;
 }) {
@@ -90,6 +93,9 @@ export function UnfinishedSendCard(props: {
   } again.`;
   const status = () => {
     if (problem) return problem;
+    if (props.connectsByHand && !shownTargets.some(({ name }) => name === to)) {
+      return `Not finished. To continue, connect to ${to} again. Then choose the same files again.`;
+    }
     if (receiver && !isHere) return `Not finished. To continue, open bumblebee on ${to} too.`;
     if (!peerId || chosenAs === "mixed") return byHand;
     return `Not finished. Choose the same ${kind} again to continue.`;

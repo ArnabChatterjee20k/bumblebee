@@ -74,7 +74,7 @@ const PEER = "peer:";
 
 const directTarget = (peer: Peer): Target => ({
   key: `${PEER}${peer.id}`,
-  kind: "device",
+  kind: peer.computer ? "computer" : "device",
   name: peer.name,
   recipient: null,
   peerId: peer.id,
@@ -157,6 +157,9 @@ export const lastingKey = ({ key }: Target): string | undefined =>
 /** Files go to the computer unless the person chose someone. Another person is never a default. */
 export const defaultTarget = (targets: Target[]): Target | undefined =>
   targets.find(({ key }) => key === COMPUTER);
+
+export const onlyTarget = (targets: Target[]): Target | undefined =>
+  targets.length === 1 ? targets[0] : undefined;
 
 /**
  * Devices that are away share one row, or the list pushes everything else off a phone's screen.

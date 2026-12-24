@@ -27,7 +27,7 @@ export class KeptMark {
   set(changes: Partial<Kept>): void {
     const text = JSON.stringify({ ...this.get(), ...changes });
     // biome-ignore lint/suspicious/noDocumentCookie: the other way does not exist on plain http.
-    document.cookie = `${this.cookie}=${encodeURIComponent(text)}; path=/; max-age=${COOKIE_SECONDS}; samesite=strict`;
+    document.cookie = `${this.cookie}=${encodeURIComponent(text)}; path=${import.meta.env.BASE_URL}; max-age=${COOKIE_SECONDS}; samesite=strict`;
     try {
       localStorage.setItem(this.key, text);
     } catch {

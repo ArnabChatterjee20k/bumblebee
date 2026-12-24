@@ -149,6 +149,52 @@ Every browser is also in a room that only its own tabs know. A peer in there is 
 Because Chrome hides local addresses behind `.local` names that some routers do not pass on, the receiver of an ICE candidate also adds a
 copy of it with the peer's `address`, when given.
 
+## Introductions by hand
+
+The page on GitHub Pages (`web/src/pages`, built with `npm run build:pages`) has no server to introduce devices. A small WebRTC connection between two
+pages does it instead, and people make that one with two codes:
+
+1. The first device shows its code, an offer, as a QR code of the link `<page>#c=<code>`.
+2. The second device opens the link and asks the person. Only after a tap on Connect does it use the addresses in the code, and show a code of its
+   own, the answer. A code that was scanned or pasted in the page itself needs no question.
+3. The first device reads that with its camera, from pasted text, or from another tab of the same browser that was opened with the link. That tab
+   leaves it in `localStorage` for at most 2 minutes, with the time; older ones are refused.
+
+A code is base64url without padding of these bytes. Both sides wait until the browser knows its addresses; nothing is added later.
+
+| Bytes | Content                                                                                                                                         |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Version (1) in the upper 4 bits. Below it 0 for an offer, 1 for an answer                                                                       |
+| 6     | Random, from the offer. The answer repeats it                                                                                                   |
+| 1 + n | ICE user: number of characters (4–63), then 6 bits for each, filled up with zeros                                                               |
+| 1 + n | ICE password: the same, 22–63 characters                                                                                                        |
+| 32    | SHA-256 fingerprint of the DTLS certificate                                                                                                     |
+| 1     | Number of addresses, 1–5                                                                                                                        |
+| each  | Kind and address: 4 and an IPv4 address, 6 and an IPv6 address, or 1 and the 16 bytes of a `<uuid>.local` name. Then the port (u16, big-endian) |
+
+A code comes from outside, so a page refuses every other length, version, character and value, and addresses that are loopback, link-local or multicast.
+It builds the session description itself from these fields. In it the first device is the DTLS client (`a=setup:active` in the offer, `passive` in the
+answer): it starts once it knows whose code it read. Otherwise every page that opened the first code would start at once, and spoil the
+connection for the others, or run out of tries while people take their time. The code works for one connection and is taken out of the address.
+
+The connection has one negotiated data channel, id 0, with JSON text messages of at most 65,536 characters:
+
+- `{"type": "hello", "name", "computer": bool, "proofs": ["<64 hex digits>", …]}` first, and again when the name changes, then without proofs.
+- `{"type": "ticket", "ticket": "<32 random hex digits>"}`: the answer to a device that proved nothing. It is a new one, and this is only for it.
+- `{"type": "signal", "data": any}`: the signals of direct mode, below.
+
+A camera app opens a first code in a new tab. When another tab of the browser has a transfer, which it says with the web lock
+`bumblebee.transfer`, the new tab leaves the code for it in `localStorage` in the same way as a second code, because only there the transfer can go on.
+
+Each page gives every device a ticket of its own. Both keep a secret made of it: blake3 hex of `<ticket>:returns:<fingerprint of the offer>:<of the answer>`, the
+fingerprints of that connection as decimal bytes with commas. So a ticket that a device passes on to another one makes a different secret there. A device
+that is connected again proves that it has the secret, and only then counts as the same one: it keeps its place, stays chosen, and replaces its earlier
+connection. A proof is made in the same way, of the secret and the new connection. A hello has one for every secret that the device has, at most the 32 newest, because it doesn't know yet who is at the other
+end. They work on this connection only, and the secret itself is never sent. Later hellos can change the name, not who it is. After a reload a
+device has no secrets and is a new one.
+
+Rooms are not used and not told. When this connection ends, the devices have to be connected again; transfers then go on as after any other loss.
+
 ## Direct mode, over WebRTC
 
 One ordered, reliable data channel `control` (JSON text) and one `data` (binary). The sending device makes the offer. No STUN or TURN: files never leave the local network.

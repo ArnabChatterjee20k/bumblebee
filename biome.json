@@ -3,6 +3,7 @@
     "includes": [
       "**",
       "!**/dist",
+      "!**/dist-pages",
       "!**/target",
       "!**/test-results",
       "!**/playwright-report",
