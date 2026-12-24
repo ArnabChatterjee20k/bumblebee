@@ -10,6 +10,7 @@ test.describe.configure({ timeout: 120_000 });
 const PIECES = 16;
 const SIZE = PIECES * CHUNK;
 const ARRIVED = 3 * CHUNK;
+const ARRIVED_PERCENT = Math.floor((ARRIVED / SIZE) * 100);
 const FILM = "film.mp4";
 /** Headers around the pieces. */
 const OVERHEAD = 0.01 * SIZE;
@@ -20,8 +21,7 @@ async function sendPart(from: Device, to: Device, film: string): Promise<void> {
   await from.sendTo(to.name, "Directly");
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
-  const percent = Math.floor((ARRIVED / SIZE) * 100);
-  await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(percent);
+  await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(ARRIVED_PERCENT);
 }
 
 test("either side can pause a direct transfer", async ({ phone, otherPhone, scratch }) => {
@@ -100,9 +100,9 @@ test("a direct transfer continues when the sender chooses the same file after a 
   await phone.page.reload();
   await expect(otherPhone.transfer(FILM)).toContainText("they can choose the same files again");
   await phone.sendTo(otherPhone.name, "Directly");
-  await phone.chooseFiles(film);
-  const download = await otherPhone.accept(FILM);
-  expect(await hashFile(download.path)).toBe(await hashFile(film));
+  const downloading = otherPhone.page.waitForEvent("download");
+  await phone.chooseFiles(film); // no second Accept
+  expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(otherPhone.transfer(FILM)).toHaveCount(1);
   expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
 });
@@ -119,11 +119,9 @@ test("a sender who reloaded the page is told how to go on", async ({
   await expect(sent).toContainText("Not finished. Choose the same files again to continue.");
   await phone.chooseFiles(await makeFile(scratch, "other.mp4", 1000), "Choose the same files");
   await expect(sent).toContainText("Those are different files.");
-  await phone.chooseFiles(film, "Choose the same files");
-  // The other person learns that it is not a new file.
-  await expect(otherPhone.transfer(FILM)).toContainText("18% of it is here already.");
-  const download = await otherPhone.accept(FILM);
-  expect(await hashFile(download.path)).toBe(await hashFile(film));
+  const downloading = otherPhone.page.waitForEvent("download");
+  await phone.chooseFiles(film, "Choose the same files"); // no second Accept
+  expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
   await expect(sent).toContainText("Everything arrived at Ravi’s phone");
   expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
@@ -151,8 +149,8 @@ test("after a reload, unfinished files are not offered to someone else with the 
   await expect(phone.transfer(FILM)).toContainText("open bumblebee on Maria too");
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
-  // Both as the computer knows them, and the one that is here.
-  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(3);
+  // The one that is away, and the one that is here.
+  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(2);
   await expect(phone.transfer(FILM)).toContainText("Not finished.");
   await expect(again).toHaveCount(0);
 });
@@ -257,17 +255,19 @@ test("without a computer that knows the devices, the person says who goes on rec
   await from.sendTo(to.name);
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
-  await expect.poll(() => to.progress(FILM)).toBeGreaterThan(10);
+  await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(ARRIVED_PERCENT);
   await from.page.reload();
   const sent = from.transfer(FILM);
   await expect(sent).toContainText(
     "To continue, choose Ravi’s phone under “Send to”, then choose the same files again.",
   );
   await from.sendTo(to.name);
-  await from.chooseFiles(film);
-  await to.accept(FILM);
+  const downloading = to.page.waitForEvent("download");
+  await from.chooseFiles(film); // no second Accept
+  expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
   await expect(sent).toContainText("Everything arrived at Ravi’s phone");
+  expect(await from.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
 });
 
 test("a direct transfer goes on in the list after the sender connected again", async ({
