@@ -164,6 +164,7 @@ test("sending goes on by itself after the computer lost power", async ({
 });
 
 test("a folder is saved once the drive with the save folder is back", async ({
+  pc,
   phone,
   saveDir,
   scratch,
@@ -187,11 +188,14 @@ test("a folder is saved once the drive with the save folder is back", async ({
   const card = phone.transfer("docs");
   await expect(card).toContainText("can’t be reached. If it is on a drive, connect it again.");
   await expect(card).toContainText("Sending goes on by itself");
+  const told = pc.page.getByText(`Can’t reach the save folder ${saveDir}`);
+  await expect(told).toBeVisible();
   for (let i = 0; i < 2; i++) await phone.page.waitForResponse(/\/api\/state$/);
   expect(asked).toBeLessThan(15);
 
   await rename(elsewhere, saveDir);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  await expect(told).toHaveCount(0);
   expect(await contentsOf(saveDir)).toEqual(inFolder("docs", await contentsOf(folder)));
 });
 

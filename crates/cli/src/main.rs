@@ -3,20 +3,31 @@
 use std::io::{ErrorKind, IsTerminal};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use bumblebee_core::{Error, Store};
+use bumblebee_server::control::News;
 use bumblebee_server::discovery::Discovery;
-use bumblebee_server::http::{self, Options, PinChoice, Server};
+use bumblebee_server::event::{Event, tidy};
+use bumblebee_server::http::{self, Invitation, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
 use bumblebee_server::screen::{Screen, Start};
 use bumblebee_server::{auth, control, network};
 use clap::{Args, Parser, Subcommand};
 use tokio::net::TcpListener;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const PORT: u16 = 7878;
+/// Open pages ask every 1.5 seconds. Before it stops, they learn that the last file is complete.
+const LAST_LOOK: Duration = Duration::from_secs(3);
+
+/// The memory allocator of musl halves the speed of downloads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Send files and folders between your devices over your own network.
 #[derive(Parser)]
@@ -186,13 +197,102 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         saved_in: Some(format!("{}{hint}", save_dir.display())),
         offer,
         unused: Vec::new(),
-        how_to_stop: "Press Ctrl-C to stop.",
+        how_to_stop: match sending {
+            true => "It says below when someone has downloaded your files. Press Ctrl-C to stop.",
+            false => "Press Ctrl-C to stop.",
+        },
     };
-    Screen::new(!args.no_qr).start(&server.invitation(), &start);
+    let screen = Screen::new(!args.no_qr);
+    let events = server.events();
+    let invitation = server.invitation();
+    screen.start(&invitation, &start);
 
-    network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
+    // On its own thread, because a terminal can hold up whoever writes to it.
+    let (over, nothing_left) = tokio::sync::oneshot::channel();
+    let watched = server.clone();
+    std::thread::spawn(move || {
+        report(&screen, &watched, events, invitation, sending);
+        let _ = over.send(());
+    });
+    let stop = async {
+        tokio::select! {
+            () = stop_signal() => {}
+            _ = nothing_left => {}
+        }
+    };
+    network::serve(listener, tls, server.clone().routes(), stop).await;
     server.leave_network();
     Ok(())
+}
+
+/// Says which uploads are not complete, or `when_all_are`, and that it stops.
+fn say_goodbye(screen: &Screen, server: &Server, when_all_are: &str) {
+    let unfinished = server.unfinished().unwrap_or_default();
+    for upload in &unfinished {
+        screen.line(upload);
+    }
+    let why = match unfinished.is_empty() {
+        true => when_all_are,
+        false => "Nothing is offered any more",
+    };
+    screen.line(&format!("{why}, so bumblebee stops"));
+}
+
+/// Shows what happens. When `sending`, returns once nothing is offered any more and no transfer is
+/// running.
+fn report(
+    screen: &Screen,
+    server: &Server,
+    mut events: Receiver<Event>,
+    mut shown: Invitation,
+    sending: bool,
+) {
+    let mut stops_when_idle = false;
+    loop {
+        if stops_when_idle && events.is_empty() {
+            if server.is_busy() {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            say_goodbye(screen, server, "All transfers are finished");
+            std::thread::sleep(LAST_LOOK);
+            return;
+        }
+        let event = match events.blocking_recv() {
+            // After missing some, this is the one that matters.
+            Err(RecvError::Lagged(_)) => Event::InvitationChanged,
+            Err(RecvError::Closed) => return,
+            Ok(event) => event,
+        };
+        if matches!(event, Event::InvitationChanged) {
+            let invitation = server.invitation();
+            if invitation != shown {
+                screen.invitation_changed(&invitation);
+                shown = invitation;
+            }
+            continue;
+        }
+        screen.line(&event);
+        if matches!(event, Event::Offered { .. }) {
+            stops_when_idle = false;
+        }
+        if sending && matches!(event, Event::Removed { .. } | Event::Withdrawn { .. }) {
+            match server.offered() {
+                Ok(left) if left.is_empty() && server.is_busy() => {
+                    stops_when_idle = true;
+                    screen.line(
+                        &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
+                    );
+                }
+                Ok(left) if left.is_empty() => {
+                    say_goodbye(screen, server, "Nothing is offered any more");
+                    return;
+                }
+                Ok(left) => screen.line(&format!("Still offered: {}", tidy(&left.join(", ")))),
+                Err(_) => {}
+            }
+        }
+    }
 }
 
 enum Handed {
@@ -206,7 +306,7 @@ enum Handed {
 async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow::Result<Handed> {
     // It may be starting or stopping right now.
     let give_up = Instant::now() + Duration::from_secs(4);
-    let handed = loop {
+    let mut handed = loop {
         if let Some(handed) = control::hand_over(dir, offered, args.tls).await? {
             break handed;
         }
@@ -237,13 +337,24 @@ async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow:
             .into_iter()
             .filter_map(|(option, given)| given.then_some(option))
             .collect(),
-        how_to_stop: "Press Ctrl-C to stop offering them.",
+        how_to_stop: "It says below when someone has downloaded them. Press Ctrl-C to stop offering them.",
     };
-    Screen::new(!args.no_qr).start(&handed.invitation, &start);
-    tokio::select! {
-        () = stop_signal() => Ok(Handed::Finished),
-        () = handed.ended() => {
-            bail!("the other bumblebee stopped, so your files are no longer offered")
+    let screen = Screen::new(!args.no_qr);
+    screen.start(&handed.invitation, &start);
+    let mut stop = pin!(stop_signal());
+    loop {
+        let news = tokio::select! {
+            () = &mut stop => return Ok(Handed::Finished),
+            news = handed.news() => news,
+        };
+        match news {
+            Some(News::Line(line)) => screen.line(&line),
+            Some(News::InvitationChanged(invitation)) => screen.invitation_changed(&invitation),
+            Some(News::Removed(line)) => {
+                screen.line(&line);
+                return Ok(Handed::Finished);
+            }
+            None => bail!("the other bumblebee stopped, so your files are no longer offered"),
         }
     }
 }
@@ -287,9 +398,15 @@ async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()>
             SocketAddr::new(other, port)
         );
     }
-    println!(
-        "\nThese addresses work in your own network. For devices elsewhere, it needs a public address with https."
-    );
+    let reach = match address.ip().is_loopback() {
+        true => {
+            "This address works only on this computer. For other devices, leave out --bind, or put a proxy with https in front."
+        }
+        false => {
+            "These addresses work in your own network. For devices elsewhere, it needs a public address with https."
+        }
+    };
+    println!("\n{reach}");
     println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
     println!("\nPress Ctrl-C to stop.");
     let routes = http::introducer_routes(trust_proxy);
