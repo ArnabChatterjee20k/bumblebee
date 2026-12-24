@@ -123,6 +123,7 @@ function ConnectedDevices({ session, state }: { session: Session; state: ServerS
       title="Connected devices"
       empty="No other devices yet."
       devices={others}
+      forgetting="It has to connect again. Files that it left for others or that wait for it are deleted. Saved files stay."
       problem={problem}
       onForget={forget}
     />
@@ -156,6 +157,8 @@ const DeviceRows = (props: {
   title: string;
   empty: string;
   devices: { id: string; name: string }[];
+  /** What else forgetting one does. */
+  forgetting?: string;
   problem: string | null;
   onForget: (id: string) => void;
 }) => (
@@ -169,6 +172,7 @@ const DeviceRows = (props: {
           <ConfirmButton
             label="Forget"
             question="Forget it?"
+            explanation={props.forgetting}
             onConfirm={() => props.onForget(id)}
           />
         </li>
