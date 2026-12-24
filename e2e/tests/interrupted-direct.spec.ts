@@ -117,11 +117,9 @@ test("a sender who reloaded the page is told how to go on", async ({
   await expect(sent).toContainText("Not finished. Choose the same files again to continue.");
   await phone.chooseFiles(await makeFile(scratch, "other.mp4", 1000), "Choose the same files");
   await expect(sent).toContainText("Those are different files.");
-  await phone.chooseFiles(film, "Choose the same files");
-  // The other person learns that it is not a new file.
-  await expect(otherPhone.transfer(FILM)).toContainText("18% of it is here already.");
-  const download = await otherPhone.accept(FILM);
-  expect(await hashFile(download.path)).toBe(await hashFile(film));
+  const downloading = otherPhone.page.waitForEvent("download");
+  await phone.chooseFiles(film, "Choose the same files"); // no second Accept
+  expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
   await expect(sent).toContainText("Ravi’s phone has it");
   expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
@@ -185,10 +183,12 @@ test("without a computer that knows the devices, the person says who goes on rec
     "To continue, choose Ravi’s phone under “Send to”, then choose the same files again.",
   );
   await from.sendTo(to.name);
-  await from.chooseFiles(film);
-  await to.accept(FILM);
+  const downloading = to.page.waitForEvent("download");
+  await from.chooseFiles(film); // no second Accept
+  expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
   await expect(sent).toContainText("Ravi’s phone has it");
+  expect(await from.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
 });
 
 test("a direct transfer goes on in the list after the sender connected again", async ({
