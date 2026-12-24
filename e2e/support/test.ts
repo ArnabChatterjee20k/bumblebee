@@ -81,11 +81,11 @@ export const test = base.extend<Options & Fixtures>({
     await Promise.all(running.map((bumblebee) => bumblebee.kill()));
   },
 
-  startOnAnotherComputer: async ({ scratch, serverSettings }, use) => {
+  startOnAnotherComputer: async ({ scratch, host, serverSettings }, use) => {
     const running: Bumblebee[] = [];
     await use(async (...args) => {
       const config = join(scratch, "config of another computer");
-      const bumblebee = await Bumblebee.start(args, config, serverSettings);
+      const bumblebee = await Bumblebee.start(host, args, config, serverSettings);
       running.push(bumblebee);
       return bumblebee;
     });
