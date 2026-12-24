@@ -15,19 +15,26 @@ const named = <T extends { name: string }>(list: T[], name: string) =>
   list.filter((item) => item.name === name);
 
 /**
- * One entry per real device. The server and direct mode use different ids, so a device and a peer
- * are joined by name, but only when no other device or peer has it.
+ * One entry per real device, whatever number of tabs it has open. The first of its peers is the tab
+ * in use.
  */
 export function listTargets(state: ServerState | null, peers: Peer[]): Target[] {
-  if (!state) return tellApart(peers.map(directTarget));
-  const others = state.devices.filter((device) => device.id !== state.me.id);
-  const twin = (name: string) => {
-    const matches = named(peers, name);
-    return matches.length === 1 && named(others, name).length === 1 ? matches[0] : undefined;
-  };
+  const pageOf = (device: string) => peers.find((peer) => peer.device === device);
+  const inUse = peers.filter((peer) => !peer.device || pageOf(peer.device) === peer);
+  if (!state) return tellApart(inUse.map(directTarget));
+  // A page that opens is known here a moment before the computer lists its device.
+  const listed = new Set(state.devices.map(({ id }) => id)).add(state.me.id);
+  const justOpened = inUse.flatMap(({ device, name }) =>
+    device && !listed.has(device) ? [{ id: device, name, owner: false, online: true }] : [],
+  );
+  // In the order of the computer's list, so that no row moves when it is listed.
+  const place = ({ name, id }: { name: string; id: string }) => `${name}\n${id}`;
+  const others = [...state.devices, ...justOpened]
+    .filter(({ id }) => id !== state.me.id)
+    .sort((a, b) => (place(a) < place(b) ? -1 : 1));
   // The page open on the computer itself is not a second place to send to.
   const owners = others.filter((device) => device.owner);
-  const onComputer = owners.find(({ name }) => twin(name)) ?? owners[0];
+  const onComputer = owners.find(({ id }) => pageOf(id)) ?? owners[0];
   const devices = others
     .filter((device) => device !== onComputer)
     .map(
@@ -36,8 +43,8 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
         kind: device.owner ? "computer" : "device",
         name: device.name,
         recipient: { kind: "device", id: device.id },
-        peerId: twin(device.name)?.id ?? null,
-        online: device.online || twin(device.name) !== undefined,
+        peerId: pageOf(device.id)?.id ?? null,
+        online: device.online || pageOf(device.id) !== undefined,
       }),
     )
     // Pages on the computer come last.
@@ -47,7 +54,7 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
     kind: "computer",
     name: state.computer,
     recipient: { kind: "computer" },
-    peerId: (onComputer && twin(onComputer.name)?.id) ?? null,
+    peerId: (onComputer && pageOf(onComputer.id)?.id) ?? null,
     online: true,
   };
   const everyone: Target = {
@@ -58,19 +65,7 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
     peerId: null,
     online: true,
   };
-  // A single peer with our own name is this device in another tab.
-  const ownPeers = named(peers, state.me.name);
-  const ownTab = ownPeers.length === 1 && named(others, state.me.name).length === 0;
-  const used = new Set([computer, ...devices].map(({ peerId }) => peerId));
-  const directOnly = peers
-    .filter((peer) => !used.has(peer.id) && !(ownTab && peer === ownPeers[0]))
-    .map(directTarget);
-  return tellApart([
-    computer,
-    ...devices,
-    ...directOnly,
-    ...(devices.length > 0 ? [everyone] : []),
-  ]);
+  return tellApart([computer, ...devices, ...(devices.length > 0 ? [everyone] : [])]);
 }
 
 export const COMPUTER = "computer";

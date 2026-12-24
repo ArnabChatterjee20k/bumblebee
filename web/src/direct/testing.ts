@@ -176,6 +176,7 @@ export class FakeServer {
           id,
           name,
           rooms: rooms.filter((room) => socket.rooms.includes(room)),
+          device: null,
           nearby: true,
           address: null,
         }));
