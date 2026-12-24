@@ -4,6 +4,8 @@ declare global {
   interface Window {
     /** Bytes of files this page has put on direct connections. */
     sentDirectly: number;
+    /** The same, since the page connected the last time. */
+    sentSinceConnected: number;
     /** From this many bytes on, direct connections stand still. */
     directLimit: number;
     letDirectGoOn: () => void;
@@ -16,6 +18,8 @@ const EXPECTED =
 /** What browsers write themselves when the network or the server is gone, or can't save. */
 const CONNECTION_LOST =
   /Failed to load resource: (net::|.* status of 50[03])|WebSocket connection to/;
+const CONNECTION_LOST_IN_FIREFOX =
+  /connection to ws:.* was interrupted|can’t establish a connection to the server at ws:|WebRTC: ICE failed/;
 
 /** Collects everything that must not happen on any page. */
 export async function watchPage(
@@ -24,10 +28,12 @@ export async function watchPage(
   problems: string[],
 ): Promise<void> {
   page.on("pageerror", (error) => problems.push(`Page error: ${error.stack ?? error.message}`));
+  const lost = [CONNECTION_LOST, CONNECTION_LOST_IN_FIREFOX];
   page.on("console", (message) => {
     if (message.type() !== "error") return;
     const text = message.text();
-    if (EXPECTED.test(text) || (connectionLossExpected && CONNECTION_LOST.test(text))) return;
+    if (EXPECTED.test(text)) return;
+    if (connectionLossExpected && lost.some((known) => known.test(text))) return;
     problems.push(`Console error: ${text}`);
   });
   await page.addInitScript(controlDirectBytes);
@@ -40,11 +46,22 @@ export async function watchPage(
 /** A stalled network at an exact place, however fast or busy this computer is. */
 function controlDirectBytes(): void {
   window.sentDirectly = 0;
+  window.sentSinceConnected = 0;
+  const connected = new Set<RTCDataChannel>();
   window.directLimit = Number.POSITIVE_INFINITY;
   const { send } = RTCDataChannel.prototype;
   const waiting: { channel: RTCDataChannel; data: never }[] = [];
   RTCDataChannel.prototype.send = function (this: RTCDataChannel, data: never) {
-    window.sentDirectly += (data as ArrayBufferView).byteLength ?? 0;
+    const length = (data as ArrayBufferView).byteLength ?? 0;
+    if (length > 0 && !connected.has(this)) {
+      if ([...connected].every(({ readyState }) => readyState !== "open")) {
+        connected.clear();
+        window.sentSinceConnected = 0;
+      }
+      connected.add(this);
+    }
+    window.sentDirectly += length;
+    window.sentSinceConnected += length;
     const passes = waiting.length === 0 && window.sentDirectly <= window.directLimit;
     if (typeof data === "string" || passes) send.call(this, data);
     else waiting.push({ channel: this, data });

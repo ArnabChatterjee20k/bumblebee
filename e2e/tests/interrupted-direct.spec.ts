@@ -6,7 +6,7 @@ test.use({ connectionLossExpected: true });
 // Browsers encrypt what they send directly, which takes a busy machine long with this much.
 test.describe.configure({ timeout: 120_000 });
 
-/** More than the sender may have on its way without an answer. */
+/** More than the sender may have on its way before it is stored. */
 const PIECES = 16;
 const SIZE = PIECES * CHUNK;
 const ARRIVED = 3 * CHUNK;
@@ -37,9 +37,11 @@ test("either side can pause a direct transfer", async ({ phone, otherPhone, scra
   await received.getByRole("button", { name: "Pause" }).click();
   await expect(sent).toContainText("Paused");
   const before = await phone.sentDirectly();
+  // Little is on its way at any time, so pausing stops almost at once.
+  expect(before).toBeLessThan(ARRIVED + CHUNK);
   await phone.letDirectGoOn();
-  // What was on its way still arrives, but nothing new follows.
-  await expect.poll(() => otherPhone.progress(FILM)).toBeGreaterThan(40);
+  // Time enough for more to follow, if pausing did not work.
+  await phone.page.waitForTimeout(500);
   expect(await phone.sentDirectly()).toBe(before);
   await expect(received).toContainText("Paused");
 
