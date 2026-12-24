@@ -60,6 +60,18 @@ test("a phone sends a file and a folder directly to another phone", async ({
   expect(await contentsOf(saveDir)).toEqual({});
 });
 
+test("a folder of 10,000 files arrives whole", async ({ phone, otherPhone, scratch }) => {
+  test.setTimeout(240_000);
+  const folder = join(scratch, "Notes");
+  const names = Array.from({ length: 10_000 }, (_, i) => `note ${i}.txt`);
+  await makeFiles(folder, Object.fromEntries(names.map((name) => [name, 4000])));
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFolder(folder);
+  const zip = await otherPhone.accept("Notes", 180_000);
+  expect(await unzip(zip.path, scratch)).toEqual(inFolder("Notes", await contentsOf(folder)));
+  await expect(phone.transfer("Notes")).toContainText("Everything arrived at Ravi’s phone");
+});
+
 test("the computer's page and a phone send to each other directly", async ({
   pc,
   phone,
