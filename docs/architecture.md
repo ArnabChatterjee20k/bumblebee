@@ -13,6 +13,10 @@
 **One binary that contains the page.** Nothing to install on the phone, no second process, no setup. The page and the server
 always have the same version, so they can't disagree about the protocol.
 
+**The released Linux program has its own memory allocator.** It is built with musl, so that it runs on every Linux, but musl's
+allocator is slow with pieces of 8 MiB: downloads ran at about half the speed. With mimalloc they are as fast as in a build from source. It
+costs memory, about 150 MB instead of 45 at most. Its settings that save memory lose the speed again.
+
 **Two ways, because each does what the other can't.** Through the server, sender and receiver don't have to be there at the
 same time, big files go straight to disk, and the phone can use its normal downloads. Directly, no computer has to hold the
 files, and two phones are enough. Browsers can't find each other by themselves, so someone has to introduce them. That
@@ -30,15 +34,46 @@ goes on. The page has to ask for the files again because a browser forgets them 
 **The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
 pieces themselves. A file gets its final name only when it is complete.
 
-**Written down first, then done.** The name a file will get is in the records before the file takes it. So a crash at any
-moment leaves something the next start can finish, and one function finishes files in every case: when they arrive, when a
-sender comes back, and at the start. A folder is made when the first file in it is saved, so a cancelled transfer leaves
-none behind.
+**The PIN and the connected devices belong to the computer, not to the save folder.** They are in `computer.db` in the settings
+folder of the person who runs it (`BUMBLEBEE_CONFIG_DIR` changes it), readable only for them. So choosing another folder
+disconnects nobody, and two bumblebees side by side share one PIN. Each of them asks that file again every time, because the
+other may have changed it. Only transfers are in the save folder. A removed device leaves its id in `computer.db`, so that a bumblebee that
+was not running, or runs next to it, can clean up. Earlier versions kept all of it in each save folder; it moves the first time
+such a folder is used, and the first one decides the PIN. When the settings folder can't be used, say for a service that may
+only write to its save folder, it stays there.
+
+**Written down first, then done.** Data is on the disk before the records say it arrived, and the name a file will get is in the
+records before the file takes it. So a crash or a power cut at any moment leaves something the next start can finish, and one
+function finishes files in every case: when they arrive, when a sender comes back, and at the start. A file that can't be
+saved, say because another file has the name of its folder, is marked with the reason, the rest goes on, and it is
+tried again from time to time. A folder is made when the first file in it is saved, so a cancelled transfer leaves none
+behind.
+
+Waiting for the disk costs time. All files of one request are written, then synced together, then recorded together. On Linux with
+an SSD, saving to the computer became no slower, because fewer steps in the database make up for it. Files for another device
+used to be reported as stored while they were only in memory. Now a large file is as fast as the disk, and many small ones
+take up to twice as long, which is still faster than Wi-Fi. The cost is higher for many small files on a hard disk, or on
+Windows, which waits for each file. We accept that, because people delete their copy once they are told
+that a file has arrived.
+
+**Removing works on a full disk.** Even forgetting a transfer has to be written to the records. If there is no room for that,
+its unfinished data is deleted first. For transfers without any, the server keeps 1 MiB in a file that it can give up.
+
+**A drive can come back.** When the save folder is on a drive that was unplugged, the server still has the files of the old
+connection open, and could go on writing its records there without noticing. So before each request it tries to lock the
+lock file in the folder. That works only if it is not the one it holds, which means that the drive was plugged in again,
+and then it opens the records there. A thread of its own looks every 3 seconds
+whether the folder is there, so that the owner hears it while nobody sends. It only looks and writes nothing, to let a disk sleep.
 
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
 chosen over the newer private file system because it works on plain http, which is what a phone uses to open
 `http://192.168.…`. The stored pieces are themselves the record of what arrived, so data and progress can't disagree. The
 cost: for a moment, a received file needs space twice, in the browser and in the downloads.
+
+**A mark in a cookie says what was stored.** When the disk is full, Chrome deletes the page's database, and with it the PIN for direct
+transfers, without a word. So the page notes in localStorage and in a cookie that there was a PIN or a connected device, never which, and
+says so when it is gone. Both, because Chrome also empties localStorage when it starts on a full disk, and Safari keeps such cookies for
+a week. The server gets this cookie too and has no use for it.
 
 **No STUN and no TURN.** These servers help devices in different networks connect. We don't want files to leave the local
 network, so there are none, and no outside company learns that you are sending something. The cost: if the two devices
@@ -50,8 +85,11 @@ files, hashing or storage, reached 18 to 20 MB/s there, with the processors almo
 through a computer is the faster way, with 37 to 39 MB/s.
 
 **A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
-happen to be there, and tries are limited. Direct mode is always encrypted by the browser. Both people can compare a
-six-digit number to be sure nobody sits in between, not even the server that introduced them.
+happen to be there, and tries are limited. A device that connected while there was no PIN is out as soon
+as there is one, until it has entered it, so that one evening without a PIN among strangers doesn't leave the door open. Direct mode
+is always encrypted by the browser. Both people can compare a six-digit number and so notice others in between. It can't protect
+from the computer that delivers the page, or on plain http from someone who controls the network: a changed page can show any
+number. So that computer has to be one they trust.
 
 ## Where things are
 

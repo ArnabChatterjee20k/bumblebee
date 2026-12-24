@@ -9,10 +9,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t bumblebee .
-      - run: |
-          docker create --name one bumblebee
-          docker cp one:/usr/share/doc/bumblebee found
+      - name: Start it as docs/hosting.md says, behind Caddy
+        run: |
+          docker run -d --name bumblebee --restart unless-stopped -p 127.0.0.1:8080:8080 bumblebee --trust-proxy
+          docker run -d --name caddy --network host caddy:2 caddy reverse-proxy --from :8090 --to 127.0.0.1:8080
+          address=http://$(hostname -I | cut -d' ' -f1):8090
+          echo "DOCKER_ADDRESS=$address" >> "$GITHUB_ENV"
+          for _ in $(seq 30); do curl -fsS "$address/api/info" && break; sleep 1; done
+          docker cp bumblebee:/usr/share/doc/bumblebee found
           ls -la found
-          grep -c . found/THIRD-PARTY-LICENCES.txt
-          grep -E "^MIT: (preact|tokio)|^SQLite|^The standard library|^musl" found/THIRD-PARTY-LICENCES.txt
-          docker run --rm bumblebee --version || true
+          docker image ls bumblebee
+          docker inspect -f 'user {{.Config.User}}' bumblebee
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --retries=0 --reporter=line try-docker
+        working-directory: e2e
+      - if: always()
+        run: |
+          docker inspect -f 'running {{.State.Running}}, restarts {{.RestartCount}}' bumblebee
+          docker diff bumblebee
+          docker stop -t 10 bumblebee
+          docker inspect -f 'stopped with {{.State.ExitCode}}' bumblebee

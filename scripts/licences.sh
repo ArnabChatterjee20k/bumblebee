@@ -64,8 +64,13 @@ rust=$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html
     | "\n\("=" * 80)\n\(.id): \(.libraries | join(", "))\n\("=" * 80)\n\n\(.text | gsub("\r"; "") | sub("\\s+$"; ""))"
   ' "$folder/licences.json" "$folder/page.json"
   printf '\n%s\nThe standard library of Rust\n%s\n\n' "$(printf '=%.0s' {1..80})" "$(printf '=%.0s' {1..80})"
-  sed -e 's/<[^>]*>//g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&#x27;/'/g;s/&#39;/'/g" -e 's/&amp;/\&/g' "$rust" | cat -s
+  sed -E -e 's/<[^>]*>//g' -e 's/&(lt|#60);/</g' -e 's/&(gt|#62);/>/g' -e 's/&(quot|#34);/"/g' \
+    -e "s/&#(x27|39);/'/g" -e 's/&amp;/\&/g' "$rust" | cat -s
   printf '\n%s\nmusl, only in the programs for Linux\n%s\n\n' "$(printf '=%.0s' {1..80})" "$(printf '=%.0s' {1..80})"
   cat scripts/licences/musl.txt
 } >"$output"
+if grep -E '&(#[0-9a-zA-Z]+|[a-z]+);' "$output"; then
+  echo "These characters are still written as in HTML."
+  exit 1
+fi
 echo "$(jq -s 'add | map(.libraries[]) | unique | length' "$folder/licences.json" "$folder/page.json") libraries, $(wc -c <"$output") bytes"

@@ -1,3 +1,4 @@
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CHUNK,
@@ -54,6 +55,28 @@ test("a phone sends files and a folder to the computer, twice", async ({
   });
 });
 
+test("tidying the list of the phone leaves the computer's list alone", async ({
+  pc,
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  await phone.chooseFiles([await makeFile(scratch, "note.txt", 12)]);
+  await expect(pc.transfer("note.txt")).toBeVisible();
+  const remove = { name: "Remove from list" };
+  await phone.transfer("note.txt").getByRole("button", remove).click();
+  await expect(phone.transfer("note.txt")).toHaveCount(0);
+  // Both pages ask the computer anew.
+  for (const { page } of [pc, phone]) await page.reload();
+  await expect(pc.transfer("note.txt")).toBeVisible();
+  await expect(phone.page.getByRole("heading", { name: "Send to" })).toBeVisible();
+  await expect(phone.transfer("note.txt")).toHaveCount(0);
+
+  await pc.transfer("note.txt").getByRole("button", remove).click();
+  await expect(pc.transfer("note.txt")).toHaveCount(0);
+  expect(Object.keys(await contentsOf(saveDir))).toEqual(["note.txt"]);
+});
+
 test("the computer sends one file and a folder to a phone", async ({ pc, phone, scratch }) => {
   const song = await makeFile(scratch, "song.mp3", 5_000_000);
   const trip = join(scratch, "Goa trip");
@@ -78,6 +101,43 @@ test("the computer sends one file and a folder to a phone", async ({ pc, phone, 
     received.getByRole("link", { name: "Download Goa trip/day 1/sunrise.jpg" }),
   );
   expect(await hashFile(one.path)).toBe(await hashFile(join(trip, "day 1/sunrise.jpg")));
+});
+
+test("sender and owner see which file could not be saved, and when it worked later", async ({
+  pc,
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, { "beach.jpg": 1000, "day 2/boat.mp4": CHUNK });
+  // Once the first file is there, another one takes the name of the folder of the second.
+  const inTheWay = join(saveDir, "Goa trip", "day 2");
+  let requests = 0;
+  await phone.page.route("**/chunks", async (route) => {
+    if (requests++ > 0) await writeFile(inTheWay, "");
+    await route.continue();
+  });
+  await phone.chooseFolder(trip);
+  const [sent, received] = [phone.transfer("Goa trip"), pc.transfer("Goa trip")];
+  const reason = "Another file has the name of its folder.";
+  await expect(sent).toContainText(`1 of 2 files could not be saved on ${COMPUTER}.`);
+  await expect(sent).toContainText("Keep your copy.");
+  await expect(received).toContainText(`1 of 2 files could not be saved in ${saveDir}`);
+  for (const card of [sent, received]) {
+    await expect(card).toContainText(`Goa trip/day 2/boat.mp4${reason}`);
+    await expect(card).not.toContainText("Saved");
+  }
+  await phone.page.reload();
+  await expect(sent).toContainText("1 of 2 files could not be saved");
+  await sent.getByRole("button", { name: "Try again" }).click();
+  await expect(sent).toContainText("Tried again just now. It still doesn’t work.");
+
+  await rm(inTheWay);
+  await received.getByRole("button", { name: "Try again" }).click();
+  await expect(received).toContainText(`Saved in ${saveDir}`);
+  await expect(sent).toContainText(`Saved on ${COMPUTER}`);
+  expect(await contentsOf(saveDir)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
 });
 
 test("bumblebee send offers one file, or several as a zip", async ({

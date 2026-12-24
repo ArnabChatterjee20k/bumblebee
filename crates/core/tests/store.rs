@@ -142,10 +142,12 @@ fn a_file_whose_last_step_failed_can_still_finish() {
     send(&store, &t.id, 0, 0, b"1").unwrap();
     // A file where the sub-folder must go makes the final move fail.
     fs::write(dir.path().join("f/sub"), "in the way").unwrap();
-    assert!(send(&store, &t.id, 1, 0, b"abc").is_err());
-    fs::remove_file(dir.path().join("f/sub")).unwrap();
-    // Retrying the chunk is enough.
     send(&store, &t.id, 1, 0, b"abc").unwrap();
+    assert_eq!(store.transfer(&t.id).unwrap().problems, 1);
+    fs::remove_file(dir.path().join("f/sub")).unwrap();
+    // Sending the same again is enough, without the data.
+    let again = store.begin("phone", &Recipient::Computer, &files).unwrap();
+    assert_eq!((again.id, again.problems, again.complete), (t.id, 0, true));
     assert_eq!(fs::read(dir.path().join("f/sub/a")).unwrap(), b"abc");
 }
 
@@ -199,18 +201,27 @@ fn only_one_process_uses_a_folder() {
 }
 
 #[test]
-fn removing_a_device_removes_its_session_and_transfers() {
+fn forgetting_a_device_removes_only_its_transfers() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let (device, session) = store.add_device("  Pixel\n ", false).unwrap();
-    let found = store.device_by_session(&session).unwrap().unwrap();
-    assert_eq!(found.name, "Pixel");
-    store
-        .begin(&device.id, &Recipient::Everyone, &[meta("a", b"abc")])
-        .unwrap();
-    store.remove_device(&device.id).unwrap();
-    assert!(store.device_by_session(&session).unwrap().is_none());
-    assert!(store.transfers().unwrap().is_empty());
+    let to_phone = Recipient::Device("phone".into());
+    for (sender, recipient) in [
+        ("phone", &Recipient::Everyone),
+        ("tablet", &to_phone),
+        ("tablet", &Recipient::Computer),
+    ] {
+        store
+            .begin(sender, recipient, &[meta("a", b"abc")])
+            .unwrap();
+    }
+    let mut ids: Vec<_> = store.device_ids().unwrap().into_iter().collect();
+    ids.sort();
+    assert_eq!(ids, ["phone", "tablet"]);
+    store.forget_device("phone").unwrap();
+    let left = store.transfers().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].recipient, Recipient::Computer);
+    assert_eq!(state_files(dir.path()), 1);
 }
 
 #[test]
@@ -268,22 +279,6 @@ proptest! {
 }
 
 #[test]
-fn renames_a_device() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let (device, _) = store.add_device("phone", false).unwrap();
-    assert_eq!(
-        store.rename_device(&device.id, " my\n phone ").unwrap(),
-        "my phone"
-    );
-    assert_eq!(store.devices().unwrap()[0].name, "my phone");
-    assert_eq!(
-        store.rename_device(&device.id, " ").unwrap(),
-        "Unnamed device"
-    );
-}
-
-#[test]
 fn a_saved_file_is_read_back_from_the_name_it_was_given() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), "private").unwrap();
@@ -294,4 +289,33 @@ fn a_saved_file_is_read_back_from_the_name_it_was_given() {
     send(&store, &transfer.id, 0, 0, b"sent").unwrap();
     let files = store.downloads(&transfer.id, None).unwrap();
     assert_eq!(fs::read(&files[0].location).unwrap(), b"sent");
+}
+
+#[test]
+fn says_under_which_name_files_were_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let save = |recipient: &Recipient, paths: &[&str]| {
+        let files: Vec<_> = paths.iter().map(|path| meta(path, b"")).collect();
+        let transfer = store.begin("phone", recipient, &files).unwrap();
+        let files = store.files(&transfer.id).unwrap();
+        let names: Vec<_> = files.into_iter().map(|file| file.saved_as).collect();
+        (transfer.saved_as, names)
+    };
+    let to = Recipient::Computer;
+    let name = |name: &str| Some(name.to_string());
+    assert_eq!(save(&to, &["a.txt"]), (name("a.txt"), vec![None]));
+    let second = name("a (1).txt");
+    assert_eq!(save(&to, &["a.txt"]), (second.clone(), vec![second]));
+    let trip = ["trip/day/x", "trip/y"];
+    assert_eq!(save(&to, &trip), (name("trip"), vec![None, None]));
+    let moved = vec![name("trip (1)/day/x"), name("trip (1)/y")];
+    assert_eq!(save(&to, &trip), (name("trip (1)"), moved));
+    let several = (None, vec![None, name("a (2).txt")]);
+    assert_eq!(save(&to, &["b.txt", "a.txt"]), several);
+    assert_eq!(save(&to, &["b.txt", "trip/y"]).0, None);
+    assert_eq!(save(&Recipient::Everyone, &["a.txt"]), (None, vec![None]));
+
+    let unfinished = store.begin("phone", &to, &[meta("c", b"1")]).unwrap();
+    assert_eq!(unfinished.saved_as, None);
 }
