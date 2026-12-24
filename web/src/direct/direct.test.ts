@@ -1,3 +1,4 @@
+import { IDBFactory } from "fake-indexeddb";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CHUNK_SIZE } from "../chunk";
@@ -627,6 +628,21 @@ test("says what is gone when only the cookie is left", async () => {
   const later = start("Phone", new Store(phone.store.name));
   await eventually(() => expect(later.device.state.online).toBe(true));
   expect(later.device.state.lost).toBeNull();
+});
+
+test("a PIN set on http is not called gone when the same port has https", async () => {
+  const phone = start("Phone");
+  await eventually(() => expect(phone.device.state.online).toBe(true));
+  await phone.device.setReceivePin("2468");
+  phone.device.stop();
+
+  // Its own database and localStorage, but the same cookies.
+  localStorage.clear();
+  vi.stubGlobal("location", { protocol: "https:", host: "bee", origin: "https://bee" });
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const onHttps = start("Phone", new Store(phone.store.name));
+  await eventually(() => expect(onHttps.device.state.online).toBe(true));
+  expect(onHttps.device.state.lost).toBeNull();
 });
 
 test("a PIN or a connection that can't be stored is refused in plain words", async () => {
