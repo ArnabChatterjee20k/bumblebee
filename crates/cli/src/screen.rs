@@ -1,4 +1,4 @@
-//! What `serve` and `send` show: how to connect, and what goes where.
+//! What `serve` and `send` show: how to connect, and then a line for everything that happens.
 
 use std::io::{self, IsTerminal, Write};
 
@@ -13,6 +13,8 @@ const GAP: &str = "   ";
 /// Narrower than this, text beside the code is hard to read.
 const NARROWEST: usize = 34;
 const SCAN: &str = "Scan this with your phone's camera.";
+const WARNING: &str = "Your browser will warn that this is not private, because this computer made \
+its own certificate. That is expected: tap Advanced, then Proceed.";
 
 pub struct Screen {
     /// `None` when nobody watches, as in a script or a log.
@@ -27,6 +29,7 @@ struct Size {
 }
 
 /// What a run has to say at the start, besides how to connect.
+#[derive(Default)]
 pub struct Start {
     pub title: String,
     pub saved_in: Option<String>,
@@ -58,6 +61,21 @@ impl Screen {
         });
     }
 
+    /// Everything that was shown before is out of date. Without a terminal, secrets stay out of it.
+    pub fn invitation_changed(&self, invitation: &Invitation) {
+        let Some(size) = self.size else {
+            return self.line(&crate::event::Event::InvitationChanged);
+        };
+        self.line(&"The PIN was changed. New devices need this now:");
+        let start = Start::default();
+        print(&self.compact(size, invitation, &start));
+    }
+
+    pub fn line(&self, text: &impl ToString) {
+        let time = chrono::Local::now().format("%H:%M");
+        print(&format!("{time}  {}\n", text.to_string()));
+    }
+
     fn plain(&self, invitation: &Invitation, start: &Start) -> String {
         let mut lines = vec![String::new(), start.title.clone(), String::new()];
         let mut fact = |name: &str, value: &str| lines.push(format!("  {name:<19} {value}"));
@@ -67,13 +85,16 @@ impl Screen {
             Some(pin) => fact("PIN:", pin),
             None => fact("PIN:", "off, anyone on this network can connect"),
         }
+        if is_encrypted(invitation) {
+            fact("Certificate:", WARNING);
+        }
         if let Some(folder) = &start.saved_in {
             fact("Files are saved in:", folder);
         }
         if let Some(offer) = &start.offer {
             fact("Offering:", &offer.to_string());
             for path in &offer.skipped {
-                fact("Skipped:", path);
+                fact("Skipped:", &crate::event::tidy(path));
             }
         }
         if let Some(unused) = unused(start) {
@@ -95,12 +116,15 @@ impl Screen {
         if let Some(offer) = &start.offer {
             const MOST: usize = 5;
             let skipped = offer.skipped.iter().take(MOST);
-            above.extend(skipped.map(|path| format!("Skipped: {}", path)));
+            above.extend(skipped.map(|path| format!("Skipped: {}", crate::event::tidy(path))));
             if offer.skipped.len() > MOST {
                 above.push(format!("Skipped: {} more", offer.skipped.len() - MOST));
             }
         }
-        let mut below = vec![format!("On this computer: {}", invitation.owner_link)];
+        let mut below = Vec::new();
+        if !start.title.is_empty() {
+            below.push(format!("On this computer: {}", invitation.owner_link));
+        }
         if let Some(folder) = &start.saved_in {
             below.push(format!("Files are saved in: {folder}"));
         }
@@ -150,6 +174,10 @@ fn print(text: &str) {
         .and_then(|()| output.flush());
 }
 
+fn is_encrypted(invitation: &Invitation) -> bool {
+    invitation.join_link.starts_with("https:")
+}
+
 fn unused(start: &Start) -> Option<String> {
     let options = start.unused.join(" and ");
     (!options.is_empty())
@@ -180,10 +208,15 @@ fn how_to_connect(
         address.to_string(),
         pin,
     ];
-    let parts: [&[&str]; 4] = [
+    let parts: [&[&str]; 5] = [
         &[&start.title],
         about_code.as_slice(),
         &connect.each_ref().map(String::as_str),
+        if is_encrypted(invitation) {
+            &[WARNING]
+        } else {
+            &[]
+        },
         &[start.how_to_stop],
     ];
     let mut lines = Vec::new();
@@ -324,6 +357,7 @@ mod tests {
             ] {
                 assert!(shown.contains(part), "{part} is missing:\n{shown}");
             }
+            assert_eq!(shown.contains("Your browser will warn"), scheme == "https");
         }
     }
 

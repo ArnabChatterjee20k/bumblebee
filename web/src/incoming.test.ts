@@ -21,6 +21,7 @@ const state = (transfers: Transfer[], owner = false): ServerState => ({
   devices: [device("me", "My phone", owner), device("riya", "Riya’s phone")],
   transfers,
   nearby: [],
+  saveProblem: null,
 });
 const texts = (...args: Parameters<typeof waitingFiles>) =>
   waitingFiles(...args).map((w) => w.text);
