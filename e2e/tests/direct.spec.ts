@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Device } from "../support/device";
+import { Device } from "../support/device";
 import {
   CHUNK,
   contentsOf,
@@ -9,7 +9,7 @@ import {
   makeFiles,
   unzip,
 } from "../support/files";
-import { COMPUTER, expect, test } from "../support/test";
+import { COMPUTER, expect, PIN, test } from "../support/test";
 
 const TRIP = {
   "beach.jpg": 300_000,
@@ -66,6 +66,24 @@ test("a phone sends a file and a folder directly to another phone", async ({
 
   // The computer only introduced them.
   expect(await contentsOf(saveDir)).toEqual({});
+});
+
+test("a folder of 10,000 files arrives whole", async ({ browser, server, phone, scratch }) => {
+  test.setTimeout(240_000);
+  // With a profile on disk, as people have. The other test browsers keep what arrives in memory,
+  // where the page did not crash.
+  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
+  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
+  await laptop.pair(server.address, PIN);
+  const folder = join(scratch, "Notes");
+  const names = Array.from({ length: 10_000 }, (_, i) => `note ${i}.txt`);
+  await makeFiles(folder, Object.fromEntries(names.map((name) => [name, 4000])));
+  await phone.sendTo(laptop.name, "Directly");
+  await phone.chooseFolder(folder);
+  const zip = await laptop.accept("Notes", 180_000);
+  expect(await unzip(zip.path, scratch)).toEqual(inFolder("Notes", await contentsOf(folder)));
+  await expect(phone.transfer("Notes")).toContainText("Everything arrived at Meera’s laptop");
+  await profile.close();
 });
 
 test("the computer's page and a phone send to each other directly", async ({
