@@ -152,8 +152,8 @@ pub struct Server {
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     /// How much of what each device has downloaded, until it has all of it.
     downloads: Mutex<HashMap<DownloadKey, Coverage>>,
-    /// Every running download holds a copy.
-    open_downloads: Arc<()>,
+    /// Every download holds a copy, and everything that may announce an arrival, until that is done.
+    running: Arc<()>,
     /// Transfers that arrived during this run. Each is announced once.
     arrived: Mutex<HashSet<String>>,
     events: broadcast::Sender<Event>,
@@ -217,7 +217,7 @@ impl Server {
             last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
-            open_downloads: Arc::default(),
+            running: Arc::default(),
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
             introductions: Introductions::new(true),
@@ -317,18 +317,24 @@ impl Server {
         }
     }
 
-    /// Whether a device is downloading, or in the middle of sending something.
+    /// Whether no transfer is running and everything in `events` has been read.
+    pub fn is_finished(&self, events: &broadcast::Receiver<Event>) -> bool {
+        // In this order: what was announced before a transfer stopped running is waiting by now.
+        !self.is_busy() && events.is_empty()
+    }
+
+    /// Whether a device is downloading, or in the middle of sending something. A transfer counts until
+    /// it has been announced.
     pub fn is_busy(&self) -> bool {
-        if Arc::strong_count(&self.open_downloads) > 1 {
-            return true;
-        }
         // That its sender was seen says nothing: an open page always asks for news.
         let is_arriving = |id: &str| {
             let last = lock(&self.last_received).get(id).copied();
             last.is_some_and(|at| at.elapsed() < QUIET)
         };
         let transfers = self.store.transfers().unwrap_or_default();
+        // The count comes last: an upload that is complete by now still holds its copy.
         transfers.iter().any(|t| !t.complete && is_arriving(&t.id))
+            || Arc::strong_count(&self.running) > 1
     }
 
     /// What devices began to send during this run and is not complete, in words.
@@ -434,7 +440,7 @@ impl Server {
             etag: download.etag.clone(),
         };
         let (server, size) = (self.clone(), download.size);
-        let running = self.open_downloads.clone();
+        let running = self.running.clone();
         Ok(download.respond(request, open, move |sent| {
             let _ = &running;
             server.note_download(&key, size, sent, &device.name, &what);
@@ -932,6 +938,7 @@ async fn begin(
             {
                 return Err(ApiError::NOT_FOUND);
             }
+            let _running = s.running.clone();
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
             lock(&s.last_received).insert(transfer.id.clone(), Instant::now());
@@ -973,6 +980,7 @@ async fn receive(
             if !is_sender(&me, &transfer) {
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
             }
+            let _running = s.running.clone();
             s.store.receive(&id, &chunk::decode(&body.0)?)?;
             lock(&s.last_received).insert(id.clone(), Instant::now());
             if !transfer.complete {
@@ -1224,19 +1232,85 @@ mod tests {
         assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    #[tokio::test]
-    async fn turning_the_pin_off_and_on_does_not_count_as_entering_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let computer = Computer::open(&dir.path().join("settings")).unwrap();
-        let (device, session) = computer.add_device("phone", false, true).unwrap();
+    /// A device and an upload of one small file from it.
+    fn upload(server: &Server) -> (Device, String) {
+        let (tablet, _) = server.computer.add_device("tablet", false, false).unwrap();
+        let film = FileMeta {
+            path: "film.mp4".into(),
+            size: 4,
+            modified: 0,
+        };
+        let begun = server
+            .store
+            .begin(&tablet.id, &Recipient::Computer, &[film]);
+        let id = begun.unwrap().id;
+        lock(&server.last_received).insert(id.clone(), Instant::now());
+        (tablet, id)
+    }
+
+    fn server(folder: &std::path::Path) -> Arc<Server> {
         let options = Options {
-            name: "laptop".into(),
+            name: "desk".into(),
             port: 0,
             pin: PinChoice::Kept,
             tls: false,
             discovery: None,
         };
-        let server = Server::new(Store::open(dir.path()).unwrap(), computer, options).unwrap();
+        let computer = Computer::open(&folder.join("settings")).unwrap();
+        Server::new(Store::open(folder).unwrap(), computer, options).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_upload_is_running_until_its_arrival_is_announced() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = server(folder.path());
+        let mut events = server.events();
+        let (tablet, id) = upload(&server);
+        let mut frames = Vec::new();
+        chunk::encode(0, 0, b"film", &mut frames);
+        // Announcing waits for this, so everything is stored and nothing said yet.
+        let hold = lock(&server.arrived);
+        let answer = tokio::spawn(receive(
+            State(server.clone()),
+            Paired(tablet),
+            Path(id.clone()),
+            Body(frames.into()),
+        ));
+        while !server.store.transfer(&id).unwrap().complete {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (busy, announced) = (server.is_busy(), events.try_recv().is_ok());
+        drop(hold);
+        answer.await.unwrap().ok().unwrap();
+        assert!(busy && !announced, "busy: {busy}, announced: {announced}");
+        assert!(matches!(events.try_recv(), Ok(Event::Sent { .. })));
+        assert!(!server.is_busy());
+    }
+
+    #[tokio::test]
+    async fn news_that_comes_while_looking_for_transfers_is_not_missed() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = server(folder.path());
+        let events = server.events();
+        let (_, id) = upload(&server);
+        // Looking for running transfers waits for this.
+        let mut hold = lock(&server.last_received);
+        let watched = server.clone();
+        let looking = std::thread::spawn(move || watched.is_finished(&events));
+        std::thread::sleep(Duration::from_millis(200));
+        server.announce(Event::Connected {
+            device: "tablet".into(),
+        });
+        hold.remove(&id);
+        drop(hold);
+        assert!(!looking.join().unwrap());
+    }
+
+    #[tokio::test]
+    async fn turning_the_pin_off_and_on_does_not_count_as_entering_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = server(folder.path());
+        let (device, session) = server.computer.add_device("phone", false, true).unwrap();
         let cookie = format!("{}={session}", server.session_cookies[0]);
         let headers = HeaderMap::from_iter([(header::COOKIE, cookie.parse().unwrap())]);
 
