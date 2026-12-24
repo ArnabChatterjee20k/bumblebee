@@ -132,10 +132,12 @@ When the server was stopped, start it again with the same folder. Waiting device
   who know how can read what is sent, **including the PIN**. Fine at home; not in a café.
 - **With `--tls`** it is encrypted. The browser shows a warning about the certificate, because your computer made it itself. You
   have to accept it once on each device.
-- **Directly** it is always encrypted. Before any file is sent, both devices show the same six-digit number. If the network or
-  the computer running bumblebee is not yours, compare them before you accept: if they are the same, nobody
-  sits in between. If they differ, decline. It protects only what is received that way: the sender is not asked, so a device in
-  between that accepts at once gets the files.
+- **Directly** it is always encrypted. Before any file is sent, both devices show the same six-digit number. If you compare them
+  before you accept, you notice others in between: then the numbers differ, and you decline. The sender is not asked, so a device
+  in between that accepts at once still gets the files.
+- **The computer whose page you open has to be one you trust**, and away from home use https: whoever can change the page can also
+  change the number it shows. The computer that introduces two devices sees their names, their addresses and who sends to whom,
+  but not the files.
 - The PIN limits who can join. Wrong tries are limited too. Change it, or remove a device, in the settings on the PC.
 - Direct transfers use no outside servers. Nothing is sent to us or anyone else.
 
