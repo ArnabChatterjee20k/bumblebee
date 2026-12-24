@@ -55,9 +55,10 @@ export function Home(props: {
 
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
   const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
+  const asking = waiting.filter(({ asks }) => asks);
   const incoming = useIncoming(waiting);
   const directSends = useDirectSends(direct, session?.state ?? null);
-  const title = waiting[0] ? `(${waiting.length}) ${waiting[0].text}` : "bumblebee";
+  const title = asking[0] ? `(${asking.length}) ${asking[0].text}` : "bumblebee";
   useEffect(() => {
     document.title = title;
     return () => {
@@ -68,9 +69,9 @@ export function Home(props: {
   const close = () => setOpen(null);
   return (
     <>
-      {incoming.bar && waiting[0] && (
+      {incoming.bar && asking[0] && (
         <button type="button" class="waiting-bar" onClick={incoming.bar}>
-          <span class="untrusted">{waiting[0].text}</span>
+          <span class="untrusted">{asking[0].text}</span>
           <strong>Show</strong>
         </button>
       )}
@@ -151,8 +152,8 @@ export function Home(props: {
   );
 }
 
-/** More than these would push everything else off the screen. */
-const WAITING_SHOWN = 3;
+/** More accepted files than these would push everything else off the screen. */
+const ACCEPTED_SHOWN = 3;
 
 function Incoming(props: {
   waiting: Waiting[];
@@ -162,28 +163,32 @@ function Incoming(props: {
 }) {
   const { waiting, direct, state, onHandled } = props;
   const [all, setAll] = useState(false);
+  // What waits for an answer is never hidden.
+  const extra = all ? [] : waiting.filter(({ asks }) => !asks).slice(ACCEPTED_SHOWN);
   return (
     <>
       <ul class="cards">
-        {(all ? waiting : waiting.slice(0, WAITING_SHOWN)).map((item) =>
-          "direct" in item ? (
-            <DirectCard key={item.key} transfer={item.direct} direct={direct} />
-          ) : (
-            state && (
-              <ReadyCard
-                key={item.key}
-                transfer={item.ready}
-                state={state}
-                onDownload={() => onHandled(item.key, "downloaded")}
-                onLater={() => onHandled(item.key, "later")}
-              />
-            )
-          ),
-        )}
+        {waiting
+          .filter((item) => !extra.includes(item))
+          .map((item) =>
+            "direct" in item ? (
+              <DirectCard key={item.key} transfer={item.direct} direct={direct} />
+            ) : (
+              state && (
+                <ReadyCard
+                  key={item.key}
+                  transfer={item.ready}
+                  state={state}
+                  onDownload={() => onHandled(item.key, "downloaded")}
+                  onLater={() => onHandled(item.key, "later")}
+                />
+              )
+            ),
+          )}
       </ul>
-      {!all && waiting.length > WAITING_SHOWN && (
+      {extra.length > 0 && (
         <button type="button" class="button quiet" onClick={() => setAll(true)}>
-          Show {waiting.length - WAITING_SHOWN} more
+          Show {extra.length} more
         </button>
       )}
     </>
