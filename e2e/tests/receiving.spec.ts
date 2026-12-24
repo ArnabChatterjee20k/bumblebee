@@ -35,7 +35,8 @@ test("a downloaded file moves down and says where it is, also after a reload", a
   await phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(photos);
   const top = forYou(otherPhone);
-  const keep = "If the browser asks about “a.jpg and 1 more.zip”, choose “Keep”.";
+  const keep =
+    "If the browser asks about “a.jpg and 1 more.zip”, choose “Keep”, “Download” or “Download anyway”.";
   await expect(top).toContainText(keep);
   await otherPhone.download(top.getByRole("link", { name: "Download all (.zip)" }));
   await expect(top).toHaveCount(0);
@@ -58,17 +59,18 @@ test("the list of files says what to choose when the browser asks about one", as
   scratch,
 }) => {
   await phone.sendTo(otherPhone.name, "Through a computer");
-  const hint = "If the browser asks about one of these files, choose “Keep”.";
+  const hint = (answer: string) =>
+    `If the browser asks about one of these files, choose ${answer}.`;
   await phone.chooseFiles(await makeFiles(scratch, { "b.jpg": 10, "report.docx": 10 }));
   const top = forYou(otherPhone);
   await top.getByText("Show 2 files").click();
-  await expect(top.getByText(hint)).toBeVisible();
+  await expect(top.getByText(hint("“Keep”, “Download” or “Download anyway”"))).toBeVisible();
   await top.getByRole("button", { name: "Not now" }).click();
-  // Pictures pass without a question.
+  // Chrome only asks about pictures when the name is there already.
   await phone.chooseFiles(await makeFiles(scratch, { "c.jpg": 10, "d.jpg": 10 }));
   await top.getByText("Show 2 files").click();
   await expect(top.getByText("d.jpg")).toBeVisible();
-  await expect(top.getByText(hint)).toHaveCount(0);
+  await expect(top.getByText(hint("“Download”"))).toBeVisible();
 });
 
 test("the page does not move under a finger, and a bar says what is there", async ({
@@ -150,7 +152,7 @@ test("after Accept the progress and the end are where the button was", async ({
   const top = forYou(otherPhone);
   await top.getByRole("button", { name: "Accept" }).click();
   await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
-  await expect(top.getByText("Keep the screen on")).toBeInViewport({ ratio: 1 });
+  await expect(top.getByText("Keep both screens on")).toBeInViewport({ ratio: 1 });
   // It no longer waits for the person.
   await expect(page).toHaveTitle("bumblebee");
   await expect(otherPhone.transfer("beach.mp4")).toHaveCount(1);
@@ -192,6 +194,22 @@ test("a click waits until the page takes taps again and does not scroll it", asy
   await expect(page.locator("[data-scrolled]")).toHaveCount(0);
 });
 
+test("a double tap on Accept does not pause", async ({ phone, otherPhone, scratch }) => {
+  await phone.stallDirectAfter(CHUNK);
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", 3 * CHUNK));
+  const card = forYou(otherPhone);
+  await otherPhone.doubleTap(card.getByRole("button", { name: "Accept", exact: true }));
+  await expect(card.getByRole("progressbar")).toBeVisible();
+  // The other phone would hear of it.
+  await otherPhone.page.waitForTimeout(1000);
+  for (const device of [phone, otherPhone]) {
+    await expect(device.transfer("film.mp4")).not.toContainText("Paused");
+  }
+  await phone.letDirectGoOn();
+  await expect(card).toContainText("in this phone’s Downloads");
+});
+
 test("a received file stays where it was while an older one still waits", async ({
   phone,
   otherPhone,
@@ -228,7 +246,7 @@ test("the first of three files stays where it was when it is accepted", async ({
   await first.getByRole("button", { name: "Accept" }).click();
   await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
   await expect(first).toContainText("c.bin");
-  await expect(first.getByText("Keep the screen on")).toBeInViewport({ ratio: 1 });
+  await expect(first.getByText("Keep both screens on")).toBeInViewport({ ratio: 1 });
 });
 
 test("a finished file does not move the page under a finger when a new one arrives", async ({

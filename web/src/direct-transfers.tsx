@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
-import { afterDownload, keepHint } from "./device-name";
+import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
 import { formatSize, percent } from "./format";
+import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
@@ -17,7 +18,7 @@ const chosenFolders = new Map<string, string>();
 
 /** Said early, because the browser asks as soon as everything is here. */
 const keepHintFor = (transfer: DirectTransfer) =>
-  transfer.savedTo === "downloads" ? (keepHint(transfer) ?? "") : "";
+  transfer.savedTo === "downloads" ? (shortKeepHint(transfer) ?? "") : "";
 
 /** Only a chosen folder is sure to have it. What a browser does with a download can't be seen. */
 function arrivedAt(transfer: DirectTransfer): string {
@@ -182,6 +183,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
   const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
+  const settling = useSettling(status);
   const asksMe = !sending && status === "waiting";
   const started = ["active", "paused", "reconnecting", "saving"].includes(status);
 
@@ -257,7 +259,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
           )}
         </>
       )}
-      <div class="actions">
+      <div class={`actions ${settling}`}>
         {asksMe && (
           <>
             <button type="button" class="button primary" onClick={() => accept()}>

@@ -5,6 +5,8 @@ export interface Info {
   name: string;
   version: string;
   pinRequired: boolean;
+  /** The name of this device, when it connected without a PIN before and now has to enter it. */
+  knownAs: string | null;
 }
 
 export interface Device {
@@ -33,6 +35,8 @@ export interface Transfer {
   /** The name of the one file or folder in the save folder, which may have got a number. */
   savedAs: string | null;
   created: number;
+  /** Some of it arrived just now. Missing when the computer runs an older version. */
+  sending?: boolean;
 }
 
 export interface ServerState {

@@ -10,6 +10,7 @@ import {
   StoredCard,
   UnfinishedSendCard,
 } from "./direct-transfers";
+import { goneText } from "./gone";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
 import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
@@ -18,7 +19,14 @@ import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
 import { useScreenOn } from "./screen-on";
 import { SendPanel } from "./send-panel";
-import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
+import {
+  arrivingStatus,
+  GoneCard,
+  ReadyCard,
+  ServerTransferCard,
+  UploadCard,
+  uploadStatus,
+} from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
@@ -282,12 +290,16 @@ function Transfers(props: {
       const label = upload.transfer?.label ?? "";
       spoken.set(upload.key, `${label}: ${uploadStatus(upload, state, saveDir)}`);
     }
+    for (const gone of session?.gone ?? []) {
+      const { id, label } = gone.transfer;
+      spoken.set(id, `${label}: ${goneText(gone, state.computer, saveDir)}`);
+    }
     for (const transfer of others) {
       const { id, label, complete } = transfer;
       if (transfer.sender === state.me.id) continue;
       // As it was at the top of the page, so that moving it is no news.
       const arrived = handled[id] ? sentYou(transfer, state) : `${label}: ready`;
-      spoken.set(id, complete ? arrived : `${label}: on its way`);
+      spoken.set(id, complete ? arrived : `${label}: ${arrivingStatus(transfer, state)}`);
     }
   }
 
@@ -329,6 +341,20 @@ function Transfers(props: {
                 session={session}
                 state={state}
                 saveDir={saveDir}
+              />
+            ),
+          })),
+          // With the same key, so that it stays where it was.
+          ...session.gone.map((gone) => ({
+            key: gone.transfer.id,
+            created: gone.transfer.created,
+            card: (
+              <GoneCard
+                key={gone.transfer.id}
+                gone={gone}
+                computer={state.computer}
+                saveDir={saveDir}
+                onRemove={() => session.dismissGone(gone.transfer.id)}
               />
             ),
           })),

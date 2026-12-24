@@ -56,6 +56,15 @@ take up to twice as long, which is still faster than Wi-Fi. The cost is higher f
 Windows, which waits for each file. We accept that, because people delete their copy once they are told
 that a file has arrived.
 
+**Removing works on a full disk.** Even forgetting a transfer has to be written to the records. If there is no room for that,
+its unfinished data is deleted first. For transfers without any, the server keeps 1 MiB in a file that it can give up.
+
+**A drive can come back.** When the save folder is on a drive that was unplugged, the server still has the files of the old
+connection open, and could go on writing its records there without noticing. So before each request it tries to lock the
+lock file in the folder. That works only if it is not the one it holds, which means that the drive was plugged in again,
+and then it opens the records there. A thread of its own looks every 3 seconds
+whether the folder is there, so that the owner hears it while nobody sends. It only looks and writes nothing, to let a disk sleep.
+
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
 chosen over the newer private file system because it works on plain http, which is what a phone uses to open
 `http://192.168.…`. The stored pieces are themselves the record of what arrived, so data and progress can't disagree. The
@@ -76,9 +85,11 @@ files, hashing or storage, reached 18 to 20 MB/s there, with the processors almo
 through a computer is the faster way, with 37 to 39 MB/s.
 
 **A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
-happen to be there, and tries are limited. Direct mode is always encrypted by the browser. Both people can compare a
-six-digit number and so notice others in between. It can't protect from the computer that delivers the page, or on plain http from
-someone who controls the network: a changed page can show any number. So that computer has to be one they trust.
+happen to be there, and tries are limited. A device that connected while there was no PIN is out as soon
+as there is one, until it has entered it, so that one evening without a PIN among strangers doesn't leave the door open. Direct mode
+is always encrypted by the browser. Both people can compare a six-digit number and so notice others in between. It can't protect
+from the computer that delivers the page, or on plain http from someone who controls the network: a changed page can show any
+number. So that computer has to be one they trust.
 
 ## Where things are
 

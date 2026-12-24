@@ -9,12 +9,14 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
-import { afterDownload, keepHint, mayAskToKeep } from "./device-name";
+import { afterDownload, keepHint, rightAnswer } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
+import { type Gone, goneText } from "./gone";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
@@ -32,11 +34,24 @@ export const senderName = ({ sender }: Transfer, state: ServerState) =>
     ? state.computer
     : (state.devices.find(({ id }) => id === sender)?.name ?? "a removed device");
 
-function sentText(recipient: Recipient, state: ServerState, saveDir: string | null): string {
+/** Where files are that were sent, and under which name when it is not the one they had. */
+function sentText(
+  recipient: Recipient,
+  transfer: Transfer | null,
+  state: ServerState,
+  saveDir: string | null,
+): string {
   if (recipient.kind === "computer") {
-    return saveDir ? `Saved in ${saveDir} on ${state.computer}` : `Saved on ${state.computer}`;
+    const savedAs = transfer?.savedAs;
+    const name = savedAs && savedAs !== transfer.label ? ` as “${savedAs}”` : "";
+    // Only the owner of the computer is told the whole path.
+    return saveDir
+      ? `Saved${name} in ${saveDir} on ${state.computer}`
+      : `Saved on ${state.computer}${name}, in the folder “${state.saveFolder}”`;
   }
-  if (recipient.kind === "everyone") return "Sent. Every connected device can download it now.";
+  if (recipient.kind === "everyone") {
+    return "Sent. Every device can download it, also ones that connect later, until you remove it.";
+  }
   return `Sent. ${recipientName(recipient, state)} can download it now, or later.`;
 }
 
@@ -51,11 +66,13 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
       return `${upload.message} Sending goes on by itself.`;
     case "paused":
       return "Paused";
-    case "done":
+    case "done": {
+      const transfer = upload.transfer && latest(upload.transfer, state);
       return (
-        (upload.transfer && unsavedText(latest(upload.transfer, state), state, saveDir)) ??
-        sentText(upload.recipient, state, saveDir)
+        (transfer && unsavedText(transfer, state, saveDir)) ??
+        sentText(upload.recipient, transfer, state, saveDir)
       );
+    }
     case "cancelled":
       return upload.message ?? "Cancelled";
     case "failed":
@@ -71,6 +88,7 @@ export function UploadCard(props: {
 }) {
   const { upload, session, state } = props;
   const { status } = upload;
+  const settling = useSettling(status);
   const transfer = upload.transfer && latest(upload.transfer, state);
   const unsaved = status === "done" && transfer !== null && transfer.problems > 0;
   const [problem, setProblem] = useState<string | null>(null);
@@ -103,7 +121,7 @@ export function UploadCard(props: {
       }
     >
       {unsaved && <UnsavedFiles transfer={transfer} session={session} />}
-      <div class="actions">
+      <div class={`actions ${settling}`}>
         {(status === "preparing" || status === "sending") && (
           <button type="button" class="button" onClick={() => upload.pause()}>
             Pause
@@ -166,7 +184,7 @@ function SentCard({ transfer, session, state, saveDir }: CardProps) {
       who={`To ${recipientName(transfer.recipient, state)}`}
       files={transfer.files}
       size={transfer.size}
-      status={problem ?? unsaved ?? sentText(transfer.recipient, state, saveDir)}
+      status={problem ?? unsaved ?? sentText(transfer.recipient, transfer, state, saveDir)}
       problem={(problem ?? unsaved) !== null}
       progress={null}
     >
@@ -332,6 +350,23 @@ export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean
   return names(chosen) === names(stored);
 }
 
+const isSending = ({ sending, complete }: Transfer) => !complete && sending !== false;
+
+/** What people see of a file that someone else is sending. */
+export function arrivingStatus(transfer: Transfer, state: ServerState): string {
+  const sender = state.devices.find(({ id }) => id === transfer.sender);
+  // When all of it is here, the computer is putting it together.
+  if (!sender || isSending(transfer) || transfer.received === transfer.size) return "On its way…";
+  const { id, name, online } = sender;
+  if (!online)
+    return `${name} is not here right now. It can go on where it stopped when it’s back.`;
+  // Browsers only send a few parts at once, so the next transfer may wait for a long time.
+  if (state.transfers.some((other) => other.sender === id && isSending(other))) {
+    return `Waiting. ${name} is sending something else right now. If this doesn’t go on after that, continue it there.`;
+  }
+  return `Paused. To go on, continue it on ${name}.`;
+}
+
 /** Taps on a link must reach the browser before the link moves elsewhere on the page. */
 const afterTap = (act: () => void) => () => void setTimeout(act);
 
@@ -386,14 +421,12 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
   const mayRemove =
     me.owner || (transfer.recipient.kind === "device" && transfer.recipient.id === me.id);
   const remove = () =>
-    deleteTransfer(transfer.id)
-      .then(() => session.refresh())
-      .catch((error) => setProblem(errorText(error)));
+    session.removeReceived(transfer.id).catch((error) => setProblem(errorText(error)));
   const unsaved = unsavedText(transfer, state, saveDir);
   const status = () => {
-    if (!transfer.complete) return "On its way…";
+    if (!transfer.complete) return arrivingStatus(transfer, state);
     if (unsaved) return unsaved;
-    if (forComputer) return sentText(transfer.recipient, state, saveDir);
+    if (forComputer) return sentText(transfer.recipient, transfer, state, saveDir);
     if (!downloaded) return "Ready to download";
     return afterDownload(transfer);
   };
@@ -408,7 +441,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
       progress={
         transfer.complete
           ? null
-          : { done: transfer.received, size: transfer.size, speed: 0, moving: true }
+          : { done: transfer.received, size: transfer.size, speed: 0, moving: isSending(transfer) }
       }
     >
       {transfer.complete && <UnsavedFiles transfer={transfer} session={session} />}
@@ -427,6 +460,31 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
         )}
       </div>
       {!forComputer && transfer.files > 1 && <FileList transfer={transfer} />}
+    </TransferCard>
+  );
+}
+
+export function GoneCard(props: {
+  gone: Gone;
+  computer: string;
+  saveDir: string | null;
+  onRemove: () => void;
+}) {
+  const { transfer, sender } = props.gone;
+  return (
+    <TransferCard
+      label={transfer.label}
+      who={`From ${sender}`}
+      files={transfer.files}
+      size={transfer.size}
+      status={goneText(props.gone, props.computer, props.saveDir)}
+      progress={null}
+    >
+      <div class="actions">
+        <button type="button" class="button quiet" onClick={props.onRemove}>
+          Remove from list
+        </button>
+      </div>
     </TransferCard>
   );
 }
@@ -464,13 +522,12 @@ function FileList({ transfer }: { transfer: Transfer }) {
       (error) => setProblem(errorText(error)),
     );
   }, [open, transfer.id, received, transfer.complete]);
+  const answer = files && rightAnswer(files.map(({ path }) => path));
   return (
     <details class="files" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show {formatFiles(transfer.files)}</summary>
       {problem && <p class="error">{problem}</p>}
-      {files?.some(({ path }) => mayAskToKeep(path)) && (
-        <p>If the browser asks about one of these files, choose “Keep”.</p>
-      )}
+      {answer && <p>If the browser asks about one of these files, choose {answer}.</p>}
       <ul>
         {files?.slice(0, shown).map(({ index, path, size, complete }) => (
           <li key={index}>

@@ -32,22 +32,25 @@ another; see [below](#handing-files-to-a-running-server).
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
   whole upload or download takes does not matter, and a download may pause. An answer with a
   file or zip ends its connection, and counts as downloaded when the browser has closed it.
+- A request may have a body of 16 KiB, the list of files 64 MiB and the pieces of files 9 MiB. More is `invalid`.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
 
 ## HTTP, both modes
 
-- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "0.1.0", "pinRequired": bool}`. No session needed.
+- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "0.1.0", "pinRequired": bool, "knownAs": string|null}`. No session needed.
+  `knownAs` is the name of this device when it has a session but first has to enter the PIN, see `POST /api/pair`.
 - `GET /*` → the web app (embedded). Unknown paths outside `/api` give `index.html`.
 
 ## HTTP, server mode
 
-`Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds.
+`Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds, or sending something.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created"}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created", "sending": bool}`.
 `savedAs` is the name in the save folder of the one file or folder sent to the computer, once it is there: "holiday (1)" when that name
 was taken. Null when several files or folders were sent at once; then see the list of files.
+`sending`: something of it arrived in the last 5 seconds. Otherwise an unfinished transfer is paused, or its sender is gone.
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
 `GET …/files` says which and why. The other files are saved.
@@ -58,13 +61,16 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   Accepts any one of: the PIN, the join token (in the QR code), the owner token (in the link printed on
   this computer), or nothing when the PIN is off. With a valid session already, a correct owner
   token upgrades that device; otherwise the existing device is returned.
+  A device that connected while no PIN was asked for, by link or not, and is not an owner, only counts as long as that is so. While a
+  PIN is required, its session gets `unauthorized`. When it pairs again with that session, it is the same device as before, with the
+  same transfers, and counts from then on. With two servers on one computer, it counts only at the one without a PIN.
   At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
   random bits, new on every start, and keep working meanwhile. The join token is made of digits, which keeps the QR code small.
 - `GET /api/state` → `{"me": Device, "computer": "my-laptop", "saveFolder": "Photos", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner. `saveFolder` is only the
   name of the save folder; its path is in the settings, for the owner. `saveProblem` is a sentence for the owner, null for
-  others, while the save folder is missing or locked.
+  others, while the save folder is missing or locked, or its disk is full.
 - `POST /api/reachable` `{"address": "http://192.168.1.5:7878"}` → `{"answers": bool}`: whether bumblebee runs there in server mode.
   The server asks that address for `/api/info`, follows no redirects, and says nothing else about it; every no takes 3 seconds.
   `invalid` for anything but http and a private IPv4 address, so for names and https the page can't know. At most 10 questions a

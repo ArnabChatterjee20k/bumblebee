@@ -213,9 +213,13 @@ export class Store {
     if (!isRecorded) throw new StorageError();
   }
 
-  /** Refers to the stored chunks without loading them. */
-  async file(id: string, file: number): Promise<Blob> {
-    return new Blob(await this.read<Blob[]>("chunks", (s) => s.getAll(within(id, file))));
+  /**
+   * Refers to the stored chunks without loading them. Use them as they are: now and then Chrome 159
+   * ends the page when a new Blob is made from these, also with `slice`. One for each of 10,000
+   * files ended it half of the time, so a transfer makes one at most.
+   */
+  pieces(id: string, file: number): Promise<Blob[]> {
+    return this.read("chunks", (s) => s.getAll(within(id, file)));
   }
 
   /** Files that nobody finished if no page is saving now. */

@@ -45,7 +45,7 @@ export function stayHint(both = false): string {
   if (away.isRecent(performance.now())) {
     return "It stood still while the screen was off or another app was open. It goes on now.";
   }
-  return `Keep the screen on and this page in front${both ? ", on both devices" : ""}.`;
+  return `Keep ${both ? "both screens" : "the screen"} on and this page in front.`;
 }
 
 /** Watches what is running while the page is out of sight. */
