@@ -99,7 +99,8 @@ test("who was receiving reads what to do when a file is gone before the page saw
   await phone.chooseFiles(film);
   await expect(card).toContainText("On its way…");
   await expect(card).toHaveCount(1);
-  // The sender is removed.
+  // The sender is removed. It stands still, or a part on its way gets an error that it can't expect.
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
   const row = (await pc.openSettings()).getByRole("listitem", { name: phone.name });
   await row.getByRole("button", { name: "Forget" }).click();
   await row.getByRole("button", { name: "Forget it?" }).click();
