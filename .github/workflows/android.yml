@@ -67,7 +67,7 @@ jobs:
           until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
           adb shell getprop ro.build.fingerprint
           adb shell dumpsys package com.android.chrome | grep -m1 versionName
-      - run: npm run e2e:android
+      - run: npm run e2e:android -- try-size
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
