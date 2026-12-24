@@ -99,6 +99,9 @@ test("a file arrives, and its chunks go when the transfer is dismissed", async (
   expect(sending.snapshot.savedTo).toBe(null);
   expect(downloads[0]?.name).toBe("film.mp4");
   expect(await same(downloads[0]?.content, content)).toBe(true);
+  receiving.downloadAgain();
+  expect(downloads[1]?.name).toBe("film.mp4");
+  expect(await same(downloads[1]?.content, content)).toBe(true);
   expect(sending.snapshot.transferred).toBe(content.length);
   expect(receiving.snapshot.transferred).toBe(content.length);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
