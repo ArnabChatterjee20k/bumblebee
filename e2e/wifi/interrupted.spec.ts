@@ -111,7 +111,7 @@ for (const lost of ["sender", "receiver"] as const) {
     const { received } = receiver.traffic();
     link.connect();
     expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
-    await expect(phone.transfer(FILM)).toContainText(`${otherPhone.name} has it`);
+    await expect(phone.transfer(FILM)).toContainText(`Everything arrived at ${otherPhone.name}`);
     const again = receiver.traffic().received - received;
     expect(again).toBeLessThan((1 - arrived) * SIZE + OVERHEAD);
   });
