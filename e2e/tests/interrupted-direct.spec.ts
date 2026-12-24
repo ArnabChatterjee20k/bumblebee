@@ -232,6 +232,43 @@ test("a device that comes back while the computer is away can be chosen by hand"
   await expect(sent).toHaveCount(1);
 });
 
+test("what a page still holds after a reload is in the list and can be deleted", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await sendPart(phone, otherPhone, await makeFile(scratch, FILM, SIZE));
+  await phone.leave();
+  await otherPhone.page.reload();
+  const left = otherPhone.transfer(FILM);
+  await expect(left).toContainText("Not finished.");
+  await expect(left).toContainText("Anna’s phone can send the same files again.");
+  await left.getByRole("button", { name: "Delete what arrived" }).click();
+  await left.getByRole("button", { name: /^Delete .* MB\?$/ }).click();
+  await expect(left).toHaveCount(0);
+  await otherPhone.page.reload();
+  await expect(otherPhone.page.getByText("Nothing here yet.")).toBeVisible();
+  await otherPhone.page.waitForTimeout(1500);
+  await expect(left).toHaveCount(0);
+});
+
+test("the copy of a finished download is in the list after a reload", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "note.txt", 2000));
+  await otherPhone.accept("note.txt");
+  await expect(phone.transfer("note.txt")).toContainText("Everything arrived at Ravi’s phone");
+  await otherPhone.page.reload();
+  const copy = otherPhone.transfer("note.txt");
+  await expect(copy).toContainText("This browser still has a copy of 2.0 KB");
+  await copy.getByRole("button", { name: "Delete the copy" }).click();
+  await copy.getByRole("button", { name: "Delete 2.0 KB?" }).click();
+  await expect(copy).toHaveCount(0);
+});
+
 test("without a computer that knows the devices, the person says who goes on receiving", async ({
   start,
   newDevice,

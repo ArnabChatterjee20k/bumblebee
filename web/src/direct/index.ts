@@ -1,4 +1,7 @@
 import { DirectMode } from "./direct";
+import type { StoredFiles } from "./store";
+
+export type { StoredFiles };
 
 /**
  * Direct mode: devices send to each other over WebRTC. See docs/protocol.md.
@@ -66,6 +69,8 @@ export interface DirectState {
   transfers: DirectTransfer[];
   /** Something the person should know, whatever they are doing. */
   warning: string | null;
+  /** What arrived before the page was reloaded and still takes space in the browser. */
+  stored: StoredFiles[];
   /** The browser deleted what was stored here. Says what the person has to set up again. */
   lost: string | null;
 }
@@ -87,6 +92,8 @@ export interface Direct {
   /** Ask senders for this PIN. Remembered on this device; null turns it off. */
   setReceivePin(pin: string | null): Promise<void>;
   getReceivePin(): Promise<string | null>;
+  /** Deletes one of `stored`. */
+  deleteStored(id: string): Promise<void>;
   /** The person has read `lost`. */
   confirmLost(): void;
   /** A code to type, and a link (for a QR code) that pairs the other device. */

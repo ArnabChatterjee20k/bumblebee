@@ -98,6 +98,12 @@ Scan the QR code with the phone, or open the address and type the PIN; both are 
 send them to the computer. The terminal also prints a link for the PC's own browser, where you can send to the phone,
 change the PIN and see what arrived. If the QR code is missing, the window is too small for it.
 
+When everything is saved, the phone shows the name of the folder. If there was already a file with the same name, it also shows the new
+name; when you send several files at once, it doesn't say which of them got one.
+
+What you send to another device through the PC shows when all of it has arrived there. What you send to **Everyone** can also be downloaded
+by devices that connect later, until you remove it.
+
 While it runs, the terminal says in one line each who connected, what they sent and what they downloaded. Direct transfers don't
 pass through it, so it can't show those.
 
@@ -118,7 +124,7 @@ Other phones can join too, and send to each other through the PC.
 
 ### 2. Phone and PC, directly
 
-Run `bumblebee serve` and open the page on both. Pick the other device under nearby devices and send. The other side is asked first,
+Run `bumblebee serve` and open the page on both. Pick the other device under **Send to** and send. The other side is asked first,
 then the files go straight from browser to browser, encrypted. The server only introduces the two.
 
 ### 3. Phone to phone, directly
@@ -205,7 +211,8 @@ that is not finished is stopped for both.
 - Empty folders are skipped.
 - A phone stops sending when you lock it or open another app, and goes on when you come back to the page. In Chrome on Android the
   screen doesn't turn off by itself while something is sent or received on the page. A download from the computer goes on without the page.
-- For direct transfers, both pages have to stay open. They are slower than a fast network: for big files, send through the computer.
+- For direct transfers, both pages have to stay open. They are slower than a fast network: for big files, send through the computer. Thousands
+  of small files take minutes to save into a folder you choose, and the page shows no progress meanwhile.
 - Both devices need to be on the same network and able to reach each other.
 - If a download from the computer stops because the Wi-Fi was gone, open the browser's list of downloads and tap Resume.
 - The page was tested in Chromium and Firefox on Linux, and in Chrome on an emulated Android phone. On Windows and macOS only the program
