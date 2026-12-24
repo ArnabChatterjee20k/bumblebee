@@ -283,43 +283,46 @@ async function finishWith(laptop: Device, page: Page): Promise<void> {
 
 const connectButton = (page: Page) => page.getByRole("button", { name: "Connect", exact: true });
 
-for (const sender of ["phone", "laptop"] as const) {
-  test(`after the network was away, “Connect again” goes on with what the ${sender} sent`, async ({
-    phone,
-    laptop,
-    scratch,
-  }) => {
-    test.slow(); // browsers take a while to notice
-    await phone.slowDown(30_000_000); // before connecting, or being offline would do nothing
-    await connect(phone, laptop);
-    const [from, to] = sender === "phone" ? [phone, laptop] : [laptop, phone];
-    const film = await makeFile(scratch, "film.mp4", 8 * CHUNK);
-    await from.stallDirectAfter(3.5 * CHUNK);
-    await from.sendTo(to.name);
-    await from.chooseFiles(film);
-    await to.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
-    await expect.poll(() => to.progress("film.mp4")).toBe(37);
-    await phone.goOffline();
-    for (const { page } of [phone, laptop]) {
-      await expect(page.getByRole("button", { name: "Connect again" })).toBeVisible({
-        timeout: 60_000,
-      });
-    }
-    await expect(from.transfer("film.mp4")).toContainText("Connect the devices again");
-    await expect(from.transfer("film.mp4")).not.toContainText("Trying again");
-    await phone.goOnline();
-    await from.letDirectGoOn();
+test.describe("a cut", () => {
+  test.use({ connectionLossExpected: true });
+  for (const sender of ["phone", "laptop"] as const) {
+    test(`after the network was away, “Connect again” goes on with what the ${sender} sent`, async ({
+      phone,
+      laptop,
+      scratch,
+    }) => {
+      test.slow(); // browsers take a while to notice
+      await phone.slowDown(30_000_000); // before connecting, or being offline would do nothing
+      await connect(phone, laptop);
+      const [from, to] = sender === "phone" ? [phone, laptop] : [laptop, phone];
+      const film = await makeFile(scratch, "film.mp4", 8 * CHUNK);
+      await from.stallDirectAfter(3.5 * CHUNK);
+      await from.sendTo(to.name);
+      await from.chooseFiles(film);
+      await to.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+      await expect.poll(() => to.progress("film.mp4")).toBe(37);
+      await phone.goOffline();
+      for (const { page } of [phone, laptop]) {
+        await expect(page.getByRole("button", { name: "Connect again" })).toBeVisible({
+          timeout: 60_000,
+        });
+      }
+      await expect(from.transfer("film.mp4")).toContainText("Connect the devices again");
+      await expect(from.transfer("film.mp4")).not.toContainText("Trying again");
+      await phone.goOnline();
+      await from.letDirectGoOn();
 
-    const download = to.page.waitForEvent("download", { timeout: 90_000 });
-    const tab = await openInNewTab(phone, laptop, "Connect again");
-    await expect(tab.getByText("Go back to that tab")).toBeVisible();
-    await expect(tab.getByText("could not start")).toHaveCount(0);
-    await connectButton(phone.page).click();
-    await finishWith(laptop, phone.page);
-    expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
-    await expect(from.transfer("film.mp4")).toContainText("Everything arrived");
-  });
-}
+      const download = to.page.waitForEvent("download", { timeout: 90_000 });
+      const tab = await openInNewTab(phone, laptop, "Connect again");
+      await expect(tab.getByText("Go back to that tab")).toBeVisible();
+      await expect(tab.getByText("could not start")).toHaveCount(0);
+      await connectButton(phone.page).click();
+      await finishWith(laptop, phone.page);
+      expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
+      await expect(from.transfer("film.mp4")).toContainText("Everything arrived");
+    });
+  }
+});
 
 test("the person can connect in the new tab instead", async ({ phone, laptop, scratch }) => {
   await connect(phone, laptop);
