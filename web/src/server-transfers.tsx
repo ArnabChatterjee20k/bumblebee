@@ -120,11 +120,16 @@ export function UploadCard(props: {
           </button>
         )}
         {status === "done" && transfer && (
-          <SentRemoveButton transfer={transfer} session={session} onProblem={setProblem} />
+          <SentRemoveButton
+            transfer={transfer}
+            session={session}
+            state={state}
+            onProblem={setProblem}
+          />
         )}
         {status === "cancelled" && (
           <button type="button" class="button quiet" onClick={() => session.dismiss(upload)}>
-            Remove
+            Remove from list
           </button>
         )}
         {!ended && <ConfirmButton label="Cancel" question="Stop sending?" onConfirm={remove} />}
@@ -167,7 +172,12 @@ function SentCard({ transfer, session, state, saveDir }: CardProps) {
     >
       <UnsavedFiles transfer={transfer} session={session} />
       <div class="actions">
-        <SentRemoveButton transfer={transfer} session={session} onProblem={setProblem} />
+        <SentRemoveButton
+          transfer={transfer}
+          session={session}
+          state={state}
+          onProblem={setProblem}
+        />
       </div>
     </TransferCard>
   );
@@ -177,9 +187,10 @@ function SentCard({ transfer, session, state, saveDir }: CardProps) {
 function SentRemoveButton(props: {
   transfer: Transfer;
   session: Session;
+  state: ServerState;
   onProblem: (message: string) => void;
 }) {
-  const { transfer, session, onProblem } = props;
+  const { transfer, session, state, onProblem } = props;
   const remove = () =>
     deleteTransfer(transfer.id)
       .then(() => session.refresh())
@@ -187,7 +198,24 @@ function SentRemoveButton(props: {
   if (transfer.recipient.kind === "computer") {
     return <RemoveFromList transfer={transfer} onRemove={remove} />;
   }
-  return <ConfirmButton label="Remove" question="Delete for everyone?" onConfirm={remove} />;
+  return <ConfirmButton {...aboutRemoving(transfer, state)} onConfirm={remove} />;
+}
+
+/** Says what removing files for other devices deletes, and what it leaves alone. */
+export function aboutRemoving({ sender }: Transfer, { me, computer }: ServerState) {
+  if (sender === null) {
+    return {
+      label: "Stop offering",
+      question: "Stop offering?",
+      explanation: `Nothing is deleted. The files stay on ${computer}.`,
+    };
+  }
+  const stays = sender === me.id ? "The files on this device stay." : "What was downloaded stays.";
+  return {
+    label: "Remove",
+    question: sender === me.id ? "Delete for everyone?" : "Delete these files?",
+    explanation: `Deletes the copy on ${computer}. ${stays}`,
+  };
 }
 
 /** The page was closed or reloaded while sending, so the browser no longer has the files. */
@@ -395,7 +423,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
           <RemoveFromList transfer={transfer} onRemove={remove} />
         )}
         {mayRemove && transfer.complete && !forComputer && (
-          <ConfirmButton label="Remove" question="Delete these files?" onConfirm={remove} />
+          <ConfirmButton {...aboutRemoving(transfer, state)} onConfirm={remove} />
         )}
       </div>
       {!forComputer && transfer.files > 1 && <FileList transfer={transfer} />}
