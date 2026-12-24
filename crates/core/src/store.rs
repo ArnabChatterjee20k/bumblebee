@@ -92,6 +92,11 @@ pub struct Transfer {
     /// The name in the save folder of the one file or folder this was, once it is there. It may
     /// have got a number. `None` when there were several; `FileEntry::saved_as` has those.
     pub saved_as: Option<String>,
+    /// Taken off the sender's list, or off the list of this computer.
+    #[serde(skip)]
+    pub off_sender_list: bool,
+    #[serde(skip)]
+    pub off_owner_list: bool,
     pub created: i64,
 }
 
@@ -527,6 +532,27 @@ impl Store {
         Ok(files)
     }
 
+    /// Takes a finished transfer off the lists of one side or both. The other side still has it;
+    /// when nobody does, it is removed. Saved files stay.
+    pub fn take_off_list(&self, id: &str, sender: bool, owner: bool) -> Result<()> {
+        let nobody: bool = self
+            .db()
+            .query_row(
+                "UPDATE transfers SET off_sender_list = off_sender_list OR ?2,
+                 off_owner_list = off_owner_list OR ?3,
+                 sender_unaware = sender_unaware AND NOT ?2
+                 WHERE id = ?1 RETURNING off_sender_list AND off_owner_list",
+                params![id, sender, owner],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        match nobody {
+            true => self.remove_transfer(id),
+            false => Ok(()),
+        }
+    }
+
     /// Forgets a transfer and deletes the copies bumblebee made for it. Files already saved on
     /// this computer, and files offered from it, are left alone.
     pub fn remove_transfer(&self, id: &str) -> Result<()> {
@@ -590,7 +616,7 @@ fn forget_transfers(tx: &Connection, which: &str, id: &str) -> Result<Removed> {
 
 /// Creates the tables, or changes those of an earlier version without losing anything.
 fn update_tables(db: &mut Connection) -> Result<()> {
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     // Writes nothing, because it must be possible to start with a full disk.
     if version == VERSION {
@@ -644,6 +670,12 @@ fn update_tables(db: &mut Connection) -> Result<()> {
                  WHERE received_bytes = size AND NOT complete AND problem IS NULL;",
         )?;
     }
+    if version < 3 {
+        tx.execute_batch(
+            "ALTER TABLE transfers ADD COLUMN off_sender_list INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE transfers ADD COLUMN off_owner_list INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     Ok(())
@@ -660,7 +692,8 @@ fn allows_any_name(folder: &Path) -> bool {
 const SELECT_TRANSFER: &str = "SELECT t.id, t.sender, t.recipient, t.label, t.created,
     COUNT(*), SUM(f.size), SUM(f.received_bytes), MIN(f.complete OR f.problem IS NOT NULL), COUNT(f.problem),
     (SELECT location FROM files WHERE transfer = t.id AND idx = 0 AND path = t.label),
-    (SELECT path FROM folders WHERE transfer = t.id AND name = t.label)
+    (SELECT path FROM folders WHERE transfer = t.id AND name = t.label),
+    t.off_sender_list, t.off_owner_list
     FROM transfers t JOIN files f ON f.transfer = t.id";
 
 fn read_transfer(r: &Row<'_>) -> rusqlite::Result<Transfer> {
@@ -684,6 +717,8 @@ fn read_transfer(r: &Row<'_>) -> rusqlite::Result<Transfer> {
         received: r.get(7)?,
         complete,
         problems: r.get(9)?,
+        off_sender_list: r.get(12)?,
+        off_owner_list: r.get(13)?,
     })
 }
 
