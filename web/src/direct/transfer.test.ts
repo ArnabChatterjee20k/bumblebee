@@ -53,7 +53,7 @@ const reaches = (session: Session, status: string) =>
   vi.waitFor(() => expect(session.status).toBe(status), WAIT);
 
 const makeSending = async (files: { path: string; file: File }[]) =>
-  new Sending("s", peer, files, "a".repeat(64), DEVICE, () => {});
+  new Sending("s", peer, files, "a".repeat(64), DEVICE, store, () => {});
 
 /** Connects a sender to a receiver, as the manager does. */
 async function connect(
@@ -72,7 +72,8 @@ async function connect(
   const fresh = new Receiving(
     `${offer.device}-${offer.transfer}`,
     peer,
-    offer,
+    // A page that makes the key itself doesn't know that the sender told one.
+    key ? { ...offer, reconnect: undefined } : offer,
     store,
     (content, name) => {
       downloads.push({ content, name });

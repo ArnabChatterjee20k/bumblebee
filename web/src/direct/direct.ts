@@ -4,7 +4,6 @@ import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
-import { keptKeys } from "./kept-keys";
 import { ControlStream } from "./link";
 import { MAX_FILES, type Offer, type ReconnectKey } from "./messages";
 import { PinGuard } from "./pin-guard";
@@ -186,6 +185,7 @@ export class DirectMode extends Observable implements Direct {
       files,
       transfer,
       await this.deviceId(),
+      this.store,
       () => this.transferChanged(),
     );
     this.show(sending);
@@ -244,9 +244,9 @@ export class DirectMode extends Observable implements Direct {
     await this.connect(sending, peer);
   }
 
-  /** The key of the same transfer to this device, from before this page was reloaded. */
+  /** The key of an earlier try at the same files, when this device knows it. */
   private async keyKnownTo(peer: IntroducedPeer, transfer: string): Promise<ReconnectKey | null> {
-    const keys = keptKeys(transfer);
+    const keys = await this.store.sendingKeys(transfer).catch(() => []);
     if (keys.length === 0) return null;
     return new Promise((resolve) => {
       const answered = (tag: string, from: string) => {
@@ -266,10 +266,8 @@ export class DirectMode extends Observable implements Direct {
 
   private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
     try {
-      do {
-        const connection = await this.reach(sending, peer);
-        await sending.attach(new ControlStream(connection));
-      } while (sending.asksAnew);
+      const connection = await this.reach(sending, peer);
+      await sending.attach(new ControlStream(connection));
     } catch (error) {
       // While reconnecting there will be another try.
       if (!sending.searchTag) sending.fail(error);
@@ -372,15 +370,16 @@ export class DirectMode extends Observable implements Direct {
       control.close();
       return;
     }
-    const id = `${offer.device}-${offer.transfer}`;
-    const key = await this.provenKey(id, control, offer);
-    const earlier = this.receiving(id);
-    if (key && earlier?.accepted) {
+    const known = await this.provenTransfer(control, offer);
+    const earlier = known && this.receiving(known.id);
+    if (earlier?.accepted && (!offer.reconnect || !earlier.ended || earlier.status === "done")) {
       earlier.peer = { id: peer.id, name: peer.name };
-      earlier.continue(control).catch((error) => earlier.fail(error));
+      earlier.continue(control, offer.reconnect).catch((error) => earlier.fail(error));
       return;
     }
-    if (!key && !(await this.checkPin([peer.id, offer.device], control))) return;
+    if (!known && !(await this.checkPin([peer.id, offer.device], control))) return;
+    // Without proof it could be anyone, so it gets nothing to do with what is already here.
+    const id = known?.id ?? `${transferName(offer)}-${randomId()}`;
     if (!(await this.takeOver(id, control))) {
       control.close();
       return;
@@ -397,7 +396,7 @@ export class DirectMode extends Observable implements Direct {
       offer,
       this.store,
       this.downloadFile,
-      key,
+      known?.key ?? null,
       () => this.transferChanged(),
     );
     this.show(receiving);
@@ -419,16 +418,22 @@ export class DirectMode extends Observable implements Direct {
     return newest;
   }
 
-  /** The reconnect key, when the sender shows that it knows it too. */
-  private async provenKey(
-    id: string,
+  /** The earlier try at the same files whose key the sender knows too. */
+  private async provenTransfer(
     control: ControlStream,
     offer: Offer,
-  ): Promise<ReconnectKey | null> {
+  ): Promise<{ id: string; key: ReconnectKey } | null> {
     if (!offer.proof) return null;
-    const key = this.receiving(id)?.reconnectKey ?? (await this.store.transfer(id))?.reconnect;
-    if (!key) return null;
-    return isSameSecret(offer.proof, await prove(key.secret, "sender", control)) ? key : null;
+    const open = this.transfers.filter((t) => t instanceof Receiving);
+    const candidates = [
+      ...open.map(({ id, reconnectKey }) => ({ id, key: reconnectKey })),
+      ...(await this.store.transfers()).map(({ id, reconnect }) => ({ id, key: reconnect })),
+    ];
+    for (const { id, key } of candidates) {
+      if (!id.startsWith(transferName(offer))) continue;
+      if (isSameSecret(offer.proof, await prove(key.secret, "sender", control))) return { id, key };
+    }
+    return null;
   }
 
   private async checkPin(names: string[], control: ControlStream): Promise<boolean> {
@@ -581,6 +586,9 @@ export class DirectMode extends Observable implements Direct {
 
   private readonly onPageHide = () => this.dropConnections();
 }
+
+/** The same for every try. Not a secret: everyone who was sent these files knows it. */
+const transferName = ({ device, transfer }: Offer) => `${device}-${transfer}`;
 
 const pause = (time: number) => new Promise<void>((resolve) => setTimeout(resolve, time));
 
