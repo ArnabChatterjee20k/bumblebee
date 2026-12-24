@@ -2,24 +2,29 @@ import { join } from "node:path";
 import { contentsOf, hashFile, makeFile } from "../support/files";
 import { COMPUTER, expect, serveArgs, test } from "../support/test";
 
-test("taking back an offer says that the files stay, and they do", async ({
-  start,
-  newDevice,
-  scratch,
-}) => {
-  const song = await makeFile(join(scratch, "music"), "song.mp3", 1000);
-  const before = await hashFile(song);
-  const offering = await start("send", song, ...serveArgs(join(scratch, "received")));
-  const pc = await newDevice("computer", COMPUTER);
-  await pc.page.goto(offering.ownerLink);
-  await pc.isReady();
-  const card = pc.transfer("song.mp3");
-  await card.getByRole("button", { name: "Stop offering" }).click();
-  await expect(card).not.toContainText("Delete");
-  await expect(card).toContainText(`Nothing is deleted. The files stay on ${COMPUTER}.`);
-  await card.getByRole("button", { name: "Stop offering?" }).click();
-  await expect(card).toHaveCount(0);
-  expect(await contentsOf(join(scratch, "music"))).toEqual({ "song.mp3": before });
+test.describe(() => {
+  test.use({ connectionLossExpected: true });
+
+  test("taking back an offer says that the files stay, and they do", async ({
+    start,
+    newDevice,
+    scratch,
+  }) => {
+    const song = await makeFile(join(scratch, "music"), "song.mp3", 1000);
+    const before = await hashFile(song);
+    const offering = await start("send", song, ...serveArgs(join(scratch, "received")));
+    const pc = await newDevice("computer", COMPUTER);
+    await pc.page.goto(offering.ownerLink);
+    await pc.isReady();
+    const card = pc.transfer("song.mp3");
+    await card.getByRole("button", { name: "Stop offering" }).click();
+    await expect(card).not.toContainText("Delete");
+    await expect(card).toContainText(`Nothing is deleted. The files stay on ${COMPUTER}.`);
+    await card.getByRole("button", { name: "Stop offering?" }).click();
+    // `bumblebee send` stops when nothing is offered any more.
+    await expect(pc.page.getByText(/Can’t reach/)).toBeVisible();
+    expect(await contentsOf(join(scratch, "music"))).toEqual({ "song.mp3": before });
+  });
 });
 
 test("everyone is told which copy is deleted", async ({ phone, otherPhone, pc, scratch }) => {
