@@ -1,13 +1,14 @@
 mod saving;
 
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
@@ -32,7 +33,10 @@ pub struct Store {
     windows_names: bool,
     /// The save folder was missing or locked when something was to be saved.
     save_failed: AtomicBool,
-    _lock: File,
+    /// Transfers offered from this computer during this run.
+    offered: Mutex<HashSet<String>>,
+    /// Kept locked, so that no other process uses the folder. `None` if opening it again failed.
+    lock: Mutex<Option<File>>,
 }
 
 /// Who a transfer is for.
@@ -163,14 +167,7 @@ impl Store {
         if lock.try_lock().is_err() {
             return Err(Error::AlreadyRunning(save_dir.display().to_string()));
         }
-        let mut db = Connection::open(state_dir.join("state.db"))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        // A finished file is reported to the sender, who then forgets it.
-        db.pragma_update(None, "synchronous", "FULL")?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        update_tables(&mut db)?;
-        // Files offered with `bumblebee send` belong to the run that offered them.
-        db.execute("DELETE FROM transfers WHERE sender IS NULL", [])?;
+        let db = open_records(&state_dir, OpenFlags::default(), &HashSet::new())?;
         let store = Self {
             db: Mutex::new(db),
             parts: RwLock::new(()),
@@ -178,10 +175,38 @@ impl Store {
             windows_names: cfg!(windows) || !allows_any_name(&state_dir),
             save_dir,
             state_dir,
-            _lock: lock,
+            offered: Mutex::default(),
+            lock: Mutex::new(Some(lock)),
         };
         store.clean_up()?;
         Ok(store)
+    }
+
+    /// Goes on with the drive that is there now, if the save folder is on one that was unplugged
+    /// and plugged in again. Everything else would go on using the records of the drive that is
+    /// gone, some of it without an error. Cheap when nothing changed.
+    pub fn reopen_if_replaced(&self) -> Result<()> {
+        let mut held = lock(&self.lock);
+        // Missing while the drive is out.
+        let path = self.state_dir.join("lock");
+        let Ok(found) = OpenOptions::new().write(true).open(path) else {
+            return Ok(());
+        };
+        // The one we hold can't be locked twice, so this one is another.
+        if found.try_lock().is_err() || self.folder_problem().is_some() {
+            return Ok(());
+        }
+        {
+            let _nobody_writes = self.parts.write();
+            let mut db = self.db();
+            // Closed first, because SQLite may take both for the same file.
+            *held = None;
+            *db = Connection::open_in_memory()?;
+            let existing = OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE;
+            *db = open_records(&self.state_dir, existing, &lock(&self.offered))?;
+            *held = Some(found);
+        }
+        self.finish_interrupted()
     }
 
     pub fn save_dir(&self) -> &Path {
@@ -203,8 +228,7 @@ impl Store {
     }
 
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
-        // A panic while holding the lock cannot leave SQLite half-written.
-        self.db.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.db)
     }
 
     /// Which cookie browsers got for this folder from versions that had one for each folder.
@@ -504,6 +528,7 @@ impl Store {
             }
             tx.commit()?;
         }
+        lock(&self.offered).insert(id.clone());
         Ok((self.transfer(&id)?, skipped))
     }
 
@@ -567,6 +592,7 @@ impl Store {
             return Err(Error::NotFound);
         }
         self.delete_data(&removed);
+        lock(&self.offered).remove(id);
         Ok(())
     }
 
@@ -612,6 +638,37 @@ fn forget_transfers(tx: &Connection, which: &str, id: &str) -> Result<Removed> {
     ))?;
     let ids = list(format!("DELETE FROM transfers WHERE {which} RETURNING id"))?;
     Ok(Removed { ids, folders })
+}
+
+/// A panic elsewhere cannot leave these half-changed, SQLite included.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Opens the database. Of the files offered from this computer, only `offered` stay.
+fn open_records(
+    state_dir: &Path,
+    flags: OpenFlags,
+    offered: &HashSet<String>,
+) -> Result<Connection> {
+    let mut db = Connection::open_with_flags(state_dir.join("state.db"), flags)?;
+    // On closing, SQLite tidies up and deletes a file by its path. After a drive was plugged in
+    // again that could be the newest records, because SQLite only compares the inode number.
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    // A finished file is reported to the sender, who then forgets it.
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    update_tables(&mut db)?;
+    // Files offered with `bumblebee send` belong to the run that offered them.
+    let earlier: Vec<String> = db
+        .prepare("SELECT id FROM transfers WHERE sender IS NULL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in earlier.iter().filter(|id| !offered.contains(*id)) {
+        db.execute("DELETE FROM transfers WHERE id = ?1", [id])?;
+    }
+    Ok(db)
 }
 
 /// Creates the tables, or changes those of an earlier version without losing anything.
