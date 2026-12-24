@@ -106,6 +106,11 @@ export class Session extends Observable {
       this.removedHere.delete(id);
       throw error;
     }
+    // `bumblebee send` stops after its last offer, so there may be no newer list.
+    if (this.state) {
+      const transfers = this.state.transfers.filter((transfer) => transfer.id !== id);
+      this.state = { ...this.state, transfers };
+    }
     await this.refresh();
   }
 
