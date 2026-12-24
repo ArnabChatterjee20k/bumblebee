@@ -115,6 +115,10 @@ export class Upload extends Observable {
     this.size = this.sizes.reduce((sum, size) => sum + size, 0);
   }
 
+  get label(): string {
+    return this.transfer?.label ?? this.files[0]?.path.split("/")[0] ?? "";
+  }
+
   get transferred(): number {
     let bytes = this.stored;
     for (const sent of this.inFlight.values()) bytes += sent;
