@@ -133,9 +133,9 @@ test("through the computer needs no open page, and never becomes direct", () => 
 
 test("nobody chose the direct way for a device that was tapped before the computer listed it", () => {
   const peers = [peer("p1", "Ravi", "d1")];
-  const early = pick(listTargets(null, peers), "Ravi");
+  const early = pick(listTargets(state(), peers), "Ravi");
   const listed = follow(early, listTargets(state(device("d1", "Ravi")), peers));
-  expect(goesDirectly(early)).toBe(true);
+  expect(goesDirectly(early)).toBe(false);
   expect(listed).toMatchObject({ ready: true, choice: { target: { peerId: "p1" } } });
   expect(goesDirectly(listed.choice)).toBe(false);
   expect(listed.targets).toHaveLength(3);
@@ -167,7 +167,7 @@ test("a chosen device that was forgotten is removed, and nobody takes its place"
 });
 
 test("a device that left before the computer listed it is found again by its id only", () => {
-  const early = pick(listTargets(null, [peer("p1", "Ravi", "d1")]), "Ravi");
+  const early = pick(listTargets(state(), [peer("p1", "Ravi", "d1")]), "Ravi");
   expect(follow(early, listTargets(state(), []))).toMatchObject({ removed: true, ready: false });
   const listed = follow(early, listTargets(state(device("d1", "Ravi", false)), []));
   expect(listed).toMatchObject({ removed: false, ready: true, choice: { direct: false } });
@@ -214,9 +214,18 @@ test("after a reload the chosen device is chosen again, wherever it is in the li
 });
 
 test("a device chosen before the computer listed it is chosen again after a reload", () => {
-  rememberChoice(pick(listTargets(null, [peer("p1", "Ravi", "d1")]), "Ravi"));
+  rememberChoice(pick(listTargets(state(), [peer("p1", "Ravi", "d1")]), "Ravi"));
   const after = listTargets(state(device("d1", "Ravi")), []);
   expect(rememberedChoice(after)).toMatchObject({ target: { key: "device:d1" } });
+});
+
+test("a device chosen through the computer is not found before the computer lists its devices", () => {
+  const peers = [peer("p1", "Ravi", "d1")];
+  rememberChoice(pick(listTargets(state(device("d1", "Ravi")), peers), "Ravi"));
+  // It could only be reached directly, and that is not the way that was chosen.
+  expect(rememberedChoice(listTargets(null, peers))).toBeUndefined();
+  const listed = rememberedChoice(listTargets(state(device("d1", "Ravi")), peers));
+  expect(listed && goesDirectly(listed)).toBe(false);
 });
 
 test("a device known by its name only is not chosen again", () => {
