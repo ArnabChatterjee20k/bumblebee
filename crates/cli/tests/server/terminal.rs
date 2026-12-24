@@ -516,6 +516,61 @@ async fn a_download_that_went_on_or_was_there_already_is_complete() {
     }
 }
 
+async fn remove_tablet(server: &Server) {
+    let owner = server.owner().await;
+    let devices = owner.state().await["devices"].clone();
+    let mut devices = devices.as_array().unwrap().iter();
+    let tablet = devices.find(|d| d["name"] == "tablet").unwrap();
+    let path = format!("/api/devices/{}", tablet["id"].as_str().unwrap());
+    assert_eq!(owner.delete(&path).await.status(), 204);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_does_not_name_a_removed_device() {
+    let size = 30_000_000;
+    for all_arrives in [true, false] {
+        let lines = end_of_send(size, async |server, cookie, offer| {
+            let mut stream = begin_download(server, cookie, offer);
+            stream.read_exact(&mut vec![0; 3_000_000]).unwrap();
+            remove_tablet(server).await;
+            // What is under way when the device is removed still arrives.
+            stream.read_exact(&mut vec![0; 10_000_000]).unwrap();
+            if all_arrives {
+                assert!(stream.read_to_end(&mut Vec::new()).unwrap() > 16_000_000);
+            }
+        })
+        .await;
+        assert!(!lines.contains(&NOT_ALL.to_string()), "{lines:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_does_not_name_a_device_that_another_bumblebee_removed() {
+    let (config, dir, source) = (folder(), folder(), folder());
+    let film = source.path().join("film");
+    fs::write(&film, vec![1; 30_000_000]).unwrap();
+    let (film, save) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::launch(&["send", film, "--dir", save], |command| {
+        command.env("BUMBLEBEE_CONFIG_DIR", config.path());
+    });
+    let other = Server::start_on(config.path(), folder().path(), &[]);
+    let (tablet, cookie) = tablet(&server).await;
+    let offer = tablet.state().await["transfers"][0]["id"].clone();
+    let offer = offer.as_str().unwrap();
+    break_download(&server, &cookie, offer, 100_000);
+    remove_tablet(&other).await;
+    let owner = server.owner().await;
+    owner.delete(&format!("/api/transfers/{offer}")).await;
+    loop {
+        let line = server.next_line();
+        assert_ne!(line, NOT_ALL);
+        if line.ends_with("so bumblebee stops") {
+            break;
+        }
+    }
+    assert!(server.wait().success());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn send_does_not_say_all_is_finished_when_it_cannot_know() {
     let (dir, source) = (folder(), folder());
