@@ -234,6 +234,45 @@ async fn removing_the_last_offer_lets_running_transfers_finish() {
     assert!(server.wait().success());
 }
 
+/// The browser may have paused it, or the phone is gone: that looks the same for a long time.
+#[tokio::test(flavor = "multi_thread")]
+async fn send_says_which_download_it_waits_for() {
+    let (dir, source) = (folder(), folder());
+    let film = source.path().join("film");
+    fs::write(&film, vec![1; 30_000_000]).unwrap();
+    let (film, dir) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::launch(&["send", film, "--dir", dir], |command| {
+        command.env("BUMBLEBEE_MAX_PAUSE_SECONDS", "1");
+    });
+    let (tablet, cookie) = tablet(&server).await;
+    let owner = server.owner().await;
+    let offer = tablet.state().await["transfers"][0]["id"].clone();
+    let offer = offer.as_str().unwrap();
+    // This one was cancelled, so nobody waits for it.
+    let phone = server.device("phone").await;
+    let path = format!("/api/transfers/{offer}/files/0");
+    drop(phone.get(&path).await);
+    let mut downloading = begin_download(&server, &cookie, offer);
+    owner.delete(&format!("/api/transfers/{offer}")).await;
+    while !server
+        .next_line()
+        .starts_with("Nothing is offered any more. ")
+    {}
+
+    let still = "tablet's download of film stands still. It may be paused, or tablet lost its connection. bumblebee keeps waiting; Ctrl-C stops it";
+    assert_eq!(server.next_line(), still);
+    // It goes on for a moment, and stands still again. That is said once each time.
+    downloading.read_exact(&mut vec![0; 15_000_000]).unwrap();
+    assert_eq!(server.next_line(), still);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    downloading.read_to_end(&mut Vec::new()).unwrap();
+    drop(downloading);
+    assert_eq!(server.next_line(), "tablet downloaded film");
+    assert!(server.next_line().starts_with("phone did not get all"));
+    assert!(server.next_line().ends_with("so bumblebee stops"));
+    assert!(server.wait().success());
+}
+
 /// The end of `send` with a film, after `meanwhile` and removing the film on the page.
 async fn end_of_send(size: usize, meanwhile: impl AsyncFnOnce(&Server, &str, &str)) -> Vec<String> {
     let (dir, source) = (folder(), folder());

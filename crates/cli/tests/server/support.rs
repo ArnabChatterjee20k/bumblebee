@@ -62,7 +62,7 @@ impl Server {
         Self::launch(arguments, |_| {})
     }
 
-    fn launch(arguments: &[&str], change: impl FnOnce(&mut Command)) -> Self {
+    pub fn launch(arguments: &[&str], change: impl FnOnce(&mut Command)) -> Self {
         let quiet: &[&str] = match arguments[0] {
             "introduce" => &["--port", "0"],
             _ => &["--port", "0", "--no-discovery", "--no-qr"],
