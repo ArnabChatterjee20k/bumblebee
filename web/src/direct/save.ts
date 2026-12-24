@@ -1,3 +1,4 @@
+import { sizeOf } from "../zip";
 import type { SavedFile, Store } from "./store";
 
 /** Leaves room for a " (123)" under the 255-byte limit most file systems have. */
@@ -94,7 +95,7 @@ export class FolderSaver {
   /** The file has its name before it has its content. `onEmpty` is called in between. */
   async save(
     path: string,
-    content: Blob,
+    pieces: Blob[],
     onEmpty: (place: SavedPlace) => Promise<void>,
   ): Promise<SavedPlace> {
     const cleaned = cleanPath(path);
@@ -111,10 +112,10 @@ export class FolderSaver {
       const { lastModified: taken } = await file.getFile();
       await onEmpty({ path: place + file.name, size: 0, modified: taken });
       writable = await file.createWritable();
-      await writable.write(content);
+      for (const piece of pieces) await writable.write(piece);
       await writable.close();
       const { size, lastModified } = await file.getFile();
-      if (size !== content.size) throw new Error(`“${path}” could not be saved completely.`);
+      if (size !== sizeOf(pieces)) throw new Error(`“${path}” could not be saved completely.`);
       return { path: place + file.name, size, modified: lastModified };
     } catch (error) {
       await writable?.abort().catch(() => {}); // or the browser keeps the file locked

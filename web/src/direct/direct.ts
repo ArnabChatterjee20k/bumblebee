@@ -74,7 +74,7 @@ export class DirectMode extends Observable implements Direct {
   private readonly asked = new Set<(tag: string, from: string) => void>();
   private tabs: Tabs | null = null;
   /** For every transfer that is being connected. */
-  private readonly chosen = new Map<Sending, ChosenDevice>();
+  private readonly chosen = new Set<ChosenDevice>();
   /** Incoming connections that have not become a transfer yet, by peer. */
   private readonly arriving = new Map<string, number>();
   /** While offers of a transfer wait for an earlier try to stop: the last one that came. */
@@ -230,19 +230,26 @@ export class DirectMode extends Observable implements Direct {
       modified: file.lastModified,
     }));
     insistPossibleSize(metas);
-    const transfer = await fileListHash(metas);
-    this.replaceEarlier((earlier) => isSame(earlier, transfer, peer));
-    const sending = new Sending(
-      randomId(),
-      { id: peer.id, name: peer.name },
-      files,
-      transfer,
-      await this.deviceId(),
-      this.store,
-      () => this.transferChanged(),
-    );
-    this.show(sending);
-    this.startSending(sending, peer);
+    // Before waiting for anything: it may leave meanwhile, and another one must not pass for it.
+    const chosen = this.choose(peer);
+    try {
+      const transfer = await fileListHash(metas);
+      this.replaceEarlier((earlier) => isSame(earlier, transfer, peer));
+      const sending = new Sending(
+        randomId(),
+        { id: peer.id, name: peer.name },
+        files,
+        transfer,
+        await this.deviceId(),
+        this.store,
+        () => this.transferChanged(),
+      );
+      this.show(sending);
+      this.startSending(sending, peer, chosen);
+    } catch (error) {
+      this.chosen.delete(chosen);
+      throw error;
+    }
   }
 
   async accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void> {
@@ -294,7 +301,18 @@ export class DirectMode extends Observable implements Direct {
 
   // Sending
 
-  private async startSending(sending: Sending, peer: IntroducedPeer): Promise<void> {
+  /** Notices from now on who else could be taken for this device, until `connect` is done. */
+  private choose(peer: IntroducedPeer): ChosenDevice {
+    const chosen = new ChosenDevice(peer, this.ownRoom, this.introducer.peers);
+    this.chosen.add(chosen);
+    return chosen;
+  }
+
+  private async startSending(
+    sending: Sending,
+    peer: IntroducedPeer,
+    chosen: ChosenDevice,
+  ): Promise<void> {
     const key = await this.keyKnownTo(peer, sending.transfer);
     if (key && !sending.ended) {
       // The earlier one is still looking, or came back to this device by itself just now.
@@ -305,7 +323,7 @@ export class DirectMode extends Observable implements Direct {
       );
       sending.continueWith(key);
     }
-    await this.connect(sending, peer);
+    await this.connect(sending, peer, chosen);
   }
 
   /** The key of an earlier try at the same files, when this device knows it. */
@@ -328,25 +346,27 @@ export class DirectMode extends Observable implements Direct {
     });
   }
 
-  private async connect(sending: Sending, peer: IntroducedPeer): Promise<void> {
+  private async connect(
+    sending: Sending,
+    peer: IntroducedPeer,
+    chosen: ChosenDevice,
+  ): Promise<void> {
     try {
-      const { connection, reached } = await this.reach(sending, peer);
+      const { connection, reached } = await this.reach(sending, peer, chosen);
       if (await sending.attach(new ControlStream(connection), reached)) return;
     } catch (error) {
       // While reconnecting there will be another try.
       if (!sending.searchTag) return sending.fail(error);
     } finally {
       this.seeking.delete(sending);
-      this.chosen.delete(sending);
+      this.chosen.delete(chosen);
     }
     this.unproven.add(peer.id);
     setTimeout(() => this.unproven.delete(peer.id), DISTRUST_FOR);
   }
 
   /** A lost signal or a hiccup of the browser stops a connection from forming. So this tries again. */
-  private async reach(sending: Sending, peer: IntroducedPeer) {
-    const chosen = new ChosenDevice(peer, this.ownRoom, this.introducer.peers);
-    this.chosen.set(sending, chosen);
+  private async reach(sending: Sending, peer: IntroducedPeer, chosen: ChosenDevice) {
     for (let tries = 1; ; tries++) {
       const { peers } = this.introducer;
       // An empty list says nothing: this page may just be connecting to the server again.
@@ -402,7 +422,7 @@ export class DirectMode extends Observable implements Direct {
     const sending = this.sendings.find(({ searchTag }) => searchTag === tag);
     if (!sending || this.seeking.has(sending)) return;
     this.seeking.add(sending);
-    this.connect(sending, peer);
+    this.connect(sending, peer, this.choose(peer));
   }
 
   // Receiving
@@ -630,7 +650,7 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private peersChanged(): void {
-    for (const chosen of this.chosen.values()) chosen.look(this.introducer.peers);
+    for (const chosen of this.chosen) chosen.look(this.introducer.peers);
     const met = new Set(this.introducer.peers.flatMap(({ rooms }) => rooms));
     this.markUsed(met).catch(() => {});
     this.lookForLost();

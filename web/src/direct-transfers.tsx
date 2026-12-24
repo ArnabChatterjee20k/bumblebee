@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import { percent } from "./format";
+import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
@@ -134,6 +135,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
   const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
+  const settling = useSettling(status);
   const asksMe = !sending && status === "waiting";
   const started = ["active", "paused", "reconnecting", "saving"].includes(status);
 
@@ -209,7 +211,7 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
           )}
         </>
       )}
-      <div class="actions">
+      <div class={`actions ${settling}`}>
         {asksMe && (
           <>
             <button type="button" class="button primary" onClick={() => accept()}>

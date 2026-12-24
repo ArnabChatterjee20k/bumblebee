@@ -51,6 +51,8 @@ const LOOK_FOR_FOLDER: Duration = Duration::from_secs(3);
 /// An upload that got nothing for this long is not waited for. A locked phone may still go on.
 const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
+/// For everything else. The longest that a page sends is a name, a PIN and the secret of a link.
+const MAX_SMALL_BODY: usize = 16 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
 /// How long to wait before trying to save files again that could not be saved. It doubles each
@@ -157,6 +159,8 @@ pub struct Server {
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     /// How much of what each device has downloaded, until it has all of it.
     downloads: Mutex<HashMap<DownloadKey, Coverage>>,
+    /// What each device has downloaded completely in this run, by transfer and device.
+    downloaded: Mutex<HashMap<String, HashMap<String, HashSet<Part>>>>,
     /// Every download holds a copy, and everything that may announce an arrival, until that is done.
     running: Arc<()>,
     /// Transfers that arrived during this run. Each is announced once.
@@ -171,8 +175,17 @@ pub struct Server {
 struct DownloadKey {
     transfer: String,
     device: String,
+    part: Part,
     /// Changes with the contents.
     etag: String,
+}
+
+/// What of a transfer is downloaded at once.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    /// The zip.
+    All,
+    File(u32),
 }
 
 type Result<T, E = ApiError> = std::result::Result<T, E>;
@@ -225,6 +238,7 @@ impl Server {
             last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
+            downloaded: Mutex::default(),
             running: Arc::default(),
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
@@ -399,6 +413,7 @@ impl Server {
 
     fn forget_progress(&self, id: &str) {
         lock(&self.zips).remove(id);
+        lock(&self.downloaded).remove(id);
         lock(&self.last_received).remove(id);
     }
 
@@ -443,6 +458,12 @@ impl Server {
         }
         downloads.remove(key);
         drop(downloads);
+        lock(&self.downloaded)
+            .entry(key.transfer.clone())
+            .or_default()
+            .entry(key.device.clone())
+            .or_default()
+            .insert(key.part);
         self.announce(Event::Downloaded {
             transfer: key.transfer.clone(),
             by: by.to_string(),
@@ -450,11 +471,26 @@ impl Server {
         });
     }
 
+    /// The other devices whose browser received all of a transfer.
+    fn downloaded_by(&self, transfer: &Transfer) -> Vec<String> {
+        let downloaded = lock(&self.downloaded);
+        let has_all = |parts: &HashSet<Part>| {
+            parts.contains(&Part::All) || parts.len() as u64 == transfer.files
+        };
+        let devices = downloaded.get(&transfer.id).into_iter().flatten();
+        let mut devices: Vec<_> = devices
+            .filter(|(id, parts)| transfer.sender.as_ref() != Some(id) && has_all(parts))
+            .map(|(id, _)| id.clone())
+            .collect();
+        devices.sort();
+        devices
+    }
+
     /// The answer to a request for `download`, which gets announced when the device has it.
     fn send<R: Read + Send + 'static>(
         self: &Arc<Self>,
         device: Device,
-        transfer: String,
+        (transfer, part): (String, Part),
         download: Download,
         what: String,
         request: &HeaderMap,
@@ -463,6 +499,7 @@ impl Server {
         let key = DownloadKey {
             transfer,
             device: device.id,
+            part,
             etag: download.etag.clone(),
         };
         let (server, size) = (self.clone(), download.size);
@@ -512,6 +549,7 @@ impl Server {
             .route("/api/devices/{id}", delete(remove_device))
             .route("/api/introduce", get(introduce_paired))
             .route("/api/reachable", post(reachable))
+            .layer(DefaultBodyLimit::max(MAX_SMALL_BODY))
             .layer(middleware::from_fn_with_state(self.clone(), tell_trouble))
             .with_state(self);
         with_web_app(api.layer(host_check))
@@ -578,11 +616,16 @@ impl Server {
         DeviceInfo { device, online }
     }
 
-    fn describe_transfer(&self, transfer: Transfer) -> TransferInfo {
+    fn describe_transfer(&self, me: &Device, transfer: Transfer) -> TransferInfo {
         let sender = transfer.sender.as_deref();
         let sending = !transfer.complete
             && sender.is_some_and(|sender| self.arriving.is_sending(sender, &transfer.id));
-        TransferInfo { transfer, sending }
+        let downloaded_by = is_sender(me, &transfer).then(|| self.downloaded_by(&transfer));
+        TransferInfo {
+            transfer,
+            sending,
+            downloaded_by,
+        }
     }
 
     /// Why nothing can be saved right now, for the owner, who may know the path and can fix it.
@@ -608,6 +651,22 @@ impl Server {
             return Err(ApiError::NOT_FOUND);
         }
         Ok(transfer)
+    }
+
+    /// Stores a part of a transfer.
+    fn receive(&self, me: &Device, id: &str, body: &Body) -> Result<()> {
+        let transfer = self.visible(me, id)?;
+        if !is_sender(me, &transfer) {
+            return Err(ApiError::Forbidden("Only the sender can add to this."));
+        }
+        let _running = self.running.clone();
+        self.store.receive(id, &chunk::decode(&body.0)?)?;
+        lock(&self.last_received).insert(id.to_string(), Instant::now());
+        if !transfer.complete {
+            // It has been stored, whatever goes wrong with telling about it.
+            let _ = self.announce_arrival(me, id);
+        }
+        Ok(())
     }
 
     /// The transfer, if this device may read its files. What was sent to this computer is in the
@@ -756,6 +815,9 @@ struct TransferInfo {
     #[serde(flatten)]
     transfer: Transfer,
     sending: bool,
+    /// Only the sender is told.
+    #[serde(rename = "downloadedBy", skip_serializing_if = "Option::is_none")]
+    downloaded_by: Option<Vec<String>>,
 }
 
 fn is_sender(device: &Device, transfer: &Transfer) -> bool {
@@ -850,6 +912,9 @@ impl<S: Send + Sync> FromRequest<S> for Body {
             Ok(body) => Ok(Body(body)),
             // A phone that was asleep goes on by itself after this.
             Err(_) if stopped.load(Ordering::Relaxed) => Err(ApiError::TooSlow),
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::Invalid(
+                "That is too much for one request. Send less at once.".into(),
+            )),
             Err(e) => Err(ApiError::Invalid(format!(
                 "The request cannot be read: {}.",
                 e.body_text()
@@ -1001,7 +1066,7 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 .collect();
             let mut transfers = s.store.transfers()?;
             transfers.retain(|transfer| may_see(&me, transfer));
-            let transfers = transfers.into_iter().map(|t| s.describe_transfer(t));
+            let transfers = transfers.into_iter().map(|t| s.describe_transfer(&me, t));
             let transfers: Vec<_> = transfers.collect();
             let save_problem = match me.owner {
                 true => s.save_problem(),
@@ -1050,7 +1115,7 @@ async fn begin(
                 let _ = s.announce_arrival(&me, &transfer.id);
             }
             Ok(Json(json!({
-                "transfer": s.describe_transfer(transfer),
+                "transfer": s.describe_transfer(&me, transfer),
                 "chunkSize": CHUNK_SIZE,
                 "missing": missing,
             })))
@@ -1067,7 +1132,7 @@ async fn progress(
         .run(move |s| {
             let transfer = s.visible(&me, &id)?;
             let missing = s.store.missing(&id)?;
-            let transfer = s.describe_transfer(transfer);
+            let transfer = s.describe_transfer(&me, transfer);
             Ok(Json(json!({"transfer": transfer, "missing": missing})))
         })
         .await
@@ -1081,17 +1146,18 @@ async fn receive(
     server
         .run(move |s| {
             let SendingPart { me, id } = part;
-            let transfer = s.visible(&me, &id)?;
-            if !is_sender(&me, &transfer) {
-                return Err(ApiError::Forbidden("Only the sender can add to this."));
-            }
-            let _running = s.running.clone();
-            s.store.receive(&id, &chunk::decode(&body.0)?)?;
-            lock(&s.last_received).insert(id.clone(), Instant::now());
-            if !transfer.complete {
-                // It has been stored, whatever goes wrong with telling about it.
-                let _ = s.announce_arrival(&me, &id);
-            }
+            s.receive(&me, &id, &body).or_else(|error| {
+                // It was let in when it began, and may have been removed since, with its transfers.
+                match s
+                    .computer
+                    .devices()?
+                    .iter()
+                    .any(|device| device.id == me.id)
+                {
+                    true => Err(error),
+                    false => Err(ApiError::Unauthorized),
+                }
+            })?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -1182,10 +1248,17 @@ async fn file(
                 size: metadata.len(),
                 etag: format!("{id}-{index}-{:x}-{changed:x}", metadata.len()),
             };
-            s.send(me, id, download, name, &headers, move |start| {
-                file.seek(SeekFrom::Start(start))?;
-                Ok(file)
-            })
+            s.send(
+                me,
+                (id, Part::File(index)),
+                download,
+                name,
+                &headers,
+                move |start| {
+                    file.seek(SeekFrom::Start(start))?;
+                    Ok(file)
+                },
+            )
         })
         .await
 }
@@ -1223,7 +1296,14 @@ async fn zip(
                 etag: zip.etag().to_string(),
             };
             let open = |start| Ok(ZipReader::new(zip, start));
-            s.send(me, id, download, transfer.label, &headers, open)
+            s.send(
+                me,
+                (id, Part::All),
+                download,
+                transfer.label,
+                &headers,
+                open,
+            )
         })
         .await
 }
@@ -1295,6 +1375,9 @@ async fn remove_device(
             s.computer.remove_device(&id)?;
             lock(&s.last_seen).remove(&id);
             lock(&s.downloads).retain(|key, _| key.device != id);
+            for devices in lock(&s.downloaded).values_mut() {
+                devices.remove(&id);
+            }
             // Its open connection ends even if the store has trouble.
             s.introductions.remove_device(&id);
             s.store.forget_device(&id)?;

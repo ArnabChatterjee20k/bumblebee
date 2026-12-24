@@ -5,6 +5,7 @@ import { closeOnBack } from "./back-button";
 import type { OutgoingFile } from "./direct";
 import { canChooseFolder, filesFromInput } from "./files";
 import { Icon } from "./icons";
+import { useSettling } from "./settling";
 
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Something went wrong.";
@@ -106,6 +107,7 @@ export function ConfirmButton(props: {
   const { explanation } = props;
   const explanationId = useId();
   const [asking, setAsking] = useState(false);
+  const settling = useSettling(asking);
   useEffect(() => {
     if (!asking) return;
     const timer = setTimeout(
@@ -115,7 +117,7 @@ export function ConfirmButton(props: {
     return () => clearTimeout(timer);
   }, [asking]);
   return (
-    <span class="confirm">
+    <span class={`confirm ${settling}`}>
       <button
         type="button"
         class={asking ? "button danger" : "button quiet"}
