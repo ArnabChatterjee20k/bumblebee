@@ -380,7 +380,29 @@ label {
   padding: 8px 12px;
 }
 
-.target + .target {
+.fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 16px;
+  border: 0;
+  background: transparent;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fold:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: -5px;
+}
+
+.target + .target,
+.fold + .target,
+.target + .fold {
   border-top: 1.5px solid var(--panel);
 }
 
@@ -419,6 +441,10 @@ label {
 .cell .icon {
   width: 20px;
   height: 20px;
+}
+
+.fold[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
 }
 
 .cell.offline {
