@@ -1,5 +1,14 @@
 import { join } from "node:path";
-import { contentsOf, hashFile, inFolder, makeFile, makeFiles, unzip } from "../support/files";
+import type { Device } from "../support/device";
+import {
+  CHUNK,
+  contentsOf,
+  hashFile,
+  inFolder,
+  makeFile,
+  makeFiles,
+  unzip,
+} from "../support/files";
 import { COMPUTER, expect, test } from "../support/test";
 
 const TRIP = {
@@ -62,6 +71,27 @@ test("the computer's page and a phone send to each other directly", async ({
   expect(await contentsOf(saveDir)).toEqual({});
 });
 
+/** What is in the folder that stands in for the chosen one, with hashes. */
+const inChosenFolder = (device: Device): Promise<Record<string, string>> =>
+  device.page.evaluate(async () => {
+    const files: Record<string, string> = {};
+    const walk = async (folder: FileSystemDirectoryHandle, path: string) => {
+      for await (const [name, handle] of folder.entries()) {
+        if (handle.kind === "directory") {
+          await walk(handle as FileSystemDirectoryHandle, `${path}${name}/`);
+          continue;
+        }
+        const file = await (handle as FileSystemFileHandle).getFile();
+        const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+        files[path + name] = Array.from(new Uint8Array(hash), (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join("");
+      }
+    };
+    await walk(await navigator.storage.getDirectory(), "");
+    return files;
+  });
+
 test("files sent directly go into a folder of choice, next to what is there", async ({
   pc,
   phone,
@@ -84,29 +114,38 @@ test("files sent directly go into a folder of choice, next to what is there", as
     await pc.page.getByRole("button", { name: "Remove from list" }).click();
     await phone.page.getByRole("button", { name: "Remove from list" }).click();
   }
-  const received = await pc.page.evaluate(async () => {
-    const files: Record<string, string> = {};
-    const walk = async (folder: FileSystemDirectoryHandle, path: string) => {
-      for await (const [name, handle] of folder.entries()) {
-        if (handle.kind === "directory") {
-          await walk(handle as FileSystemDirectoryHandle, `${path}${name}/`);
-          continue;
-        }
-        const file = await (handle as FileSystemFileHandle).getFile();
-        const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-        files[path + name] = Array.from(new Uint8Array(hash), (byte) =>
-          byte.toString(16).padStart(2, "0"),
-        ).join("");
-      }
-    };
-    await walk(await navigator.storage.getDirectory(), "");
-    return files;
-  });
+  const received = await inChosenFolder(pc);
   const again = Object.entries(folder).map(([path, hash]) => [
     path.replace(/(\.\w+)$/, " (1)$1"),
     hash,
   ]);
   expect(received).toEqual({ ...folder, ...Object.fromEntries(again) });
+});
+
+test("a reload while saving into a folder leaves no empty file there", async ({
+  pc,
+  phone,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", CHUNK);
+  await pc.page.addInitScript(() => {
+    Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
+  });
+  await pc.page.reload();
+  // Saving stands still after the browser has made the file, and before there is anything in it.
+  await pc.page.evaluate(() => {
+    FileSystemWritableFileStream.prototype.write = () => new Promise(() => {});
+  });
+  await phone.sendTo(COMPUTER, "Directly");
+  await phone.chooseFiles(film);
+  const accept = pc.page.getByRole("button", { name: "Accept into folder…" });
+  await accept.click();
+  await expect.poll(async () => Object.keys(await inChosenFolder(pc))).toContain("film.mp4");
+
+  await pc.page.reload();
+  await accept.click();
+  await expect(phone.transfer("film.mp4")).toContainText(`${COMPUTER} has it`);
+  expect(await inChosenFolder(pc)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
 test("the other person says no", async ({ phone, otherPhone, scratch }) => {
