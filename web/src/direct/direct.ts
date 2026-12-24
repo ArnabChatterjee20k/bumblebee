@@ -48,7 +48,7 @@ const LOOK_EVERY = 3000;
 const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
-const READ_AGAIN_AFTER = 1000;
+const READ_AGAIN_AFTER = 3000;
 const DISTRUST_FOR = 60_000;
 const OTHERS_FIRST = 1000;
 const OFFER_TIMEOUT = 20_000;
@@ -743,6 +743,7 @@ export class DirectMode extends Observable implements Direct {
     if (document.visibilityState === "hidden") return;
     this.introducer.hurry();
     this.wakeLock.renew();
+    if (this.isUnreadable) this.readStored().catch(() => {});
   };
 
   private readonly onPageHide = () => this.dropConnections();
