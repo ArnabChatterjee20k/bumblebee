@@ -748,7 +748,6 @@ export class DirectMode extends Observable implements Direct {
   private readonly onPageHide = () => this.dropConnections();
 }
 
-/** The same for every try. Not a secret: everyone who was sent these files knows it. */
 /** What the person set up, not files. */
 const saved = (writing: Promise<void>): Promise<void> =>
   writing.catch((cause) => {
@@ -758,6 +757,7 @@ const saved = (writing: Promise<void>): Promise<void> =>
     );
   });
 
+/** The same for every try. Not a secret: everyone who was sent these files knows it. */
 const transferName = ({ device, transfer }: Offer) => `${device}-${transfer}`;
 
 const pause = (time: number) => new Promise<void>((resolve) => setTimeout(resolve, time));
