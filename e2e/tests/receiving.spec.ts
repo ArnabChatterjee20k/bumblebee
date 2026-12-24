@@ -150,7 +150,7 @@ test("after Accept the progress and the end are where the button was", async ({
   const top = forYou(otherPhone);
   await top.getByRole("button", { name: "Accept" }).click();
   await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
-  await expect(top.getByText("Keep this page open")).toBeInViewport({ ratio: 1 });
+  await expect(top.getByText("Keep the screen on")).toBeInViewport({ ratio: 1 });
   // It no longer waits for the person.
   await expect(page).toHaveTitle("bumblebee");
   await expect(otherPhone.transfer("beach.mp4")).toHaveCount(1);
@@ -204,7 +204,7 @@ test("the first of three files stays where it was when it is accepted", async ({
   await first.getByRole("button", { name: "Accept" }).click();
   await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
   await expect(first).toContainText("c.bin");
-  await expect(first.getByText("Keep this page open")).toBeInViewport({ ratio: 1 });
+  await expect(first.getByText("Keep the screen on")).toBeInViewport({ ratio: 1 });
 });
 
 test("a finished file does not move the page under a finger when a new one arrives", async ({
