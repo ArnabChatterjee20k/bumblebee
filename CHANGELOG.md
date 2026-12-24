@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- You can try direct transfers without installing anything: <https://arnabchatterjee20k.github.io/bumblebee/>. Two devices connect with two QR codes.
+
 ## 1.0.0
 
 24 December 2026

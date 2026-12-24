@@ -204,9 +204,11 @@ export function SendPanel(props: {
       <h1 id={`${id}-title`}>Send to</h1>
       {targets.length === 0 ? (
         <p class="no-targets">
-          {session || !props.findsDevices
+          {session
             ? "No other device is connected yet. Tap “Add device” and scan the code with your phone."
-            : "Open this page on your other device too. If it doesn’t show up here, tap “Add device”."}
+            : props.findsDevices
+              ? "Open this page on your other device too. If it doesn’t show up here, tap “Add device”."
+              : "No other device is connected yet. Tap “Add device” and scan the code with the other device."}
         </p>
       ) : (
         <div ref={list} class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
