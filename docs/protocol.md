@@ -180,17 +180,18 @@ connection for the others, or run out of tries while people take their time. The
 The connection has one negotiated data channel, id 0, with JSON text messages of at most 65,536 characters:
 
 - `{"type": "hello", "name", "computer": bool, "proofs": ["<64 hex digits>", …]}` first, and again when the name changes, then without proofs.
-- `{"type": "ticket", "ticket": "<32 random hex digits>"}`: the answer to a device that proved nothing. It is a new one, and this secret is only for it.
+- `{"type": "ticket", "ticket": "<32 random hex digits>"}`: the answer to a device that proved nothing. It is a new one, and this is only for it.
 - `{"type": "signal", "data": any}`: the signals of direct mode, below.
 
 A camera app opens a first code in a new tab. When another tab of the browser has a transfer, which it says with the web lock
 `bumblebee.transfer`, the new tab leaves the code for it in `localStorage` in the same way as a second code, because only there the transfer can go on.
 
-Each page gives every device a ticket of its own. A device that is connected again proves that it has it, and only then counts as the same one: it keeps
-its place, stays chosen, and replaces its earlier connection. A proof is blake3 hex of `<ticket>:returns:<fingerprint of the offer>:<of the answer>`, the
-fingerprints as decimal bytes with commas. A hello has one for every ticket that the device holds, at most the 32 newest, because it doesn't know yet who is at the other
-end. They work on this connection only, and the ticket itself is never sent back. Later hellos can change the name, not who it is. After a reload a
-device has no tickets and is a new one.
+Each page gives every device a ticket of its own. Both keep a secret made of it: blake3 hex of `<ticket>:returns:<fingerprint of the offer>:<of the answer>`, the
+fingerprints of that connection as decimal bytes with commas. So a ticket that a device passes on to another one makes a different secret there. A device
+that is connected again proves that it has the secret, and only then counts as the same one: it keeps its place, stays chosen, and replaces its earlier
+connection. A proof is made in the same way, of the secret and the new connection. A hello has one for every secret that the device has, at most the 32 newest, because it doesn't know yet who is at the other
+end. They work on this connection only, and the secret itself is never sent. Later hellos can change the name, not who it is. After a reload a
+device has no secrets and is a new one.
 
 Rooms are not used and not told. When this connection ends, the devices have to be connected again; transfers then go on as after any other loss.
 

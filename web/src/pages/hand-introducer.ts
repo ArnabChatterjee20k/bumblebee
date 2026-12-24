@@ -10,7 +10,7 @@ interface Hello {
   type: "hello";
   name: string;
   computer: boolean;
-  /** One for every ticket this device was given, by whomever. Only the first hello counts. */
+  /** One for every secret this device has, with whomever. Only the first hello counts. */
   proofs: string[];
 }
 type Message = Hello | { type: "ticket"; ticket: string } | { type: "signal"; data: unknown };
@@ -41,12 +41,14 @@ export class HandIntroducer implements Introducing {
   lost: string[] = [];
   private readonly guests = new Set<Guest>();
   /**
-   * The ids of devices, by the secret that each was given. With it, one that is connected again is
-   * still the chosen one. Its name proves nothing, nor does anything else that it tells others.
+   * The ids of devices, by the secret that each has. With it, one that is connected again is still
+   * the chosen one. Its name proves nothing, nor does anything else that it tells others. The secret
+   * is made of a ticket and the connection where that was given, so a device that passes its ticket
+   * on does not share its place.
    */
   private readonly given = new Map<string, string>();
-  /** The secrets that others gave to this device, newest last. */
-  private readonly tickets = new Set<string>();
+  /** The secrets that this device has with others, newest last. */
+  private readonly secrets = new Set<string>();
   private count = 0;
 
   constructor(private readonly handlers: IntroducerHandlers) {}
@@ -77,8 +79,9 @@ export class HandIntroducer implements Introducing {
           const peer = await this.greeted(guest, message);
           clearTimeout(timeout);
           if (peer) resolve(peer);
-        } else if (message.type === "ticket") this.keep(guest, message.ticket);
-        else if (guest.peer) this.handlers.onSignal(guest.peer.id, message.data);
+        } else if (message.type === "ticket") {
+          this.keep(guest, await prove(message.ticket, link.binding));
+        } else if (guest.peer) this.handlers.onSignal(guest.peer.id, message.data);
       };
       // One after the other, because checking who it is takes a moment.
       let last: Promise<void> = Promise.resolve();
@@ -130,12 +133,12 @@ export class HandIntroducer implements Introducing {
   useCode = NO_CODES;
 
   /**
-   * Nobody knows yet who is at the other end, so it gets a proof for every ticket. Those are of no
+   * Nobody knows yet who is at the other end, so it gets a proof for every secret. Those are of no
    * use to others, nor on another connection.
    */
   private async introduce(guest: Guest): Promise<void> {
     const { binding } = guest.link;
-    const proofs = await Promise.all([...this.tickets].map((ticket) => prove(ticket, binding)));
+    const proofs = await Promise.all([...this.secrets].map((secret) => prove(secret, binding)));
     guest.isTold = true;
     this.tell(guest.link, this.hello(proofs));
   }
@@ -146,12 +149,12 @@ export class HandIntroducer implements Introducing {
   }
 
   /** One for each connection, so that nobody can push out those of others. */
-  private keep(guest: Guest, ticket: string): void {
+  private keep(guest: Guest, secret: string): void {
     if (guest.gaveTicket) return;
     guest.gaveTicket = true;
-    this.tickets.add(ticket);
-    const [oldest] = this.tickets;
-    if (oldest && this.tickets.size > MAX_TICKETS) this.tickets.delete(oldest);
+    this.secrets.add(secret);
+    const [oldest] = this.secrets;
+    if (oldest && this.secrets.size > MAX_TICKETS) this.secrets.delete(oldest);
   }
 
   private tell(link: HandLink, message: Message): void {
@@ -176,17 +179,17 @@ export class HandIntroducer implements Introducing {
     return peer;
   }
 
-  /** The id that it had, when it proves that it has the ticket, or else a new one. */
+  /** The id that it had, when it proves that it has the secret, or else a new one. */
   private async idOf(link: HandLink, proofs: string[]): Promise<string> {
     if (proofs.length > 0) {
-      for (const [ticket, id] of this.given) {
-        const expected = await prove(ticket, link.binding);
+      for (const [secret, id] of this.given) {
+        const expected = await prove(secret, link.binding);
         if (proofs.some((proof) => isSameSecret(proof, expected))) return id;
       }
     }
     const ticket = randomId();
     const id = `hand-${++this.count}`;
-    this.given.set(ticket, id);
+    this.given.set(await prove(ticket, link.binding), id);
     this.tell(link, { type: "ticket", ticket });
     return id;
   }
@@ -223,4 +226,5 @@ function readMessage(text: string): Message | null {
   return { type, name: cleanName(name) || "Device", computer: computer === true, proofs };
 }
 
-const prove = (ticket: string, binding: string) => hashText(`${ticket}:returns:${binding}`);
+/** Of use on one connection only. From a ticket it makes the secret, from the secret a proof. */
+const prove = (secret: string, binding: string) => hashText(`${secret}:returns:${binding}`);

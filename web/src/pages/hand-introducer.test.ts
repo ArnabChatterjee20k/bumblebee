@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { hashText } from "../chunk";
 import type { DirectTransfer } from "../direct";
 import { HandIntroducer } from "./hand-introducer";
 import type { HandLink } from "./hand-link";
@@ -113,7 +114,7 @@ async function impostor(introducer: HandIntroducer) {
   own.onMessage = (text) => heard.push(text);
   const adding = add(introducer, theirs);
   await vi.waitFor(() => expect(heard).toHaveLength(1));
-  return { heard, adding, say: (text: string) => own.send(text) };
+  return { heard, adding, binding: own.binding, say: (text: string) => own.send(text) };
 }
 
 test("a device can't take the place of another one with what that one told it", async () => {
@@ -155,6 +156,42 @@ test("a device can't take the place of another one with what that one told it", 
   await later.adding;
   await settled();
   expect(phone.introducer.peers.map(({ id }) => id)).not.toContain(chosen.id);
+});
+
+test("a device can't share a place by passing its ticket on as its own", async () => {
+  const [phone, pixel] = [make("Phone"), make("Pixel")];
+  const hello = (name: string, proofs: string[] = []) =>
+    JSON.stringify({ type: "hello", name, computer: false, proofs });
+
+  const nearPhone = await impostor(phone.introducer);
+  nearPhone.say(hello("Other"));
+  const other = await nearPhone.adding;
+  await settled();
+  const given = nearPhone.heard.find((text) => text.includes('"ticket"')) ?? "";
+  const nearPixel = await impostor(pixel.introducer);
+  nearPixel.say(hello("Other"));
+  await nearPixel.adding;
+  nearPixel.say(given);
+  await settled();
+
+  const [a, b] = linked();
+  const [chosen] = await Promise.all([add(phone.introducer, a), add(pixel.introducer, b)]);
+  await settled();
+  expect(chosen.id).not.toBe(other.id);
+
+  // It comes back with all that it can make of its ticket, and the name of the chosen one.
+  const { ticket } = JSON.parse(given);
+  const later = await impostor(phone.introducer);
+  const prove = (secret: string, binding: string) => hashText(`${secret}:returns:${binding}`);
+  const secrets = [
+    ticket,
+    await prove(ticket, nearPhone.binding),
+    await prove(ticket, nearPixel.binding),
+  ];
+  later.say(hello("Pixel", await Promise.all(secrets.map((one) => prove(one, later.binding)))));
+  expect((await later.adding).id).toBe(other.id);
+  expect(a.isClosed).toBe(false);
+  expect(phone.introducer.peers.map(({ id }) => id).sort()).toEqual([chosen.id, other.id].sort());
 });
 
 test("after a reload a device is a new one", async () => {
