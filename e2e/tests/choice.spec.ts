@@ -203,8 +203,19 @@ test("a device is one choice with several tabs, and has the number it shows itse
   const marias = [await newDevice("phone", "Maria"), await newDevice("phone", "Maria")];
   for (const maria of marias) await maria.pair(server.address, PIN);
   const tab = await phone.page.context().newPage();
+  const introduced = new Promise<void>((resolve) => {
+    tab.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        const message = JSON.parse(String(payload));
+        if (message.type === "peers" && message.peers.length > 0) resolve();
+      }),
+    );
+  });
   await tab.goto(server.address);
   await expect(tab.getByRole("heading", { name: "Send to" })).toBeVisible();
+  // The computer's page asks again only now, so that it surely knows the new tab.
+  await introduced;
+  await pc.page.reload();
 
   const names = (page: typeof tab) => page.locator(".target-name").allTextContents();
   for (const page of [pc.page, phone.page]) {
