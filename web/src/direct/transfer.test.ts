@@ -23,6 +23,7 @@ let downloads: { content: Blob; name: string }[];
 let databases = 0;
 
 beforeEach(() => {
+  vi.useRealTimers();
   store = new Store(`test${++databases}`);
   downloads = [];
   vi.stubGlobal("navigator", { locks: new FakeLocks() });
@@ -211,6 +212,44 @@ test("both pages can reload and still continue from what is stored", async () =>
   await reaches(again.receiving, "done");
   expect(again.links[0].dataSent).toBeLessThan(content.length);
   expect(await same(downloads[0]?.content, content)).toBe(true);
+});
+
+test("a drop before the sender heard the yes", async () => {
+  const sending = await makeSending([file("a", "hello")]);
+  const { receiving, links } = await connect(sending);
+  const send = links[1].sendControl.bind(links[1]);
+  links[1].sendControl = (text) => (text.includes('"accept"') ? links[1].cut() : send(text));
+  await receiving.accept();
+  await reaches(receiving, "reconnecting");
+  await reaches(sending, "reconnecting");
+  expect(sending.searchTag).toBe(receiving.reconnectKey.tag);
+  await connect(sending, receiving);
+  await reaches(sending, "done");
+  await reaches(receiving, "done");
+});
+
+test("a device that never accepted and is gone is given up", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const sending = await makeSending([file("a", "hello")]);
+  const { links } = await connect(sending);
+  links[1].cut();
+  await vi.waitFor(() => expect(sending.status).toBe("reconnecting"));
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(sending.status).toBe("failed");
+});
+
+test("goes on with a receiver whose page makes the key itself", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const own = { tag: "1".repeat(32), secret: "2".repeat(32) };
+  const { receiving, links } = await connect(sending, undefined, own);
+  links[0].stopAfter = 1.5 * CHUNK_SIZE;
+  await receiving.accept();
+  await until(() => receiving.snapshot.transferred > 0);
+  links[0].cut();
+  await reaches(sending, "reconnecting");
+  expect(sending.searchTag).toBe(own.tag);
+  await connect(sending, receiving);
+  await reaches(sending, "done");
 });
 
 test("a stranger cannot take the receiver's place after a drop", async () => {
