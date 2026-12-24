@@ -23,7 +23,7 @@ import { ChooseButton, errorText } from "./ui";
 
 const about = (target: Target): string => {
   if (target.key === COMPUTER) return "Computer";
-  if (target.kind === "everyone") return "All connected devices";
+  if (target.kind === "everyone") return "All devices, also ones that connect later";
   return target.online ? "Online" : "Not here right now";
 };
 
