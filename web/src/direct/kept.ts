@@ -42,9 +42,9 @@ export class KeptMark {
     return decodeURIComponent(pairs.find(([name]) => name === this.cookie)?.[1] ?? "");
   };
 
-  /** Pages on other ports of the same computer share the cookies. */
+  /** Pages on other ports of the same computer share the cookies, and so do http and https. */
   private get cookie(): string {
-    return `${this.key}.${location.port}`;
+    return `${this.key}.${location.protocol.replace(":", "")}.${location.port}`;
   }
 }
 
