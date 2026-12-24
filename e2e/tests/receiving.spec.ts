@@ -152,7 +152,7 @@ test("after Accept the progress and the end are where the button was", async ({
   const top = forYou(otherPhone);
   await top.getByRole("button", { name: "Accept" }).click();
   await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
-  await expect(top.getByText("Keep this page open")).toBeInViewport({ ratio: 1 });
+  await expect(top.getByText("Keep the screen on")).toBeInViewport({ ratio: 1 });
   // It no longer waits for the person.
   await expect(page).toHaveTitle("bumblebee");
   await expect(otherPhone.transfer("beach.mp4")).toHaveCount(1);
@@ -168,6 +168,30 @@ test("after Accept the progress and the end are where the button was", async ({
   await top.getByRole("button", { name: "Decline" }).click();
   await expect(top.getByRole("listitem")).toHaveCount(1);
   await expect(top).toContainText("in this phone’s Downloads");
+});
+
+test("a click waits until the page takes taps again and does not scroll it", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const { page } = otherPhone;
+  await page.setViewportSize({ width: 360, height: 640 });
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
+  const accept = forYou(otherPhone).getByRole("button", { name: "Accept", exact: true });
+  await expect(accept).toBeVisible();
+  await expect(page.locator(".settling")).toHaveCount(0);
+  // As long as Playwright needs to scroll the button to the top of the screen.
+  await page.evaluate(() => {
+    const main = document.querySelector("main");
+    main?.classList.add("settling");
+    setTimeout(() => main?.classList.remove("settling"), 400);
+    addEventListener("scroll", () => document.body.setAttribute("data-scrolled", ""));
+  });
+  await accept.click();
+  await expect(forYou(otherPhone)).toContainText("in this phone’s Downloads");
+  await expect(page.locator("[data-scrolled]")).toHaveCount(0);
 });
 
 test("a received file stays where it was while an older one still waits", async ({
@@ -206,7 +230,7 @@ test("the first of three files stays where it was when it is accepted", async ({
   await first.getByRole("button", { name: "Accept" }).click();
   await expect(top.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
   await expect(first).toContainText("c.bin");
-  await expect(first.getByText("Keep this page open")).toBeInViewport({ ratio: 1 });
+  await expect(first.getByText("Keep the screen on")).toBeInViewport({ ratio: 1 });
 });
 
 test("a finished file does not move the page under a finger when a new one arrives", async ({

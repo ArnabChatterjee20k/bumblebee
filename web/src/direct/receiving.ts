@@ -1,13 +1,21 @@
-import { chunkCount } from "../chunk";
+import { chunkCount, chunkLength } from "../chunk";
 import { zip } from "../zip";
 import { type Chunk, ChunkReceiver } from "./chunk-receiver";
 import type { ControlStream } from "./link";
 import type { ReconnectKey } from "./messages";
-import { type Control, type Missing, missingBytes, type Offer, ProtocolError } from "./messages";
+import {
+  type Control,
+  insistPossibleSize,
+  type Missing,
+  missingBytes,
+  type Offer,
+  ProtocolError,
+} from "./messages";
 import { randomId } from "./random";
 import { cleanPath, FolderSaver, FreeNames, removeUnfinished, whileSaving } from "./save";
 import { prove, Session } from "./session";
-import type { SavedFile, Store, TransferRecord } from "./store";
+import { type SavedFile, StorageError, type Store, type TransferRecord } from "./store";
+import { TryGuard } from "./try-guard";
 
 const PARALLEL_SAVES = 4;
 
@@ -15,9 +23,11 @@ export type Download = (content: Blob, name: string) => () => void;
 
 export class Receiving extends Session {
   readonly direction = "receive";
-  readonly reconnectKey: ReconnectKey;
+  reconnectKey: ReconnectKey;
   /** The person said yes since this page was opened. */
   accepted = false;
+  /** New tries after that. The number of the last one is shown if this page reloads and asks again. */
+  readonly tries = new TryGuard();
   private chunks: ChunkReceiver | null = null;
   private folder: FolderSaver | null = null;
   /** Chunks still to come, by file. */
@@ -45,8 +55,12 @@ export class Receiving extends Session {
     changed: () => void,
   ) {
     super(id, peer, offer.label, offer.files, changed);
-    this.reconnectKey = knownKey ?? offer.reconnect ?? { tag: randomId(), secret: randomId() };
+    this.reconnectKey = offer.reconnect ?? knownKey ?? { tag: randomId(), secret: randomId() };
     this.stage = "waiting";
+  }
+
+  protected get numberMissing() {
+    return this.checkNumber === null; // it is made before the person is asked
   }
 
   protected override get savedTo() {
@@ -56,29 +70,31 @@ export class Receiving extends Session {
 
   /** Shows the offer and what of it is already here. */
   async ask(control: ControlStream): Promise<void> {
+    this.checkNumber = control.checkNumber;
     this.earlier = this.store.transfer(this.id).catch(() => null);
-    this.background(
-      this.findMissing().then((missing) => {
-        if (this.stage !== "waiting") return;
-        this.transferred = this.size - missingBytes(missing, this.files);
-        this.changed();
-      }),
-    );
+    this.background(this.showArrived());
     await this.converse(control);
   }
 
-  /** The same sender is back, after the offer was accepted earlier. */
-  async continue(control: ControlStream): Promise<void> {
+  /** The same sender is back, after the offer was accepted earlier. A new try has a new key. */
+  async continue(control: ControlStream, newKey?: ReconnectKey): Promise<void> {
+    this.checkNumber = control.checkNumber;
+    if (newKey) {
+      this.control?.send({ type: "cancel" }); // to the earlier try, if it is on another tab
+      this.reconnectKey = newKey;
+    }
     if (this.stage === "saving" || this.stage === "done") {
+      // The sender forgets the earlier key once it hears the answer. Saving goes on without this.
+      await this.store.changeKey(this.id, this.keyRecord, this.owner).catch(() => {});
       control.send(await this.acceptance(control, []));
       if (this.status === "saving") {
         await this.converse(control);
         return;
       }
-      control.send({ type: this.stage === "done" ? "done" : "cancel" });
+      control.send(this.stage === "done" ? { type: "done" } : this.goodbye);
       control.close();
     } else if (this.ended) {
-      control.send({ type: "cancel" });
+      control.send(this.goodbye);
       control.close();
     } else {
       this.background(this.begin(control));
@@ -88,6 +104,12 @@ export class Receiving extends Session {
 
   async accept(folder?: FileSystemDirectoryHandle): Promise<void> {
     if (this.stage !== "waiting" || !this.control) return;
+    try {
+      insistPossibleSize(this.files);
+    } catch (error) {
+      this.fail(error);
+      return;
+    }
     this.accepted = true;
     if (folder) this.folder = new FolderSaver(folder);
     this.setStage("connecting");
@@ -160,7 +182,7 @@ export class Receiving extends Session {
     // First take over, then look: from now on nobody else deletes what is here.
     await this.store.putTransfer({
       id: this.id,
-      reconnect: this.reconnectKey,
+      ...this.keyRecord,
       owner: this.owner,
       updated: Date.now(),
       downloaded: false,
@@ -196,9 +218,24 @@ export class Receiving extends Session {
     if (this.remaining.size === 0) this.allStored();
   }
 
+  private get keyRecord() {
+    return { reconnect: this.reconnectKey, checkNumber: this.checkNumber };
+  }
+
   private async acceptance(control: ControlStream, missing: Missing): Promise<Control> {
     const proof = await prove(this.reconnectKey.secret, "receiver", control);
     return { type: "accept", missing, reconnect: this.reconnectKey, proof };
+  }
+
+  /** Counts only what is here: the sizes in the offer may be invented. */
+  private async showArrived(): Promise<void> {
+    const { chunks } = await this.store.arrived(this.id);
+    if (this.stage !== "waiting") return;
+    for (const [file, here] of chunks) {
+      const size = this.files[file]?.size ?? 0;
+      for (const chunk of here) this.transferred += chunkLength(size, chunk);
+    }
+    this.changed();
   }
 
   private async findMissing(): Promise<Missing> {
@@ -287,7 +324,10 @@ export class Receiving extends Session {
   private async arrivedFile(file: number): Promise<Blob> {
     const content = await this.store.file(this.id, file);
     if (content.size !== this.files[file]?.size) {
-      throw new Error("Part of what arrived is gone from this browser. Send the same files again.");
+      throw new StorageError(
+        null,
+        "Part of what arrived is gone from this browser. Send the same files again.",
+      );
     }
     return content;
   }

@@ -7,6 +7,7 @@ import {
   defaultTarget,
   earlierChoice,
   findEarlier,
+  foldAway,
   follow,
   goesDirectly,
   listTargets,
@@ -40,6 +41,7 @@ const peer = (id: string, name: string, device: string | null = null): Peer => (
 const state = (...devices: ReturnType<typeof device>[]): ServerState => ({
   me: device("me", "My phone"),
   computer: "laptop",
+  saveFolder: "files",
   devices: [device("me", "My phone"), ...devices],
   transfers: [],
   nearby: [],
@@ -210,4 +212,16 @@ test("a device known by its name only is not chosen again", () => {
   rememberChoice(pick(targets, "Phone"));
   expect(rememberedChoice(targets)).toBeUndefined();
   expect(earlierChoice()?.name).toBe("Phone");
+});
+
+test("devices that are away are folded, except the chosen one", () => {
+  const names = (targets: ReturnType<typeof listTargets>) => targets.map(({ name }) => name);
+  const anna = device("d1", "Anna");
+  const [bob, cem] = [device("d2", "Bob", false), device("d3", "Cem", false)];
+  const targets = listTargets(state(anna, bob, cem), []);
+  expect(names(foldAway(targets, undefined))).toEqual(["Bob", "Cem"]);
+  expect(names(foldAway(targets, "device:d3"))).toEqual(["Bob"]);
+  expect(names(foldAway(listTargets(state(anna, bob), []), undefined))).toEqual(["Bob"]);
+  // Nobody else is there.
+  expect(foldAway(listTargets(state(bob), []), undefined)).toEqual([]);
 });

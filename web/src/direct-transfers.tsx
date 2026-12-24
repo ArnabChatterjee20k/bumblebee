@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import { afterDownload, keepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import { percent } from "./format";
+import { stayHint } from "./standstill";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText, FieldForm } from "./ui";
@@ -38,12 +39,12 @@ export function directStatus(transfer: DirectTransfer): string {
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;
     case "active":
-      return `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices. ${keepHintFor(transfer)}`.trim();
+      return `${sending ? "Sending" : "Receiving"}. ${stayHint(true)} ${keepHintFor(transfer)}`.trim();
     case "paused":
       return "Paused";
     case "reconnecting":
       return sending
-        ? "Connection lost. Trying again…"
+        ? (message ?? "Connection lost. Trying again…")
         : `Connection lost. Trying again… If ${peer.name} closed the page, they can choose the same files again to continue.`;
     case "saving":
       return "Putting the files together…";
@@ -130,7 +131,7 @@ export function UnfinishedSendCard(props: {
 }
 
 export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
-  const { id, direction, peer, status, checkNumber } = transfer;
+  const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
   const asksMe = !sending && status === "waiting";
@@ -178,7 +179,19 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
       {checkNumber && (status === "waiting" || status === "pinNeeded") && (
         <p class="check-number">
           <strong>{checkNumber.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</strong>
-          <span>{peer.name} should show the same number.</span>
+          <span>
+            {peer.name} should show the same number. If the network or the computer running
+            bumblebee is not yours, compare them before{" "}
+            {sending ? `${peer.name} accepts` : "you accept"}. If they differ, someone may be in
+            between: press {sending ? "Cancel" : "Decline"}.
+          </span>
+        </p>
+      )}
+      {numberMissing && directActive(transfer) && (
+        <p class="check-number">
+          No check number: {peer.name} did not take part in making one. Its page may be from an
+          earlier version, or someone may be in between. Reload the page on both devices and send
+          again. If it is still missing then, don’t {sending ? "send it" : "accept"}.
         </p>
       )}
       {sending && status === "pinNeeded" && (

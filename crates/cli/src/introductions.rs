@@ -26,6 +26,9 @@ const MAX_ROOMS: usize = 32;
 const MAX_GROUP: usize = 64;
 const MAX_PEERS: usize = 10_000;
 const MAX_PER_ADDRESS: usize = 64;
+/// Tabs of one paired device, so that it leaves room for others. Connections that were cut off
+/// count for a moment too.
+const MAX_PER_DEVICE: usize = 16;
 /// A device may send this many messages at once, then one per `MESSAGE_PAUSE`.
 const MESSAGE_BURST: u32 = 200;
 const MESSAGE_PAUSE: Duration = Duration::from_millis(50);
@@ -135,7 +138,9 @@ impl Introductions {
             let mut state = self.state();
             let network = address.map(network_of);
             let same = |peer: &&Peer| peer.address.map(network_of) == network;
+            let own = |peer: &&Peer| device.is_some() && peer.device == device;
             if state.peers.len() >= MAX_PEERS
+                || state.peers.values().filter(own).count() >= MAX_PER_DEVICE
                 || network.is_some() && state.peers.values().filter(same).count() >= MAX_PER_ADDRESS
             {
                 return Err(ApiError::TooManyAttempts { retry_after: 60 });
