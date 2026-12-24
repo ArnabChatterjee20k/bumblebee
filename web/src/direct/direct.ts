@@ -6,7 +6,7 @@ import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
 import { ControlStream } from "./link";
-import { MAX_FILES, type Offer, type ReconnectKey } from "./messages";
+import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
 import { type Download, Receiving } from "./receiving";
@@ -200,6 +200,7 @@ export class DirectMode extends Observable implements Direct {
       size: file.size,
       modified: file.lastModified,
     }));
+    insistPossibleSize(metas);
     const transfer = await fileListHash(metas);
     this.replaceEarlier(peer, transfer);
     const sending = new Sending(

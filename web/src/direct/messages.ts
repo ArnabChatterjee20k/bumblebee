@@ -50,6 +50,8 @@ export type Control =
   | { type: "decline" | "done" | "pause" | "resume" };
 
 export const MAX_FILES = 100_000;
+/** About 8 TB. The receiver lists the pieces it needs, so the size of that list has to be limited. */
+const MAX_CHUNKS = 1_000_000;
 const MAX_TEXT = 32 * 1024 * 1024;
 const MAX_PATH = 4096;
 /** Even when every character needs a 6-byte escape this stays below 64 KiB. */
@@ -211,6 +213,14 @@ function isSafePath(path: string): boolean {
     path.length <= MAX_PATH &&
     path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
   );
+}
+
+/** Sizes are only claims, so call this before anything is made that grows with them. */
+export function insistPossibleSize(files: { size: number }[]): void {
+  const chunks = files.reduce((sum, { size }) => sum + chunkCount(size), 0);
+  if (chunks > MAX_CHUNKS) {
+    throw new Error("That is too much to send at once. Send it in several parts.");
+  }
 }
 
 /** Throws unless every chunk exists and none is named twice. */
