@@ -76,8 +76,8 @@ export function pause(milliseconds: number): Promise<void> {
 
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
-  /** Every change has its own time, as on a disk. */
-  private static changes = 0;
+  /** Every change has its own time, close to now, as on a disk. */
+  private static changes = Date.now();
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */

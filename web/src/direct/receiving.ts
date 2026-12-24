@@ -12,7 +12,7 @@ import {
   ProtocolError,
 } from "./messages";
 import { randomId } from "./random";
-import { cleanPath, FolderSaver, FreeNames, removeUnfinished, whileSaving } from "./save";
+import { cleanPath, FolderSaver, FreeNames, settleUnfinished, whileSaving } from "./save";
 import { prove, Session } from "./session";
 import { type SavedFile, StorageError, type Store, type TransferRecord } from "./store";
 import { TryGuard } from "./try-guard";
@@ -203,7 +203,7 @@ export class Receiving extends Session {
         size: this.size,
       },
     });
-    if (this.folder) await removeUnfinished(this.store, this.id, this.folder);
+    if (this.folder) await settleUnfinished(this.store, this.id, this.owner, this.folder);
     const missing = await this.findMissing();
     const acceptance = await this.acceptance(control, missing);
     if (this.control !== control) return;
@@ -368,8 +368,8 @@ export class Receiving extends Session {
         if (!folder) return;
         const pieces = await this.arrivedFile(file);
         await whileSaving(this.id, async () => {
-          const place = await folder.save(path, pieces, (empty) =>
-            this.store.markUnfinished(this.id, { file, ...empty }, this.owner),
+          const place = await folder.save(path, pieces, (noted) =>
+            this.store.markUnfinished(this.id, { file, ...noted }, this.owner),
           );
           await this.store.markSaved(this.id, { file, ...place }, this.owner);
         });

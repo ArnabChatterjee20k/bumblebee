@@ -46,7 +46,10 @@ export interface SavedFile {
   path: string;
   size: number;
   modified: number;
-  /** Its name was taken, but it is still empty. */
+  /**
+   * Noted before the file is there, so a closed page never leaves one that nobody knows. It may be
+   * missing, empty or whole.
+   */
   unfinished?: boolean;
 }
 
