@@ -62,6 +62,10 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner. `saveProblem` is a sentence for the owner, null for
   others, while the save folder is missing or locked.
+- `POST /api/reachable` `{"address": "http://192.168.1.5:7878"}` → `{"answers": bool}`: whether bumblebee runs there in server mode.
+  The server asks that address for `/api/info`, follows no redirects, and says nothing else about it; every no takes 3 seconds.
+  `invalid` for anything but http and a private IPv4 address, so for names and https the page can't know. At most 10 questions a
+  minute per address and 30 in total, then `too_many_attempts`.
 - `PUT /api/me` `{"name"}` → `Device`. Renames this device; the name is cleaned as when pairing.
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
@@ -205,5 +209,6 @@ the port belongs to another program now. Then `send` writes `{"paths": ["/absolu
 files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
 `{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
 wrong secret gets no answer. After that the server sends a line for each thing worth telling: `{"line": "<text>"}` when a device has
-downloaded the files, and `{"invitationChanged": {…}}` with the new PIN and links. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+downloaded the files, `{"invitationChanged": {…}}` with the new PIN and links, and `{"removed": "<text>"}`, the last one, when someone
+removed the files on the page. Both sides are the same program, so this may change with any version; a `send` that gets no answer
 it understands says that bumblebee is already running.
