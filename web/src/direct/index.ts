@@ -9,6 +9,8 @@ import { DirectMode } from "./direct";
 export interface Peer {
   id: string;
   name: string;
+  /** Which of the computer's devices it is. Tabs of one device share it, the one in use first. */
+  device: string | null;
   /** The server put us together because we are on the same network. */
   nearby: boolean;
   /** We share a remembered pairing. */

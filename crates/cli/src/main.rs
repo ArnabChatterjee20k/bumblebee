@@ -258,14 +258,14 @@ fn report(
 ) {
     let mut stops_when_idle = false;
     loop {
-        if stops_when_idle && events.is_empty() {
-            if server.is_busy() {
-                std::thread::sleep(Duration::from_millis(500));
-                continue;
-            }
+        if stops_when_idle && server.is_finished(&events) {
             say_goodbye(screen, server, "All transfers are finished");
             std::thread::sleep(LAST_LOOK);
             return;
+        }
+        if stops_when_idle && events.is_empty() {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
         }
         let event = match events.blocking_recv() {
             // After missing some, this is the one that matters.
@@ -288,15 +288,17 @@ fn report(
         }
         if sending && matches!(event, Event::Removed { .. } | Event::Withdrawn { .. }) {
             match server.offered() {
-                Ok(left) if left.is_empty() && server.is_busy() => {
-                    stops_when_idle = true;
-                    screen.line(
-                        &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
-                    );
-                }
-                Ok(left) if left.is_empty() => {
+                Ok(left) if left.is_empty() && server.is_finished(&events) => {
                     say_goodbye(screen, server, "Nothing is offered any more");
                     return;
+                }
+                Ok(left) if left.is_empty() => {
+                    stops_when_idle = true;
+                    if server.is_busy() {
+                        screen.line(
+                            &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
+                        );
+                    }
                 }
                 Ok(left) => screen.line(&format!("Still offered: {}", tidy(&left.join(", ")))),
                 Err(_) => {}
@@ -383,45 +385,19 @@ fn ask_for_folder(can_ask: bool) -> anyhow::Result<Option<PathBuf>> {
 async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()> {
     let listener = listen(address).await?;
     let port = listener.local_addr()?.port();
-    println!("\nbumblebee introduces devices to each other, and never sees their files.\n");
-    let everywhere = address.ip().is_unspecified();
-    if everywhere || address.ip().is_loopback() {
-        let here = match everywhere {
-            true => Ipv4Addr::LOCALHOST.into(),
-            false => address.ip(),
-        };
-        println!(
-            "  On this computer:   http://{}",
-            SocketAddr::new(here, port)
-        );
-    }
-    let others = match everywhere {
+    let ip = address.ip();
+    let (here, other) = if ip.is_unspecified() {
         // Only the likeliest, as in `serve`: others can be networks inside this computer, such as
         // Docker's.
-        true => network::local_addresses()
-            .into_iter()
-            .take(1)
-            .map(IpAddr::V4)
-            .collect(),
-        false => vec![address.ip()],
+        let other = network::local_addresses().into_iter().next();
+        (Some(Ipv4Addr::LOCALHOST.into()), other.map(IpAddr::V4))
+    } else if ip.is_loopback() {
+        (Some(ip), None)
+    } else {
+        (None, Some(ip))
     };
-    for other in others.into_iter().filter(|other| !other.is_loopback()) {
-        println!(
-            "  On another device:  http://{}",
-            SocketAddr::new(other, port)
-        );
-    }
-    let reach = match address.ip().is_loopback() {
-        true => {
-            "This address works only on this computer. For other devices, leave out --bind, or put a proxy with https in front."
-        }
-        false => {
-            "These addresses work in your own network. For devices elsewhere, it needs a public address with https."
-        }
-    };
-    println!("\n{reach}");
-    println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
-    println!("\nPress Ctrl-C to stop.");
+    let link = |ip: IpAddr| format!("http://{}", SocketAddr::new(ip, port));
+    Screen::new(true).introduce(here.map(link).as_deref(), other.map(link).as_deref());
     let routes = http::introducer_routes(trust_proxy);
     network::serve(listener, None, routes, stop_signal()).await;
     Ok(())
