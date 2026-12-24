@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { AddDevice } from "./add-device";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
-import { DirectCard, directActive, directStatus } from "./direct-transfers";
+import { DirectCard, directActive, directStatus, UnfinishedSendCard } from "./direct-transfers";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
 import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
@@ -13,8 +13,9 @@ import { SendPanel } from "./send-panel";
 import { ReadyCard, ServerTransferCard, UploadCard, uploadStatus } from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
-import { ownName } from "./targets";
+import { listTargets, ownName } from "./targets";
 import { errorText } from "./ui";
+import { useDirectSends } from "./unfinished-sends";
 
 export function Home(props: {
   /** null when the server only introduces devices to each other. */
@@ -53,6 +54,7 @@ export function Home(props: {
   const { handled, handle } = useHandled(session?.state?.transfers ?? []);
   const waiting = waitingFiles(direct.state.transfers, session?.state ?? null, handled);
   const incoming = useIncoming(waiting);
+  const directSends = useDirectSends(direct, session?.state ?? null);
   const title = waiting[0] ? `(${waiting.length}) ${waiting[0].text}` : "bumblebee";
   useEffect(() => {
     document.title = title;
@@ -108,7 +110,7 @@ export function Home(props: {
           </section>
         )}
         <div class="sending">
-          <SendPanel session={session} direct={direct} />
+          <SendPanel session={session} direct={direct} onSendDirectly={directSends.send} />
           <p class="own-name">
             Others see this device as{" "}
             <strong>{session?.state ? ownName(session.state) : name}</strong>
@@ -118,6 +120,7 @@ export function Home(props: {
         <Transfers
           session={session}
           direct={direct}
+          directSends={directSends}
           section={incoming.below}
           saveDir={settings?.saveDir ?? null}
           waiting={waiting}
@@ -186,6 +189,7 @@ const sameRecipient = (a: Recipient, b: Recipient) =>
 function Transfers(props: {
   session: Session | null;
   direct: Direct;
+  directSends: ReturnType<typeof useDirectSends>;
   section: Ref<HTMLElement>;
   saveDir: string | null;
   /** Shown at the top of the page, and not here again. */
@@ -193,7 +197,7 @@ function Transfers(props: {
   handled: Handled;
   onHandled: (id: string, how: Handled[string]) => void;
 }) {
-  const { session, direct, saveDir, waiting, handled, onHandled } = props;
+  const { session, direct, directSends, saveDir, waiting, handled, onHandled } = props;
   const state = session?.state ?? null;
   const uploads = session?.uploads ?? [];
   const uploading = new Set(uploads.map((upload) => upload.transfer?.id));
@@ -238,6 +242,20 @@ function Transfers(props: {
       key: transfer.id,
       created: Number.MAX_VALUE,
       card: <DirectCard key={transfer.id} transfer={transfer} direct={direct} />,
+    })),
+    ...directSends.unfinished.map((unfinished) => ({
+      key: unfinished.id,
+      created: Number.MAX_VALUE,
+      card: (
+        <UnfinishedSendCard
+          key={unfinished.id}
+          unfinished={unfinished}
+          targets={listTargets(state, direct.state.peers)}
+          inServerMode={state !== null}
+          onSend={directSends.send}
+          onForget={() => directSends.forget(unfinished.id)}
+        />
+      ),
     })),
     ...(session && state
       ? [

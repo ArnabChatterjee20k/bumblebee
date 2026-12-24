@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { downloadsPlace } from "./device-name";
 import type { OutgoingFile } from "./direct";
+import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
 import { Icon } from "./icons";
 import type { Session } from "./session";
@@ -278,12 +279,6 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
       </div>
     </TransferCard>
   );
-}
-
-/** The buttons give files or one folder. Anything else was dropped on the page. */
-export function howChosen(files: { path: string }[]): "files" | "folder" | "mixed" {
-  if (!files.some(({ path }) => path.includes("/"))) return "files";
-  return new Set(files.map(({ path }) => path.split("/")[0])).size === 1 ? "folder" : "mixed";
 }
 
 /** The computer may have replaced characters it can’t use in names, so sizes decide. */
