@@ -6,7 +6,7 @@ import { DirectMode } from "./direct";
 import type { DirectTransfer } from "./index";
 import { withAddress } from "./lane";
 import { randomId } from "./random";
-import { Store } from "./store";
+import { StorageError, Store } from "./store";
 import { FakeChannel, FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
 
 // Only a hang should fail a test, never a slow machine.
@@ -35,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const device of started) device.stop();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -479,6 +480,49 @@ test("of the same files sent twice in a row, the second try stays", async () => 
   answerFirst();
   await pause(300);
   expect(phone.device.state.transfers).toMatchObject([{ id: second, status: "waiting" }]);
+});
+
+/** What Chrome 153 does when the disk is full: it closes the database and deletes what is in it. */
+async function wipe(opened: IDBOpenDBRequest[], name: string) {
+  for (const { result } of opened) {
+    if (result.name === name) result.close();
+  }
+  await new Promise((resolve) => {
+    indexedDB.deleteDatabase(name).onsuccess = resolve;
+  });
+}
+
+test("after the browser deleted everything, the same files can be sent again", async () => {
+  const open = vi.spyOn(indexedDB, "open");
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("a", 5)];
+  const folder = new FakeFolder();
+  folder.writeError = new DOMException("", "QuotaExceededError");
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id, folder.handle);
+  await eventually(() => phone.is("failed"));
+  await wipe(
+    open.mock.results.map(({ value }) => value),
+    `direct${databases}`,
+  );
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("done"));
+});
+
+test("a receiver that can't use its storage says so", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  vi.spyOn(tablet.store, "transfers").mockRejectedValue(new StorageError());
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => phone.is("waiting"));
+  await eventually(() => tablet.is("waiting"));
+  tablet.device.decline(tablet.first().id);
+  vi.spyOn(tablet.store, "setting").mockRejectedValue(new StorageError());
+  await phone.device.send(tabletId(), [file("b", 5)]);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/Tablet can’t store/);
 });
 
 test("sending again while the first copy is still being saved loses nothing", async () => {
