@@ -37,10 +37,10 @@ use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::{Coverage, Download};
 use crate::error::{ApiError, Trouble};
-use crate::event::{self, Event};
+use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
 use crate::zip::{Zip, ZipReader};
-use crate::{network, web};
+use crate::{network, reachable, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
 /// How often to look for what another bumblebee on this computer changed.
@@ -147,6 +147,7 @@ pub struct Server {
     access: Mutex<Access>,
     owner_token: String,
     wrong_pins: Attempts,
+    reachable_questions: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
     /// When each upload began or last got something, in this run.
     last_received: Mutex<HashMap<String, Instant>>,
@@ -216,6 +217,7 @@ impl Server {
             access: Mutex::new(Access::new(choice, pin)),
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
+            reachable_questions: Attempts::new(10, 30),
             last_seen: Mutex::default(),
             last_received: Mutex::default(),
             zips: Mutex::default(),
@@ -352,6 +354,25 @@ impl Server {
         transfers.iter().any(|t| !t.complete && is_arriving(&t.id))
     }
 
+    /// What devices began to send during this run and is not complete, in words.
+    pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
+        let devices = self.computer.devices()?;
+        let began = |id: &str| lock(&self.last_received).contains_key(id);
+        let transfers = self.store.transfers()?.into_iter();
+        let unfinished = transfers.filter(|t| !t.complete && began(&t.id));
+        Ok(unfinished
+            .map(|t| {
+                let sender = devices.iter().find(|d| Some(&d.id) == t.sender.as_ref());
+                let sender = tidy(sender.map_or("a removed device", |device| &device.name));
+                let percent = u128::from(t.received) * 100 / u128::from(t.size.max(1));
+                format!(
+                    "{} from {sender} is not complete, {percent}% is here. To go on, start bumblebee with the same folder again and open its page on {sender}",
+                    tidy(&t.label)
+                )
+            })
+            .collect())
+    }
+
     /// Everything this computer offers right now.
     pub fn offered(&self) -> bumblebee_core::Result<Vec<String>> {
         let transfers = self.store.transfers()?.into_iter();
@@ -481,6 +502,7 @@ impl Server {
             .route("/api/settings", get(settings).put(change_settings))
             .route("/api/devices/{id}", delete(remove_device))
             .route("/api/introduce", get(introduce_paired))
+            .route("/api/reachable", post(reachable))
             .layer(middleware::from_fn_with_state(self.clone(), tell_trouble))
             .with_state(self);
         with_web_app(api.layer(host_check))
@@ -1146,6 +1168,30 @@ async fn zip(
             s.send(me, id, download, transfer.label, &headers, open)
         })
         .await
+}
+
+#[derive(Deserialize)]
+struct ReachableRequest {
+    address: String,
+}
+
+/// Whether another computer runs bumblebee. The page can't find that out itself.
+async fn reachable(
+    State(server): State<Arc<Server>>,
+    _: Paired,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    body: Body,
+) -> Result<Json<Value>> {
+    let request: ReachableRequest = body.json()?;
+    let address = reachable::parse(&request.address).ok_or_else(|| {
+        ApiError::Invalid("Only addresses like http://192.168.1.5:7878 can be checked.".into())
+    })?;
+    // Every question counts, whatever the answer.
+    server
+        .reachable_questions
+        .limit(from.ip(), || None::<()>)
+        .map_err(|retry_after| ApiError::TooManyAttempts { retry_after })?;
+    Ok(Json(json!({"answers": reachable::answers(address).await})))
 }
 
 async fn settings(State(server): State<Arc<Server>>, _: Owner) -> Result<Json<Value>> {
