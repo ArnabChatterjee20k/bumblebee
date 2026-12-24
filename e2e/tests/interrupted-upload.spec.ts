@@ -126,6 +126,30 @@ test("who was receiving reads what to do when a file is gone before the page saw
   expect(await hashFile(join(saveDir, "film.mp4"))).toBe(await hashFile(film));
 });
 
+test("nothing is called gone while bumblebee runs with another save folder", async ({
+  server,
+  start,
+  phone,
+  otherPhone,
+  saveDir,
+  scratch,
+}) => {
+  test.slow();
+  await phone.slowDown(SLOW);
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
+  const card = otherPhone.transfer("film.mp4");
+  await expect(card).toContainText("Paused.");
+  const { port } = server;
+  await server.kill();
+  const other = await start("serve", ...serveArgs(join(scratch, "other"), port));
+  await expect(otherPhone.page.getByText("Nothing here yet.")).toBeVisible();
+  await other.kill();
+  await start("serve", ...serveArgs(saveDir, port));
+  await expect(card).toContainText("Paused.");
+});
+
 test("who stops receiving is not told about it", async ({ phone, otherPhone, scratch }) => {
   await phone.slowDown(SLOW);
   await phone.sendTo(otherPhone.name, "Through a computer");

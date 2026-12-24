@@ -20,8 +20,8 @@ export function updateGone(
   /** Whoever stopped it on this page knows already. */
   removedHere: ReadonlySet<string>,
 ): Gone[] {
-  // After a new pairing it is somebody else's list.
-  if (!before || before.me.id !== now.me.id) return [];
+  // After a new pairing, or with another save folder, it is another list.
+  if (!before || before.me.id !== now.me.id || before.saveFolder !== now.saveFolder) return [];
   const present = new Set(now.transfers.map(({ id }) => id));
   const news = before.transfers.flatMap((transfer): Gone[] => {
     const { id, sender, complete } = transfer;

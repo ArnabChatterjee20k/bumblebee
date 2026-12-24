@@ -58,3 +58,14 @@ test("only the newest are kept", () => {
   expect(gone).toHaveLength(50);
   expect(gone[0]?.transfer.id).toBe("t59");
 });
+
+test("another save folder has another list, so nothing is said about the first one", () => {
+  const inFolder = (saveFolder: string, transfers: Transfer[]) => ({
+    ...state(transfers),
+    saveFolder,
+  });
+  const other = inFolder("Other", []);
+  expect(updateGone([], inFolder("Photos", [film]), other, none)).toEqual([]);
+  // Nor when it is back, whatever was there meanwhile.
+  expect(updateGone([], inFolder("Other", [film]), inFolder("Photos", []), none)).toEqual([]);
+});
