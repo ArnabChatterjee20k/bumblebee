@@ -10,6 +10,7 @@ import {
   type ReconnectKey,
 } from "./messages";
 import { randomId } from "./random";
+import { isSameSecret } from "./secret";
 import { type End, prove, Session } from "./session";
 
 /** How long to look for a device that maybe never accepted. */
@@ -151,7 +152,7 @@ export class Sending extends Session {
     if (control !== this.first) {
       const expected = await prove(this.reconnectKey.secret, "receiver", control);
       if (this.control !== control) return;
-      if (accept.proof !== expected) {
+      if (!isSameSecret(accept.proof ?? "", expected)) {
         this.hangUp();
         this.lost();
         return;

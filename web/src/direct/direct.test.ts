@@ -343,6 +343,20 @@ test("a PIN guards the receiver, with five tries across connections", async () =
   await eventually(() => phone.is("waiting"));
 });
 
+test("PINs tried side by side count together", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await tablet.device.setReceivePin("2468");
+  for (let i = 0; i < 7; i++) await phone.device.send(tabletId(), [file(`a${i}`, 5)]);
+  const { transfers } = phone.device.state;
+  const statuses = () => phone.device.state.transfers.map(({ status }) => status);
+  await eventually(() => expect(statuses()).toEqual(transfers.map(() => "pinNeeded")));
+  transfers.forEach(({ id }, i) => {
+    phone.device.submitPin(id, i < 6 ? "0000" : "2468");
+  });
+  await eventually(() => expect(statuses().slice(5)).toEqual(["declined", "declined"]));
+  expect(tablet.device.state.transfers).toEqual([]);
+});
+
 test("a code says who used it, also when that device is known under another name", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   const first = await phone.device.createCode();
