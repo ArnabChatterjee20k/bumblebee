@@ -551,5 +551,7 @@ mod tests {
         assert_eq!(dos_date(315_532_800_000), (0x21, 0));
         assert_eq!(dos_date(4_354_819_199_000), (0xff9f, 0xbf7d));
         assert_eq!(dos_date(4_354_819_200_000), (0x21, 0));
+        assert_eq!(dos_date(i64::MIN), (0x21, 0));
+        assert_eq!(dos_date(i64::MAX), (0x21, 0));
     }
 }
