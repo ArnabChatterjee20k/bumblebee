@@ -7,7 +7,14 @@ import type { DirectTransfer } from "./index";
 import { withAddress } from "./lane";
 import { randomId } from "./random";
 import { StorageError, Store } from "./store";
-import { FakeChannel, FakeFolder, FakePeerConnection, FakeServer, pause } from "./testing";
+import {
+  FakeChannel,
+  FakeDocument,
+  FakeFolder,
+  FakePeerConnection,
+  FakeServer,
+  pause,
+} from "./testing";
 
 // Only a hang should fail a test, never a slow machine.
 vi.setConfig({ testTimeout: 60_000 });
@@ -27,11 +34,12 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", server.socketClass);
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
-  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  vi.stubGlobal("document", new FakeDocument());
   const kept = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => kept.get(key) ?? null,
     setItem: (key: string, value: string) => kept.set(key, value),
+    clear: () => kept.clear(),
   });
   vi.stubGlobal("addEventListener", () => {});
   vi.stubGlobal("removeEventListener", () => {});
@@ -570,6 +578,65 @@ test("what is gone is told, and what is left still works, while nothing can be w
   const reloaded = start("Phone", phone.store);
   await eventually(() => expect(reloaded.device.state.lost).toMatch(/PIN/));
   await eventually(() => expect(reloaded.device.state.peers[0]?.paired).toBe(true));
+});
+
+/** As with a disk that has no byte free after the browser deleted the database. */
+const openNothing = () =>
+  vi.spyOn(indexedDB, "open").mockImplementation(() => {
+    const message = "Encountered full disk while opening backing store for indexedDB.open.";
+    const request = {
+      error: new DOMException(message, "QuotaExceededError"),
+    } as unknown as IDBOpenDBRequest;
+    queueMicrotask(() => request.onerror?.(new Event("error")));
+    return request;
+  });
+
+test("says at once that nothing can be read, takes no files meanwhile, and recovers", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await tablet.device.setReceivePin("2468");
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => phone.is("pinNeeded"));
+  tablet.device.stop();
+
+  const disk = openNothing();
+  const reloaded = start("Tablet", new Store(tablet.store.name));
+  await eventually(() => expect(reloaded.device.state.warning).toMatch(/can’t read/));
+  await eventually(() => expect(phone.device.state.peers[0]?.name).toBe("Tablet"));
+  await phone.device.send(tabletId(), [file("b", 5)]);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/Tablet can’t store/);
+  expect(reloaded.device.state.transfers).toEqual([]);
+
+  disk.mockRestore();
+  await eventually(() => expect(reloaded.device.state.warning).toBeNull());
+  expect(reloaded.device.state.lost).toBeNull();
+  await phone.device.send(tabletId(), [file("b", 5)]);
+  await eventually(() => phone.is("pinNeeded"));
+});
+
+test("says what is gone when only the cookie is left", async () => {
+  const { phone } = await deviceThatLostAll();
+  await eventually(() => expect(phone.device.state.lost).toMatch(/PIN.*connected with a code/));
+  phone.device.stop();
+  // Chrome 153 starts with an empty one when the disk has no byte free.
+  localStorage.clear();
+  const restarted = start("Phone", new Store(phone.store.name));
+  await eventually(() => expect(restarted.device.state.lost).toMatch(/PIN.*connected with a code/));
+  restarted.device.confirmLost();
+  restarted.device.stop();
+  const later = start("Phone", new Store(phone.store.name));
+  await eventually(() => expect(later.device.state.online).toBe(true));
+  expect(later.device.state.lost).toBeNull();
+});
+
+test("a PIN or a connection that can't be stored is refused in plain words", async () => {
+  const { phone } = await twoDevices();
+  phone.device.stop();
+  openNothing();
+  const full = start("Phone", new Store(phone.store.name));
+  const plain = /could not be saved.*disk.*full/;
+  await expect(full.device.setReceivePin("2468")).rejects.toThrow(plain);
+  await expect(full.device.useLink("a".repeat(32))).rejects.toThrow(plain);
 });
 
 test("what the person removed is not called gone", async () => {
