@@ -473,12 +473,16 @@ impl Store {
     }
 
     /// What keeps every file from being saved, as long as it does: `SaveFolderMissing` or
-    /// `SaveFolderLocked`. Only looks after something could not be saved.
+    /// `SaveFolderLocked`, or `DiskFull` until another piece fits. Only looks after something could
+    /// not be saved.
     pub fn save_problem(&self) -> Option<Error> {
         if !self.save_failed.load(Relaxed) {
             return None;
         }
-        let problem = self.folder_problem();
+        let is_full = || fs4::available_space(&self.save_dir).is_ok_and(|left| left < CHUNK_SIZE);
+        let problem = self
+            .folder_problem()
+            .or_else(|| is_full().then_some(Error::DiskFull));
         self.save_failed.store(problem.is_some(), Relaxed);
         problem
     }
@@ -499,6 +503,9 @@ impl Store {
 
     /// When the save folder is missing or locked, everything fails in some way; say that instead.
     pub(super) fn explain(&self, error: Error) -> Error {
+        if matches!(error, Error::DiskFull) {
+            self.save_failed.store(true, Relaxed);
+        }
         if !matches!(error, Error::Io(_) | Error::Database(_)) {
             return error;
         }
