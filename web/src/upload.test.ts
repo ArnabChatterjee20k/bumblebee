@@ -5,6 +5,9 @@ import type { OutgoingFile } from "./direct";
 import { batches, Upload, uploadCalls } from "./upload";
 
 const HEADER = 44;
+/** Large files are really hashed, which can take seconds while other programs are running. */
+const BUSY_MACHINE = 20_000;
+vi.setConfig({ testTimeout: 2 * BUSY_MACHINE });
 const toComputer: Recipient = { kind: "computer" };
 
 /** Remembers which chunks arrived, like the real server. */
@@ -154,7 +157,7 @@ test("sends four requests at a time; pause stops them and resuming goes on", asy
   const { server, upload } = setup([file("a", CHUNK_SIZE * 5)]);
   server.hangAfter = 1;
   const first = upload.start();
-  await vi.waitFor(() => expect(server.running).toBe(4));
+  await vi.waitFor(() => expect(server.running).toBe(4), BUSY_MACHINE);
   upload.pause();
   await first;
   expect(upload.status).toBe("paused");
@@ -230,6 +233,37 @@ test("a file that could not be saved is tried again with pauses, until it works"
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("why the computer refuses files stays on the screen until one arrives again", async () => {
+  vi.useFakeTimers();
+  try {
+    const { server, upload } = setup([file("a", 10)]);
+    const gone = () => new ApiError(503, "save_folder_missing", "no folder");
+    server.errors = [gone(), gone(), gone()];
+    const seen: string[] = [];
+    upload.subscribe(() => {
+      const now = `${upload.status} ${upload.message} ${upload.transferred}`;
+      if (seen.at(-1) !== now) seen.push(now);
+    });
+    const running = upload.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await running;
+    const first = seen.indexOf("waiting no folder 0");
+    expect(seen.slice(first)).toEqual(["waiting no folder 0", "sending null 10", "done null 10"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("after a lost connection it says at once that it is sending again", async () => {
+  const { server, upload } = setup([file("a", 10)]);
+  server.errors = [lost()];
+  const seen = new Set<string>();
+  upload.subscribe(() => seen.add(`${upload.status} ${upload.transferred}`));
+  await upload.start();
+  expect(seen).toContain("waiting 0");
+  expect(seen).toContain("sending 5");
 });
 
 test("a transfer that is just being finished is not begun a second time", async () => {

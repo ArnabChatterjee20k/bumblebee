@@ -1,4 +1,5 @@
-import { hashFile, makeFile } from "../support/files";
+import { join } from "node:path";
+import { contentsOf, hashFile, makeFile } from "../support/files";
 import { COMPUTER, expect, PIN, test } from "../support/test";
 
 test("a wrong PIN is refused in words, the right one works", async ({ server, newDevice }) => {
@@ -69,7 +70,13 @@ test("two devices meet with a code and send without a computer in between", asyn
   await expect(phone.page.getByRole("dialog").getByText(/code/i).last()).toBeVisible();
   await answer.fill(await code.innerText());
   await phone.page.getByRole("button", { name: "Connect" }).click();
-  await expect(phone.page.getByText("Connected. You can close this now.")).toBeVisible();
+  // Both are told, and nobody can try the used code again.
+  await expect(phone.page.getByText("Connected to Ravi’s laptop.")).toBeVisible();
+  await expect(laptop.page.getByText("Connected to Anna’s phone.")).toBeVisible();
+  await expect(code).toHaveCount(0);
+  await expect(invitation.getByRole("img")).toHaveCount(0);
+  await invitation.getByRole("button", { name: "Connect another device" }).click();
+  await expect(code).toBeVisible();
   await phone.closeDialog();
   await laptop.closeDialog();
 
@@ -89,7 +96,7 @@ test("two devices meet with a code and send without a computer in between", asyn
   await phone.chooseFiles(photo);
   const download = await laptop.accept("photo.jpg");
   expect(await hashFile(download.path)).toBe(await hashFile(photo));
-  await expect(phone.transfer("photo.jpg")).toContainText("Ravi’s laptop has it");
+  await expect(phone.transfer("photo.jpg")).toContainText("Everything arrived at Ravi’s laptop");
 });
 
 test("a forgotten phone stays away until someone connects it again", async ({
@@ -136,6 +143,37 @@ test("without a PIN, a forgotten phone asks before it connects again", async ({
   await phone.isReady();
 });
 
+test("who connected without a PIN enters it once when there is one", async ({
+  start,
+  saveDir,
+  scratch,
+  newDevice,
+}) => {
+  const args = ["--dir", saveDir, "--port", "0", "--no-qr", "--no-discovery"];
+  const open = await start("serve", ...args, "--no-pin");
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(open.address);
+  await phone.isReady();
+  const name = await phone.page.locator(".own-name strong").textContent();
+  await phone.chooseFiles(await makeFile(scratch, "note.txt", 12));
+  await expect(phone.transfer("note.txt")).toContainText("Saved on");
+  await phone.leave();
+  await open.kill();
+
+  // Another port, where the browser itself remembers nothing but the session.
+  const strict = await start("serve", ...args, "--pin", PIN);
+  await phone.page.goto(strict.address);
+  await expect(phone.page.getByText("asks for a PIN now")).toBeVisible();
+  await expect(phone.page.getByLabel("This device’s name")).toHaveValue(name ?? "");
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await phone.isReady();
+  await expect(phone.page.locator(".own-name strong")).toHaveText(name ?? "");
+  await expect(phone.transfer("note.txt")).toBeVisible();
+  await phone.page.reload();
+  await phone.isReady();
+});
+
 test("a damaged link asks for the PIN", async ({ server, newDevice }) => {
   const phone = await newDevice("phone", "Anna’s phone");
   await phone.page.goto(`${server.address}/#join=%`);
@@ -161,6 +199,25 @@ test("no address is offered that only works on this computer", async ({
   await expect(pc.page.getByRole("dialog").getByRole("img")).toBeVisible();
 });
 
+test("another save folder disconnects nobody", async ({ start, saveDir, scratch, newDevice }) => {
+  const options = ["--no-qr", "--no-discovery"];
+  const before = await start("serve", "--dir", saveDir, "--port", "0", ...options);
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(before.joinLink);
+  await phone.isReady();
+  await phone.leave();
+  await before.kill();
+
+  const other = join(scratch, "other");
+  const port = String(before.port);
+  const after = await start("serve", "--dir", other, "--port", port, ...options);
+  await phone.page.goto(after.address);
+  await phone.isReady();
+  await phone.chooseFiles(await makeFile(scratch, "note.txt", 12));
+  await expect(phone.page.getByRole("listitem")).toContainText("Saved on");
+  expect(Object.keys(await contentsOf(other))).toEqual(["note.txt"]);
+});
+
 test("a PIN may have letters", async ({ start, saveDir, newDevice }) => {
   const args = ["--dir", saveDir, "--port", "0", "--pin", "bees", "--no-qr", "--no-discovery"];
   const server = await start("serve", ...args);
@@ -170,4 +227,37 @@ test("a PIN may have letters", async ({ start, saveDir, newDevice }) => {
   await expect(phone.page.getByLabel("PIN")).not.toHaveAttribute("inputmode");
   await expect(phone.page.getByLabel("PIN")).toHaveAttribute("autocorrect", "off");
   await phone.pair(server.address, "bees");
+});
+
+test("a known device that comes back does not take the code off the screen", async ({
+  start,
+  newDevice,
+}) => {
+  const { address } = await start("introduce", "--port", "0");
+  const phone = await newDevice("phone", "Anna’s phone");
+  const laptop = await newDevice("computer", "Ravi’s laptop");
+  for (const { page } of [phone, laptop]) await page.goto(address);
+  const openInvitation = async () => {
+    await phone.page.getByRole("button", { name: "Add device" }).click();
+    return phone.page.getByRole("dialog").getByText(/^\d{3} \d{3}$/);
+  };
+  await laptop.page.getByRole("button", { name: "Add device" }).click();
+  const code = await (await openInvitation()).innerText();
+  await laptop.page.getByLabel("Code from the other device").fill(code);
+  await laptop.page.getByRole("button", { name: "Connect", exact: true }).click();
+  const connected = phone.page.getByText("Connected to");
+  await expect(connected).toBeVisible();
+  await phone.closeDialog();
+
+  await laptop.leave();
+  await expect(phone.page.getByRole("radio")).toHaveCount(0);
+  // Also when this page was opened again in the meantime.
+  await phone.page.reload();
+  const shown = await openInvitation();
+  await expect(shown).toBeVisible();
+  await laptop.page.goto(address);
+  await expect(phone.page.locator(".target")).toHaveCount(1);
+  await phone.page.waitForTimeout(500);
+  await expect(connected).toHaveCount(0);
+  await expect(shown).toBeVisible();
 });

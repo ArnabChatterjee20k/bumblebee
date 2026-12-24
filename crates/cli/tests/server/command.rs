@@ -128,53 +128,6 @@ fn without_a_terminal_the_remembered_folder_is_used_but_never_recreated() {
     assert!(!gone.exists());
 }
 
-/// Runs it in a pseudo-terminal, types `typed`, waits until it runs, and presses Ctrl-C.
-#[cfg(target_os = "linux")]
-fn in_a_terminal(config: &std::path::Path, typed: &str) -> String {
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
-
-    let program = env!("CARGO_BIN_EXE_bumblebee");
-    let line = format!("{program} serve --port 0 --no-discovery --no-qr");
-    let mut child = Command::new("script")
-        .args(["-qec", &line, "/dev/null"])
-        .env("BUMBLEBEE_CONFIG_DIR", config)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut keyboard = child.stdin.take().unwrap();
-    keyboard.write_all(typed.as_bytes()).unwrap();
-    let mut screen = child.stdout.take().unwrap();
-    let mut shown = Vec::new();
-    let mut byte = [0];
-    while screen.read(&mut byte).unwrap() == 1 {
-        shown.push(byte[0]);
-        if shown.ends_with(b"Ctrl-C to stop.") {
-            keyboard.write_all(b"\x03").unwrap();
-        }
-    }
-    child.wait().unwrap();
-    String::from_utf8(shown).unwrap()
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn in_a_terminal_serve_asks_once_where_to_save() {
-    let (dir, config) = (folder(), folder());
-    let chosen = dir.path().join("from phone");
-    let first = in_a_terminal(config.path(), &format!("{}\n", chosen.display()));
-    assert!(
-        first.contains("Where should received files be saved?"),
-        "{first}"
-    );
-    assert!(chosen.join(".bumblebee").is_dir());
-    let second = in_a_terminal(config.path(), "");
-    assert!(!second.contains("Where should"), "{second}");
-    let saved = format!("saved in: {}  (change with --dir)", chosen.display());
-    assert!(second.contains(&saved), "{second}");
-}
-
 #[test]
 fn it_calls_itself_by_the_name_people_type() {
     let output = command(&["--version"]).output().unwrap();

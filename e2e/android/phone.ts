@@ -142,7 +142,8 @@ export class AndroidPhone {
     await this.shell(`input swipe ${x} ${y} ${x} ${y} 1000`);
   }
 
-  private async find(...texts: string[]): Promise<Item> {
+  /** Waits for something with one of these texts. */
+  async find(...texts: string[]): Promise<Item> {
     const wanted = texts.map((text) => text.toLowerCase());
     let found: Item | undefined;
     await expect(async () => {

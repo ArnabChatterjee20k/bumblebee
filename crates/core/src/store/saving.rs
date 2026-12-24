@@ -1,24 +1,28 @@
 //! From chunks to files. This is the only place that moves received data.
 //!
-//! 1. Chunks are written to a part in `.bumblebee/incoming`, then recorded.
+//! 1. Chunks are written to a part in `.bumblebee/incoming` and synced, then recorded.
 //! 2. When all of a file is there, a free name is chosen and recorded.
-//! 3. The part moves to that name, and the file is recorded as complete.
+//! 3. The part moves to that name, which is synced, and the file is recorded as complete.
 //!
-//! Whatever is cut off at any point is picked up again by `save_waiting`. There is no other way to
-//! finish a file.
+//! What was recorded can so be relied on, even after a power cut, and whatever is cut off at any
+//! point is picked up again by `save_waiting`. There is no other way to finish a file.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Store, path_text};
 use crate::chunk::{self, CHUNK_SIZE, Frame};
-use crate::{Error, Result, paths};
+use crate::{Error, Result, paths, secret};
+
+/// Waiting for a disk one by one is slow; together, many small files share a wait.
+const PARALLEL_SYNCS: usize = 16;
 
 /// What has arrived of a file.
 struct Incoming {
@@ -48,7 +52,7 @@ impl Store {
         }
         self.write_parts(transfer, frames)
             .map_err(|e| self.explain(e))?;
-        self.save_waiting(transfer)
+        self.save_waiting(transfer, false)
     }
 
     fn write_parts(&self, transfer: &str, frames: &[Frame<'_>]) -> Result<()> {
@@ -79,6 +83,12 @@ impl Store {
         for (file, frames) in &new {
             write_part(&self.part_path(transfer, *file), frames)?;
         }
+        let parts = new.keys().map(|file| self.part_path(transfer, *file));
+        sync_files(&parts.collect::<Vec<_>>())?;
+        let new_part = |file: &u32| files[file].received.iter().all(|byte| *byte == 0);
+        if cfg!(target_vendor = "apple") || new.keys().any(new_part) {
+            sync_folders([&*self.incoming_dir(transfer)]);
+        }
 
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -99,19 +109,22 @@ impl Store {
         Ok(())
     }
 
-    /// Finishes every file of a transfer that has all its data.
-    pub(super) fn save_waiting(&self, transfer: &str) -> Result<()> {
+    /// Finishes every file of a transfer that has all its data. A file that cannot be saved is
+    /// marked with the reason and does not hold up the others. `again` also tries those that are
+    /// marked already; they stay marked until it works.
+    pub(super) fn save_waiting(&self, transfer: &str, again: bool) -> Result<()> {
+        let waiting = waiting_files(again);
         let for_computer: Option<bool> = self
             .db()
             .prepare_cached(&format!(
                 "SELECT t.recipient = '@computer' FROM transfers t WHERE t.id = ?1 AND EXISTS
-                 (SELECT 1 FROM files WHERE transfer = ?1 AND {WAITING})"
+                 (SELECT 1 FROM files WHERE transfer = ?1 AND {waiting})"
             ))?
             .query_row([transfer], |r| r.get(0))
             .optional()?;
         match for_computer {
             None => Ok(()),
-            Some(true) => self.save_to_computer(transfer),
+            Some(true) => self.save_to_computer(transfer, again),
             Some(false) => self.keep_for_devices(transfer),
         }
         .map_err(|e| self.explain(e))
@@ -120,9 +133,13 @@ impl Store {
     /// Their parts are what other devices download; only empty files have none yet.
     fn keep_for_devices(&self, transfer: &str) -> Result<()> {
         let mut db = self.db();
-        let waiting = waiting(&db, transfer)?;
-        for file in waiting.iter().filter(|f| f.size == 0) {
-            File::create(self.part_path(transfer, file.index))?;
+        let waiting = waiting(&db, transfer, false)?;
+        let mut empty = waiting.iter().filter(|f| f.size == 0).peekable();
+        if empty.peek().is_some() {
+            for file in empty {
+                File::create(self.part_path(transfer, file.index))?;
+            }
+            sync_folders([&*self.incoming_dir(transfer)]);
         }
         let tx = db.transaction()?;
         for file in &waiting {
@@ -133,12 +150,12 @@ impl Store {
         Ok(())
     }
 
-    fn save_to_computer(&self, transfer: &str) -> Result<()> {
+    fn save_to_computer(&self, transfer: &str, again: bool) -> Result<()> {
         // Nobody may still be writing to a part when it moves.
         let _moving = self.parts.write();
         let mut db = self.db();
         // Read again: another request may have saved them while this one waited.
-        let mut files = waiting(&db, transfer)?;
+        let mut files = waiting(&db, transfer, again)?;
         if files.is_empty() {
             return Ok(());
         }
@@ -154,24 +171,41 @@ impl Store {
         self.choose_names(&mut db, transfer, &mut files, &folders)?;
 
         let mut saved: Vec<(u32, PathBuf)> = Vec::new();
+        let mut problems: Vec<(u32, String)> = Vec::new();
         let mut stopped = None;
         for file in &files {
             let (folder, name) = self.wanted(&folders, &file.path);
             let interrupted = interrupted.contains(&file.index);
             match self.save_file(&db, transfer, file, &folder, name, interrupted) {
                 Ok(location) => saved.push((file.index, location)),
+                Err(Error::Io(error)) if self.folder_problem().is_none() => {
+                    self.remove_empty_folders(&folder);
+                    problems.push((file.index, problem(&error)));
+                }
                 Err(error) => {
                     stopped = Some(error);
                     break;
                 }
             }
         }
+        let mut changed: HashSet<&Path> = HashSet::new();
+        for (_, path) in &saved {
+            let folders = path.ancestors().skip(1);
+            changed.extend(folders.take_while(|folder| folder.starts_with(&self.save_dir)));
+        }
+        sync_folders(changed);
+
         let tx = db.transaction()?;
         for (index, location) in &saved {
             tx.prepare_cached(
-                "UPDATE files SET complete = 1, location = ?3 WHERE transfer = ?1 AND idx = ?2",
+                "UPDATE files SET complete = 1, problem = NULL, location = ?3
+                 WHERE transfer = ?1 AND idx = ?2",
             )?
             .execute(params![transfer, index, path_text(location)?])?;
+        }
+        for (index, problem) in &problems {
+            tx.prepare_cached("UPDATE files SET problem = ?3 WHERE transfer = ?1 AND idx = ?2")?
+                .execute(params![transfer, index, problem])?;
         }
         if saved.len() < files.len() {
             // The others choose a name again next time.
@@ -331,6 +365,69 @@ impl Store {
         Ok(target)
     }
 
+    /// Removes a folder made for a file that then could not be saved, and those around it, as far
+    /// as they are empty. The one at the top stays until the transfer is removed.
+    fn remove_empty_folders(&self, folder: &Path) {
+        for folder in folder.ancestors() {
+            let in_top = folder.parent().is_some_and(|p| p != self.save_dir);
+            if !in_top || !folder.starts_with(&self.save_dir) || fs::remove_dir(folder).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Asks again for data that was recorded but is not on the disk.
+    pub(super) fn forget_lost_parts(&self, db: &mut Connection, transfer: &str) -> Result<()> {
+        // Fails when it is there, or when the whole save folder is gone.
+        let _ = fs::create_dir(self.incoming_dir(transfer));
+        let started: Vec<(u32, Option<String>)> = db
+            .prepare_cached(
+                "SELECT idx, location FROM files
+                 WHERE transfer = ?1 AND NOT complete AND received_bytes > 0",
+            )?
+            .query_map([transfer], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let tx = db.transaction()?;
+        for (index, location) in started {
+            let moved = location.is_some_and(|path| has_content(Path::new(&path)));
+            if !moved && !self.part_path(transfer, index).exists() {
+                tx.execute(
+                    "UPDATE files SET received = zeroblob(length(received)), received_bytes = 0,
+                     location = NULL, problem = NULL WHERE transfer = ?1 AND idx = ?2",
+                    params![transfer, index],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Tries again to save every file that could not be saved, because the reason may be gone.
+    /// Returns how many are left.
+    pub fn retry_problems(&self) -> Result<u64> {
+        let transfers: Vec<String> = self
+            .db()
+            .prepare_cached("SELECT DISTINCT transfer FROM files WHERE problem IS NOT NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for transfer in transfers {
+            self.save_unasked(&transfer)?;
+        }
+        let count = "SELECT COUNT(problem) FROM files";
+        Ok(self.db().query_row(count, [], |r| r.get(0))?)
+    }
+
+    /// Finishes a transfer without its sender, who may then send the same again.
+    fn save_unasked(&self, transfer: &str) -> Result<()> {
+        self.save_waiting(transfer, true)?;
+        self.db().execute(
+            "UPDATE transfers SET sender_unaware = 1 WHERE id = ?1 AND NOT EXISTS
+             (SELECT 1 FROM files WHERE transfer = ?1 AND NOT complete)",
+            [transfer],
+        )?;
+        Ok(())
+    }
+
     /// Picks up what the last run left: data of transfers that are gone or done, and files that
     /// were being saved.
     pub(super) fn clean_up(&self) -> Result<()> {
@@ -340,12 +437,12 @@ impl Store {
             let ids = query.query_map([], |r| r.get(0))?;
             Ok(ids.collect::<Result<_, _>>()?)
         };
-        let unfinished = list("SELECT DISTINCT transfer FROM files WHERE NOT complete")?;
-        let needed: HashSet<String> =
-            list("SELECT id FROM transfers WHERE recipient <> '@computer'")?
-                .into_iter()
-                .chain(unfinished.iter().cloned())
-                .collect();
+        let needed: HashSet<String> = list(
+            "SELECT id FROM transfers WHERE recipient <> '@computer'
+             UNION SELECT transfer FROM files WHERE NOT complete",
+        )?
+        .into_iter()
+        .collect();
         for folder in fs::read_dir(self.state_dir.join("incoming"))? {
             let folder = folder?;
             if !folder
@@ -356,43 +453,101 @@ impl Store {
                 let _ = fs::remove_dir_all(folder.path());
             }
         }
+        self.finish_interrupted()
+    }
+
+    /// Saves files that have all their data, and asks again for data that was lost.
+    pub(super) fn finish_interrupted(&self) -> Result<()> {
+        let unfinished: Vec<String> = self
+            .db()
+            .prepare("SELECT DISTINCT transfer FROM files WHERE NOT complete")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         for transfer in unfinished {
-            // It must be possible to start with a full disk. Going on with the transfer does this
-            // again.
-            let _ = self.save_waiting(&transfer);
-            let _ = self.db().execute(
-                "UPDATE transfers SET sender_unaware = 1 WHERE id = ?1 AND NOT EXISTS
-                 (SELECT 1 FROM files WHERE transfer = ?1 AND NOT complete)",
-                [&transfer],
-            );
+            // It must be possible to start with a full disk. Going on with the transfer does all
+            // of this again.
+            let _ = self.forget_lost_parts(&mut self.db(), &transfer);
+            let _ = self.save_unasked(&transfer);
         }
         Ok(())
     }
 
-    fn is_reachable(&self) -> bool {
-        self.state_dir.join("incoming").is_dir()
+    /// What keeps every file from being saved, as long as it does: `SaveFolderMissing` or
+    /// `SaveFolderLocked`, or `DiskFull` until another piece fits. Only looks after something could
+    /// not be saved, or `look_for_folder` missed it.
+    pub fn save_problem(&self) -> Option<Error> {
+        if !self.save_failed.load(Relaxed) {
+            return None;
+        }
+        let is_full = || fs4::available_space(&self.save_dir).is_ok_and(|left| left < CHUNK_SIZE);
+        let problem = self
+            .folder_problem()
+            .or_else(|| is_full().then_some(Error::DiskFull));
+        self.save_failed.store(problem.is_some(), Relaxed);
+        problem
     }
 
-    /// Without the save folder everything fails in some way; say that instead.
-    pub(super) fn explain(&self, error: Error) -> Error {
-        if matches!(error, Error::Io(_) | Error::Database(_)) && !self.is_reachable() {
-            let name = self
-                .save_dir
-                .file_name()
-                .unwrap_or(self.save_dir.as_os_str());
-            return Error::SaveFolderMissing(name.to_string_lossy().into_owned());
+    /// `SaveFolderMissing` when it is not there. Writes nothing and reads no file, so it does not
+    /// keep a disk awake, but it can take long with a drive on the network.
+    pub fn look_for_folder(&self) -> Option<Error> {
+        if self.incoming().is_dir() {
+            return None;
         }
-        error
+        self.save_failed.store(true, Relaxed);
+        Some(Error::SaveFolderMissing(self.save_folder_name()))
+    }
+
+    fn incoming(&self) -> PathBuf {
+        self.state_dir.join("incoming")
+    }
+
+    pub(super) fn folder_problem(&self) -> Option<Error> {
+        let incoming = self.incoming();
+        if !incoming.is_dir() {
+            return Some(Error::SaveFolderMissing(self.save_folder_name()));
+        }
+        let is_locked = |folder: &Path| {
+            let path = folder.join(format!(".bumblebee-{}", secret::id()));
+            let tried = File::create(&path);
+            let _ = fs::remove_file(path);
+            tried.is_err_and(|e| is_refused(&e))
+        };
+        (is_locked(&self.save_dir) || is_locked(&incoming)).then_some(Error::SaveFolderLocked)
+    }
+
+    /// When the save folder is missing or locked, everything fails in some way; say that instead.
+    pub(super) fn explain(&self, error: Error) -> Error {
+        if matches!(error, Error::DiskFull) {
+            self.save_failed.store(true, Relaxed);
+        }
+        if !matches!(error, Error::Io(_) | Error::Database(_)) {
+            return error;
+        }
+        match self.folder_problem() {
+            Some(problem) => {
+                self.save_failed.store(true, Relaxed);
+                problem
+            }
+            None => error,
+        }
     }
 }
 
 /// The same words as in the index `files_waiting`, so that SQLite uses it.
 const WAITING: &str = "received_bytes = size AND NOT complete AND problem IS NULL";
 
-fn waiting(db: &Connection, transfer: &str) -> Result<Vec<Waiting>> {
+fn waiting_files(again: bool) -> &'static str {
+    match again {
+        true => "received_bytes = size AND NOT complete",
+        false => WAITING,
+    }
+}
+
+fn waiting(db: &Connection, transfer: &str, again: bool) -> Result<Vec<Waiting>> {
+    let waiting = waiting_files(again);
     let mut query = db.prepare_cached(&format!(
         "SELECT idx, path, size, modified, location FROM files
-         WHERE transfer = ?1 AND {WAITING} ORDER BY idx"
+         WHERE transfer = ?1 AND {waiting} ORDER BY idx"
     ))?;
     let files = query.query_map([transfer], |r| {
         Ok(Waiting {
@@ -432,6 +587,27 @@ fn is_empty_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
 }
 
+fn is_refused(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+/// Why a file could not be saved, for the person who sent it.
+fn problem(error: &io::Error) -> String {
+    match error.kind() {
+        ErrorKind::AlreadyExists | ErrorKind::NotADirectory => {
+            "Another file has the name of its folder.".into()
+        }
+        _ if is_refused(error) => "The computer does not allow saving it there.".into(),
+        ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
+            "The computer’s disk does not allow this name.".into()
+        }
+        _ => "The computer could not save it.".into(),
+    }
+}
+
 fn write_part(path: &Path, frames: &[&Frame<'_>]) -> io::Result<()> {
     let mut part = OpenOptions::new()
         .write(true)
@@ -443,4 +619,61 @@ fn write_part(path: &Path, frames: &[&Frame<'_>]) -> io::Result<()> {
         part.write_all(frame.data)?;
     }
     Ok(())
+}
+
+/// Returns when the data is on the disk, not only on its way. Much faster when all files are
+/// written before the first is synced. They are opened again, because a process may not have as
+/// many open as fit in a request.
+fn sync_files(paths: &[PathBuf]) -> io::Result<()> {
+    let sync = |paths: &[PathBuf]| paths.iter().try_for_each(|path| sync_file(path));
+    if let [_] = paths {
+        return sync(paths);
+    }
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = paths
+            .chunks(paths.len().div_ceil(PARALLEL_SYNCS))
+            .map(|paths| scope.spawn(move || sync(paths)))
+            .collect();
+        threads.into_iter().try_for_each(|thread| {
+            let panicked = |_| Err(io::Error::other("the disk could not be synced"));
+            thread.join().unwrap_or_else(panicked)
+        })
+    })
+}
+
+fn sync_file(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    // On a Mac `sync_data` empties the memory of the whole drive, which takes long. This only
+    // hands the data to the drive; `sync_folders` does the rest once for all files.
+    #[cfg(target_vendor = "apple")]
+    let synced = rustix::fs::fsync(&file).map_err(io::Error::from);
+    #[cfg(not(target_vendor = "apple"))]
+    let synced = file.sync_data();
+    match synced {
+        // Some network drives can't do it. Files can still be saved there.
+        Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => Ok(()),
+        synced => synced,
+    }
+}
+
+/// Makes the names in these folders last. Not every system or disk can do this, and it is no
+/// reason to refuse a file.
+fn sync_folders<'a>(folders: impl IntoIterator<Item = &'a Path>) {
+    if !cfg!(unix) {
+        return;
+    }
+    let mut last = None;
+    for folder in folders.into_iter().filter_map(|f| File::open(f).ok()) {
+        #[cfg(target_vendor = "apple")]
+        let _ = rustix::fs::fsync(&folder);
+        #[cfg(not(target_vendor = "apple"))]
+        let _ = folder.sync_all();
+        last = Some(folder);
+    }
+    // On a Mac this empties the memory of the whole drive, which takes long, so only once.
+    if cfg!(target_vendor = "apple")
+        && let Some(folder) = last
+    {
+        let _ = folder.sync_all();
+    }
 }

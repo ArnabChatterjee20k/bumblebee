@@ -1,0 +1,56 @@
+import { join } from "node:path";
+import { contentsOf, hashFile, makeFile } from "../support/files";
+import { COMPUTER, expect, serveArgs, test } from "../support/test";
+
+test.describe(() => {
+  test.use({ connectionLossExpected: true });
+
+  test("taking back an offer says that the files stay, and they do", async ({
+    start,
+    newDevice,
+    scratch,
+  }) => {
+    const song = await makeFile(join(scratch, "music"), "song.mp3", 1000);
+    const before = await hashFile(song);
+    const offering = await start("send", song, ...serveArgs(join(scratch, "received")));
+    const pc = await newDevice("computer", COMPUTER);
+    await pc.page.goto(offering.ownerLink);
+    await pc.isReady();
+    const card = pc.transfer("song.mp3");
+    await card.getByRole("button", { name: "Stop offering" }).click();
+    await expect(card).not.toContainText("Delete");
+    await expect(card).toContainText(`Nothing is deleted. The files stay on ${COMPUTER}.`);
+    await card.getByRole("button", { name: "Stop offering?" }).click();
+    // `bumblebee send` stops when nothing is offered any more.
+    await expect(pc.page.getByText(/Can’t reach/)).toBeVisible();
+    expect(await contentsOf(join(scratch, "music"))).toEqual({ "song.mp3": before });
+  });
+});
+
+test("everyone is told which copy is deleted", async ({ phone, otherPhone, pc, scratch }) => {
+  await phone.sendTo("Everyone");
+  await phone.chooseFiles(await makeFile(scratch, "song.mp3", 1000));
+  const sent = phone.transfer("song.mp3");
+  await sent.getByRole("button", { name: "Remove" }).click();
+  await expect(sent).toContainText(
+    `Deletes the copy on ${COMPUTER}. The files on this device stay.`,
+  );
+  await sent.getByRole("button", { name: "No", exact: true }).click();
+
+  const received = pc.transfer("song.mp3");
+  await received.getByRole("button", { name: "Not now" }).click();
+  await received.getByRole("button", { name: "Remove" }).click();
+  await expect(received).toContainText(
+    `Deletes the copy on ${COMPUTER}. What was downloaded stays.`,
+  );
+
+  const row = (await pc.openSettings()).getByRole("listitem", { name: phone.name });
+  await row.getByRole("button", { name: "Forget" }).click();
+  await expect(row).toContainText("It has to connect again.");
+  await row.getByRole("button", { name: "Forget it?" }).click();
+  await expect(row).toHaveCount(0);
+  await pc.closeDialog();
+  // As the settings said.
+  await expect(received).toHaveCount(0);
+  await expect(otherPhone.transfer("song.mp3")).toHaveCount(0);
+});
