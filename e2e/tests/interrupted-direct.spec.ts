@@ -151,8 +151,8 @@ test("after a reload, unfinished files are not offered to someone else with the 
   await expect(phone.transfer(FILM)).toContainText("open bumblebee on Maria too");
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
-  // Both as the computer knows them, and the one that is here.
-  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(3);
+  // The one that is away, and the one that is here.
+  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(2);
   await expect(phone.transfer(FILM)).toContainText("Not finished.");
   await expect(again).toHaveCount(0);
 });

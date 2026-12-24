@@ -2,7 +2,13 @@ import { expect, test } from "vitest";
 import { newlyPaired as findNew } from "./add-device";
 import type { Peer } from "./direct";
 
-const peer = (id: string, name: string, paired: boolean) => ({ id, name, paired, nearby: !paired });
+const peer = (id: string, name: string, paired: boolean) => ({
+  id,
+  name,
+  paired,
+  nearby: !paired,
+  device: null,
+});
 
 const newlyPaired = (before: Peer[], now: Peer[]) => findNew(before, ["Anna", "Eve"], now);
 

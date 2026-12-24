@@ -119,7 +119,7 @@ async fn devices_in_a_room_find_each_other_and_exchange_signals() {
     let seen = a.peers(&["b"]).await;
     assert_eq!(
         seen[0],
-        json!({"id": b.id, "name": "b", "rooms": [ROOM], "nearby": false, "address": null})
+        json!({"id": b.id, "name": "b", "device": null, "rooms": [ROOM], "nearby": false, "address": null})
     );
     b.peers(&["a"]).await;
     a.say(json!({"type": "signal", "to": b.id, "data": {"sdp": "x"}}))
@@ -359,6 +359,16 @@ async fn at_home_a_session_is_needed_and_everyone_is_nearby() {
         (&seen[0]["nearby"], &seen[0]["address"]),
         (&true.into(), &Value::Null)
     );
+
+    // Another tab of the same browser. The one that showed itself last comes first.
+    let mut tab = open(&server, &[("cookie", &cookies[1])]).await.unwrap();
+    tab.hello("b", &[]).await;
+    let both = a.peers(&["b", "b"]).await;
+    assert!(both.iter().all(|peer| peer["device"] == ids[1].as_str()));
+    assert_eq!(both[1]["id"], seen[0]["id"]);
+    b.hello("b", &[]).await;
+    assert_eq!(a.peers(&["b", "b"]).await[0]["id"], seen[0]["id"]);
+
     server
         .owner()
         .await
