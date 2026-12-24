@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
-use bumblebee_core::{Error, Store};
+use bumblebee_core::{Computer, Error, Store};
 use bumblebee_server::control::News;
 use bumblebee_server::discovery::Discovery;
 use bumblebee_server::event::{Event, tidy};
@@ -95,7 +95,14 @@ fn main() -> ExitCode {
     let result = runtime.block_on(async {
         match cli.command {
             Command::Serve(options) => serve(options, &[]).await,
-            Command::Send { paths, options } => serve(options, &paths).await,
+            Command::Send { paths, options } => {
+                for path in &paths {
+                    if let Ok(false) = path.try_exists() {
+                        bail!("There is no file or folder called {}.", path.display());
+                    }
+                }
+                serve(options, &paths).await
+            }
             Command::Introduce {
                 port,
                 bind,
@@ -133,7 +140,6 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     else {
         return Ok(());
     };
-    let private_dir = dir.join(".bumblebee");
     let store = match Store::open(&dir) {
         Err(Error::AlreadyRunning(_)) if sending => match hand_over(&args, &dir, offered).await? {
             Handed::Finished => return Ok(()),
@@ -142,6 +148,9 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         opened => opened.map_err(|error| cannot_open(error, &dir))?,
     };
     let save_dir = store.save_dir().to_path_buf();
+    let private_dir = save_dir.join(".bumblebee");
+    let computer = open_computer(&private_dir)?;
+    computer.take_over(&store)?;
     if on_terminal && !sending {
         save_folder::remember(&save_dir)
             .unwrap_or_else(|e| eprintln!("The folder will be asked for again next time: {e}"));
@@ -163,7 +172,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let port = listener.local_addr()?.port();
     let tls = match args.tls {
-        true => Some(network::tls(&private_dir)?),
+        true => Some(network::tls(&computer, &private_dir)?),
         false => None,
     };
     let name = args.name.unwrap_or_else(network::computer_name);
@@ -180,7 +189,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         tls: args.tls,
         discovery,
     };
-    let server = Server::new(store, options)?;
+    let server = Server::new(store, computer, options)?;
 
     // Before the first line, so `send` works as soon as this says it is ready.
     let _control = control::listen(server.clone(), &save_dir)
@@ -204,7 +213,7 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     };
     let screen = Screen::new(!args.no_qr);
     let events = server.events();
-    let invitation = server.invitation();
+    let invitation = server.invitation()?;
     screen.start(&invitation, &start);
 
     // On its own thread, because a terminal can hold up whoever writes to it.
@@ -265,8 +274,9 @@ fn report(
             Ok(event) => event,
         };
         if matches!(event, Event::InvitationChanged) {
-            let invitation = server.invitation();
-            if invitation != shown {
+            if let Ok(invitation) = server.invitation()
+                && invitation != shown
+            {
                 screen.invitation_changed(&invitation);
                 shown = invitation;
             }
@@ -375,42 +385,19 @@ fn ask_for_folder(can_ask: bool) -> anyhow::Result<Option<PathBuf>> {
 async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()> {
     let listener = listen(address).await?;
     let port = listener.local_addr()?.port();
-    println!("\nbumblebee introduces devices to each other, and never sees their files.\n");
-    let everywhere = address.ip().is_unspecified();
-    if everywhere || address.ip().is_loopback() {
-        let here = match everywhere {
-            true => Ipv4Addr::LOCALHOST.into(),
-            false => address.ip(),
-        };
-        println!(
-            "  On this computer:   http://{}",
-            SocketAddr::new(here, port)
-        );
-    }
-    let others = match everywhere {
-        true => network::local_addresses()
-            .into_iter()
-            .map(IpAddr::V4)
-            .collect(),
-        false => vec![address.ip()],
+    let ip = address.ip();
+    let (here, other) = if ip.is_unspecified() {
+        // Only the likeliest, as in `serve`: others can be networks inside this computer, such as
+        // Docker's.
+        let other = network::local_addresses().into_iter().next();
+        (Some(Ipv4Addr::LOCALHOST.into()), other.map(IpAddr::V4))
+    } else if ip.is_loopback() {
+        (Some(ip), None)
+    } else {
+        (None, Some(ip))
     };
-    for other in others.into_iter().filter(|other| !other.is_loopback()) {
-        println!(
-            "  On another device:  http://{}",
-            SocketAddr::new(other, port)
-        );
-    }
-    let reach = match address.ip().is_loopback() {
-        true => {
-            "This address works only on this computer. For other devices, leave out --bind, or put a proxy with https in front."
-        }
-        false => {
-            "These addresses work in your own network. For devices elsewhere, it needs a public address with https."
-        }
-    };
-    println!("\n{reach}");
-    println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
-    println!("\nPress Ctrl-C to stop.");
+    let link = |ip: IpAddr| format!("http://{}", SocketAddr::new(ip, port));
+    Screen::new(true).introduce(here.map(link).as_deref(), other.map(link).as_deref());
     let routes = http::introducer_routes(trust_proxy);
     network::serve(listener, None, routes, stop_signal()).await;
     Ok(())
@@ -426,6 +413,28 @@ fn cannot_open(error: Error, dir: &Path) -> anyhow::Error {
             save_folder::explain(dir, &error)
         ),
         error => anyhow::Error::new(error).context(format!("cannot use {}", dir.display())),
+    }
+}
+
+/// The PIN and the connected devices. They stay the same when another save folder is chosen.
+fn open_computer(private_dir: &Path) -> anyhow::Result<Computer> {
+    let opened = match save_folder::settings() {
+        Some(folder) => Computer::open(&folder).map_err(|error| (folder, error)),
+        None => return Ok(Computer::open(private_dir)?),
+    };
+    match opened {
+        // A service may only be allowed to write to its save folder.
+        Err((folder, Error::Io(error))) => {
+            eprintln!(
+                "The PIN and connected devices are kept in the save folder, because {} cannot be used: {error}",
+                folder.display()
+            );
+            Ok(Computer::open(private_dir)?)
+        }
+        Err((folder, error)) => {
+            Err(anyhow::Error::new(error).context(format!("cannot use {}", folder.display())))
+        }
+        Ok(computer) => Ok(computer),
     }
 }
 
