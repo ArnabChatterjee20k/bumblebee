@@ -30,7 +30,8 @@ another; see [below](#handing-files-to-a-running-server).
   `bumblebee_secure_session_<id>` and `Secure`; browsers don't let a page on http replace such a cookie.
 - A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
-  whole upload or download takes does not matter, and a download may pause.
+  whole upload or download takes does not matter, and a download may pause. An answer with a
+  file or zip ends its connection, and counts as downloaded when the browser has closed it.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -167,5 +168,5 @@ its user, where others can't read it. It is removed at the end; one that a kille
 the port belongs to another program now. Then `send` writes `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
 files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
 `{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
-wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+wrong secret gets no answer. After that the server sends `{"line": "<text>"}` whenever a device has downloaded the files. Both sides are the same program, so this may change with any version; a `send` that gets no answer
 it understands says that bumblebee is already running.

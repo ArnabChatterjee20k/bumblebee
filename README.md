@@ -49,13 +49,17 @@ Scan the QR code with the phone, or open the address and type the PIN; both are 
 send them to the computer. The terminal also prints a link for the PC's own browser, where you can send to the phone,
 change the PIN and see what arrived. If the QR code is missing, the window is too small for it.
 
+While it runs, the terminal says in one line each who connected, what they sent and what they downloaded. Direct transfers don't
+pass through it, so it can't show those.
+
 To send something from the terminal:
 
 ```bash
 bumblebee send holiday/ report.pdf
 ```
 
-Open the address on the phone and download single files, or everything as one zip. The files are offered until you press Ctrl-C.
+Open the address on the phone and download single files, or everything as one zip. The files are offered until you press Ctrl-C;
+the terminal says when someone has downloaded them.
 
 If bumblebee is already running, just run `send` in a second terminal: the running one offers the files too, at the same address
 and with the same PIN, and devices that are already connected see them right away. That is the case when both use the same folder

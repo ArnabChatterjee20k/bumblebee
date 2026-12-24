@@ -5,6 +5,7 @@ pub mod control;
 pub mod discovery;
 mod download;
 pub mod error;
+pub mod event;
 pub mod http;
 mod introductions;
 pub mod network;

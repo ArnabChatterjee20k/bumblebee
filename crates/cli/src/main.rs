@@ -3,18 +3,22 @@
 use std::io::{ErrorKind, IsTerminal};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use bumblebee_core::{Error, Store};
+use bumblebee_server::control::News;
 use bumblebee_server::discovery::Discovery;
+use bumblebee_server::event::Event;
 use bumblebee_server::http::{self, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
 use bumblebee_server::screen::{Screen, Start};
 use bumblebee_server::{auth, control, network};
 use clap::{Args, Parser, Subcommand};
 use tokio::net::TcpListener;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const PORT: u16 = 7878;
 
@@ -186,13 +190,31 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
         saved_in: Some(format!("{}{hint}", save_dir.display())),
         offer,
         unused: Vec::new(),
-        how_to_stop: "Press Ctrl-C to stop.",
+        how_to_stop: match sending {
+            true => "It says below when someone has downloaded your files. Press Ctrl-C to stop.",
+            false => "Press Ctrl-C to stop.",
+        },
     };
-    Screen::new(!args.no_qr).start(&server.invitation(), &start);
+    let screen = Screen::new(!args.no_qr);
+    let events = server.events();
+    screen.start(&server.invitation(), &start);
 
+    // On its own thread, because a terminal can hold up whoever writes to it.
+    std::thread::spawn(move || report(&screen, events));
     network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
     server.leave_network();
     Ok(())
+}
+
+/// Shows what happens, for as long as the server runs.
+fn report(screen: &Screen, mut events: Receiver<Event>) {
+    loop {
+        match events.blocking_recv() {
+            Ok(event) => screen.line(&event),
+            Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
+    }
 }
 
 enum Handed {
@@ -206,7 +228,7 @@ enum Handed {
 async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow::Result<Handed> {
     // It may be starting or stopping right now.
     let give_up = Instant::now() + Duration::from_secs(4);
-    let handed = loop {
+    let mut handed = loop {
         if let Some(handed) = control::hand_over(dir, offered, args.tls).await? {
             break handed;
         }
@@ -237,13 +259,19 @@ async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow:
             .into_iter()
             .filter_map(|(option, given)| given.then_some(option))
             .collect(),
-        how_to_stop: "Press Ctrl-C to stop offering them.",
+        how_to_stop: "It says below when someone has downloaded them. Press Ctrl-C to stop offering them.",
     };
-    Screen::new(!args.no_qr).start(&handed.invitation, &start);
-    tokio::select! {
-        () = stop_signal() => Ok(Handed::Finished),
-        () = handed.ended() => {
-            bail!("the other bumblebee stopped, so your files are no longer offered")
+    let screen = Screen::new(!args.no_qr);
+    screen.start(&handed.invitation, &start);
+    let mut stop = pin!(stop_signal());
+    loop {
+        let news = tokio::select! {
+            () = &mut stop => return Ok(Handed::Finished),
+            news = handed.news() => news,
+        };
+        match news {
+            Some(News::Line(line)) => screen.line(&line),
+            None => bail!("the other bumblebee stopped, so your files are no longer offered"),
         }
     }
 }
@@ -287,9 +315,15 @@ async fn introduce(address: SocketAddr, trust_proxy: bool) -> anyhow::Result<()>
             SocketAddr::new(other, port)
         );
     }
-    println!(
-        "\nThese addresses work in your own network. For devices elsewhere, it needs a public address with https."
-    );
+    let reach = match address.ip().is_loopback() {
+        true => {
+            "This address works only on this computer. For other devices, leave out --bind, or put a proxy with https in front."
+        }
+        false => {
+            "These addresses work in your own network. For devices elsewhere, it needs a public address with https."
+        }
+    };
+    println!("\n{reach}");
     println!("See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md");
     println!("\nPress Ctrl-C to stop.");
     let routes = http::introducer_routes(trust_proxy);
