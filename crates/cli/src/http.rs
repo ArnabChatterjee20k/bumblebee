@@ -499,7 +499,11 @@ impl Server {
         work: impl FnOnce(&Arc<Self>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let server = self.clone();
-        tokio::task::spawn_blocking(move || work(&server))
+        let work = move || {
+            server.store.reopen_if_replaced()?;
+            work(&server)
+        };
+        tokio::task::spawn_blocking(work)
             .await
             .unwrap_or_else(|panic| Err(std::io::Error::other(panic).into()))
     }
