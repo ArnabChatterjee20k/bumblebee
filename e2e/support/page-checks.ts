@@ -31,6 +31,7 @@ export async function watchPage(
     problems.push(`Console error: ${text}`);
   });
   await page.addInitScript(controlDirectBytes);
+  await page.addInitScript(scrollAtOnce);
   await page.addInitScript(reportSidewaysScrolling);
 }
 
@@ -87,4 +88,14 @@ function reportSidewaysScrolling(): void {
     planned = true;
     requestAnimationFrame(look);
   }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+}
+
+/**
+ * Playwright scrolls before it clicks again on something that did not take a click yet. Smoothly,
+ * the button would still be moving, and the click would end next to it.
+ */
+function scrollAtOnce(): void {
+  addEventListener("DOMContentLoaded", () => {
+    document.documentElement.style.scrollBehavior = "auto";
+  });
 }

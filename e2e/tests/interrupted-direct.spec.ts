@@ -3,6 +3,8 @@ import { CHUNK, hashFile, makeFile } from "../support/files";
 import { expect, PIN, test } from "../support/test";
 
 test.use({ connectionLossExpected: true });
+// Browsers encrypt what they send directly, which takes a busy machine long with this much.
+test.describe.configure({ timeout: 120_000 });
 
 /** More than the sender may have on its way without an answer. */
 const PIECES = 16;

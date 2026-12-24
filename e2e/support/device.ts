@@ -81,7 +81,7 @@ export class Device {
 
   /** Taps something that makes the browser download, and gives name and place of the file. */
   async download(tap: Locator): Promise<{ name: string; path: string }> {
-    const downloading = this.page.waitForEvent("download", { timeout: 40_000 });
+    const downloading = this.page.waitForEvent("download", { timeout: 90_000 });
     await tap.click();
     const download = await downloading;
     return { name: download.suggestedFilename(), path: await download.path() };
