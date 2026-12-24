@@ -9,7 +9,7 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
-import { downloadsPlace } from "./device-name";
+import { afterDownload, keepHint, mayAskToKeep } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
@@ -354,7 +354,7 @@ export function ReadyCard(props: {
       label={transfer.label}
       files={transfer.files}
       size={transfer.size}
-      status={null}
+      status={keepHint(transfer)}
       progress={null}
     >
       <div class="actions">
@@ -382,11 +382,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
     if (unsaved) return unsaved;
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
     if (!downloaded) return "Ready to download";
-    const place = `In ${downloadsPlace()}`;
-    // The browser does not tell the page when it is done.
-    return transfer.files === 1
-      ? `${place} once it’s downloaded`
-      : `${place} as “${transfer.label}.zip” once it’s downloaded`;
+    return afterDownload(transfer);
   };
   return (
     <TransferCard
@@ -484,6 +480,9 @@ function FileList({ transfer }: { transfer: Transfer }) {
     <details class="files" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show {formatFiles(transfer.files)}</summary>
       {problem && <p class="error">{problem}</p>}
+      {files?.some(({ path }) => mayAskToKeep(path)) && (
+        <p>If the browser asks about one of these files, choose “Keep”.</p>
+      )}
       <ul>
         {files?.slice(0, shown).map(({ index, path, size, complete }) => (
           <li key={index}>
