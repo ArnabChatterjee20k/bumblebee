@@ -47,3 +47,24 @@ test("nobody is chosen when a phone joins", async ({ pc, phone }) => {
   await expect(pc.page.getByRole("radio", { checked: true })).toHaveCount(0);
   await expect(phone.page.getByRole("radio", { name: COMPUTER })).toBeChecked();
 });
+
+test("two new phones with the same made-up name get different ones", async ({
+  server,
+  newDevice,
+}) => {
+  const names: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const { page } = await newDevice("phone", "");
+    await page.addInitScript(() => {
+      if (!localStorage.getItem("bumblebee.name"))
+        localStorage.setItem("bumblebee.name", "Android phone (Aster)");
+    });
+    await page.goto(server.joinLink);
+    const own = page.getByText("Others see this device as").getByRole("strong");
+    await expect(own).toBeVisible();
+    if (i > 0) await expect(own).not.toContainText("Aster");
+    names.push(await own.innerText());
+  }
+  expect(names[0]).toBe("Android phone (Aster)");
+  expect(new Set(names).size).toBe(3);
+});

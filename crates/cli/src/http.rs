@@ -36,12 +36,14 @@ use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::{Coverage, Download};
 use crate::error::ApiError;
-use crate::event::{self, Event};
+use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
 use crate::zip::{Zip, ZipReader};
-use crate::{network, web};
+use crate::{network, reachable, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
+/// An upload that got nothing for this long is not waited for. A locked phone may still go on.
+const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
@@ -126,11 +128,16 @@ pub struct Server {
     access: Mutex<Access>,
     owner_token: String,
     wrong_pins: Attempts,
+    reachable_questions: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
+    /// When each upload began or last got something, in this run.
+    last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     /// How much of what each device has downloaded, until it has all of it.
     downloads: Mutex<HashMap<DownloadKey, Coverage>>,
+    /// Every running download holds a copy.
+    open_downloads: Arc<()>,
     /// Transfers that arrived during this run. Each is announced once.
     arrived: Mutex<HashSet<String>>,
     events: broadcast::Sender<Event>,
@@ -181,9 +188,12 @@ impl Server {
             access: Mutex::new(Access::new(pin)),
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
+            reachable_questions: Attempts::new(10, 30),
             last_seen: Mutex::default(),
+            last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
+            open_downloads: Arc::default(),
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
             introductions: Introductions::new(true),
@@ -242,7 +252,7 @@ impl Server {
 
     /// Stops offering files. Running downloads go on.
     pub fn withdraw(&self, offer: &Offer) {
-        // Someone may have removed it on the page already.
+        // Someone may have removed it on the page already, which was announced then.
         if self.remove_transfer(&offer.id).is_ok() {
             self.announce(Event::Withdrawn {
                 what: offer.to_string(),
@@ -250,10 +260,52 @@ impl Server {
         }
     }
 
+    /// Whether a device is downloading, or in the middle of sending something.
+    pub fn is_busy(&self) -> bool {
+        if Arc::strong_count(&self.open_downloads) > 1 {
+            return true;
+        }
+        // That its sender was seen says nothing: an open page always asks for news.
+        let is_arriving = |id: &str| {
+            let last = lock(&self.last_received).get(id).copied();
+            last.is_some_and(|at| at.elapsed() < QUIET)
+        };
+        let transfers = self.store.transfers().unwrap_or_default();
+        transfers.iter().any(|t| !t.complete && is_arriving(&t.id))
+    }
+
+    /// What devices began to send during this run and is not complete, in words.
+    pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
+        let devices = self.store.devices()?;
+        let began = |id: &str| lock(&self.last_received).contains_key(id);
+        let transfers = self.store.transfers()?.into_iter();
+        let unfinished = transfers.filter(|t| !t.complete && began(&t.id));
+        Ok(unfinished
+            .map(|t| {
+                let sender = devices.iter().find(|d| Some(&d.id) == t.sender.as_ref());
+                let sender = tidy(sender.map_or("a removed device", |device| &device.name));
+                let percent = u128::from(t.received) * 100 / u128::from(t.size.max(1));
+                format!(
+                    "{} from {sender} is not complete, {percent}% is here. To go on, start bumblebee with the same folder again and open its page on {sender}",
+                    tidy(&t.label)
+                )
+            })
+            .collect())
+    }
+
+    /// Everything this computer offers right now.
+    pub fn offered(&self) -> bumblebee_core::Result<Vec<String>> {
+        let transfers = self.store.transfers()?.into_iter();
+        let ours = transfers.filter(|transfer| transfer.sender.is_none());
+        Ok(ours
+            .map(|t| format!("{} ({})", t.label, count(t.files)))
+            .collect())
+    }
+
     fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
         self.store.remove_transfer(id)?;
         lock(&self.zips).remove(id);
-        lock(&self.downloads).retain(|key, _| key.transfer != id);
+        lock(&self.last_received).remove(id);
         Ok(())
     }
 
@@ -326,7 +378,9 @@ impl Server {
             etag: download.etag.clone(),
         };
         let (server, size) = (self.clone(), download.size);
+        let running = self.open_downloads.clone();
         Ok(download.respond(request, open, move |sent| {
+            let _ = &running;
             server.note_download(&key, size, sent, &device.name, &what);
         })?)
     }
@@ -370,6 +424,7 @@ impl Server {
             .route("/api/settings", get(settings).put(change_settings))
             .route("/api/devices/{id}", delete(remove_device))
             .route("/api/introduce", get(introduce_paired))
+            .route("/api/reachable", post(reachable))
             .with_state(self);
         with_web_app(api.layer(host_check))
     }
@@ -741,6 +796,7 @@ async fn begin(
             }
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
+            lock(&s.last_received).insert(transfer.id.clone(), Instant::now());
             if transfer.complete {
                 let _ = s.announce_arrival(&me, &transfer.id);
             }
@@ -780,6 +836,7 @@ async fn receive(
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
             }
             s.store.receive(&id, &chunk::decode(&body.0)?)?;
+            lock(&s.last_received).insert(id.clone(), Instant::now());
             if !transfer.complete {
                 // It has been stored, whatever goes wrong with telling about it.
                 let _ = s.announce_arrival(&me, &id);
@@ -807,6 +864,12 @@ async fn remove_transfer(
                 });
             }
             s.remove_transfer(&id)?;
+            if transfer.sender.is_none() {
+                s.announce(Event::Removed {
+                    transfer: id,
+                    what: transfer.label,
+                });
+            }
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -902,6 +965,30 @@ async fn zip(
             s.send(me, id, download, transfer.label, &headers, open)
         })
         .await
+}
+
+#[derive(Deserialize)]
+struct ReachableRequest {
+    address: String,
+}
+
+/// Whether another computer runs bumblebee. The page can't find that out itself.
+async fn reachable(
+    State(server): State<Arc<Server>>,
+    _: Paired,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    body: Body,
+) -> Result<Json<Value>> {
+    let request: ReachableRequest = body.json()?;
+    let address = reachable::parse(&request.address).ok_or_else(|| {
+        ApiError::Invalid("Only addresses like http://192.168.1.5:7878 can be checked.".into())
+    })?;
+    // Every question counts, whatever the answer.
+    server
+        .reachable_questions
+        .limit(from.ip(), || None::<()>)
+        .map_err(|retry_after| ApiError::TooManyAttempts { retry_after })?;
+    Ok(Json(json!({"answers": reachable::answers(address).await})))
 }
 
 async fn settings(State(server): State<Arc<Server>>, _: Owner) -> Result<Json<Value>> {

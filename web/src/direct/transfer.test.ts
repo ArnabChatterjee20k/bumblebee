@@ -757,8 +757,28 @@ test("a transfer never ends well when stored chunks are gone", async () => {
   await receiving.accept();
   await reaches(receiving, "failed");
   expect(receiving.snapshot.message).toMatch(/Send the same files again/);
-  await reaches(sending, "cancelled");
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/Pixel can’t store/);
   expect(downloads).toEqual([]);
+});
+
+test("when the browser deleted what was stored, the transfer ends at once and leaves nothing", async () => {
+  const sending = await makeSending([file("a", noise(20 * CHUNK_SIZE))]);
+  const { receiving } = await connect(sending);
+  const put = store.putChunks.bind(store);
+  let writes = 0;
+  store.putChunks = async (...args) => {
+    await put(...args);
+    const record = await store.transfer(receiving.id);
+    if (writes++ === 0 && record) await store.forget(receiving.id, record.owner);
+  };
+  await receiving.accept();
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/This device can’t store/);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/Pixel can’t store/);
+  expect(writes).toBe(1);
+  expect((await store.arrived(receiving.id)).chunks.size).toBe(0);
 });
 
 async function acceptWithBrokenDisk(errorName: string) {

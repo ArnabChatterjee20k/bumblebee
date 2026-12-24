@@ -14,7 +14,7 @@ import {
 import { randomId } from "./random";
 import { cleanPath, FolderSaver, FreeNames, removeUnfinished, whileSaving } from "./save";
 import { prove, Session } from "./session";
-import type { SavedFile, Store, TransferRecord } from "./store";
+import { type SavedFile, StorageError, type Store, type TransferRecord } from "./store";
 import { TryGuard } from "./try-guard";
 
 const PARALLEL_SAVES = 4;
@@ -310,7 +310,10 @@ export class Receiving extends Session {
   private async arrivedFile(file: number): Promise<Blob> {
     const content = await this.store.file(this.id, file);
     if (content.size !== this.files[file]?.size) {
-      throw new Error("Part of what arrived is gone from this browser. Send the same files again.");
+      throw new StorageError(
+        null,
+        "Part of what arrived is gone from this browser. Send the same files again.",
+      );
     }
     return content;
   }
