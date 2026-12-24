@@ -260,7 +260,7 @@ test("the copy of a finished download is in the list after a reload", async ({
   await phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "note.txt", 2000));
   await otherPhone.accept("note.txt");
-  await expect(phone.transfer("note.txt")).toContainText("has it");
+  await expect(phone.transfer("note.txt")).toContainText("Everything arrived at Ravi’s phone");
   await otherPhone.page.reload();
   const copy = otherPhone.transfer("note.txt");
   await expect(copy).toContainText("This browser still has a copy of 2.0 KB");

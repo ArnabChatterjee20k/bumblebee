@@ -141,16 +141,10 @@ export class Receiving extends Session {
     await this.finishing;
   }
 
-  /** The browser keeps the space of a download until the page lets go of it. */
-  release(): void {
-    this.releaseDownload();
-    this.releaseDownload = () => {};
-  }
-
   /** Pieces that another tab still counts on stay. */
   async dismiss(isBusyElsewhere: (owner: string) => Promise<boolean>): Promise<void> {
     await this.stop();
-    this.release();
+    this.releaseDownload();
     const earlier = await this.earlier;
     if (earlier && !(await isBusyElsewhere(earlier.owner))) {
       await this.store.forget(this.id, earlier.owner);
