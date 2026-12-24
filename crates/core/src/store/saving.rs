@@ -474,7 +474,7 @@ impl Store {
 
     /// What keeps every file from being saved, as long as it does: `SaveFolderMissing` or
     /// `SaveFolderLocked`, or `DiskFull` until another piece fits. Only looks after something could
-    /// not be saved.
+    /// not be saved, or `look_for_folder` missed it.
     pub fn save_problem(&self) -> Option<Error> {
         if !self.save_failed.load(Relaxed) {
             return None;
@@ -487,8 +487,22 @@ impl Store {
         problem
     }
 
+    /// `SaveFolderMissing` when it is not there. Writes nothing and reads no file, so it does not
+    /// keep a disk awake, but it can take long with a drive on the network.
+    pub fn look_for_folder(&self) -> Option<Error> {
+        if self.incoming().is_dir() {
+            return None;
+        }
+        self.save_failed.store(true, Relaxed);
+        Some(Error::SaveFolderMissing(self.save_folder_name()))
+    }
+
+    fn incoming(&self) -> PathBuf {
+        self.state_dir.join("incoming")
+    }
+
     pub(super) fn folder_problem(&self) -> Option<Error> {
-        let incoming = self.state_dir.join("incoming");
+        let incoming = self.incoming();
         if !incoming.is_dir() {
             return Some(Error::SaveFolderMissing(self.save_folder_name()));
         }

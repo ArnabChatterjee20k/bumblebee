@@ -62,7 +62,8 @@ its unfinished data is deleted first. For transfers without any, the server keep
 **A drive can come back.** When the save folder is on a drive that was unplugged, the server still has the files of the old
 connection open, and could go on writing its records there without noticing. So before each request it tries to lock the
 lock file in the folder. That works only if it is not the one it holds, which means that the drive was plugged in again,
-and then it opens the records there.
+and then it opens the records there. A thread of its own looks every 3 seconds
+whether the folder is there, so that the owner hears it while nobody sends. It only looks and writes nothing, to let a disk sleep.
 
 **The receiving browser keeps pieces in IndexedDB.** In direct mode there is no server that could remember them. IndexedDB was
 chosen over the newer private file system because it works on plain http, which is what a phone uses to open
