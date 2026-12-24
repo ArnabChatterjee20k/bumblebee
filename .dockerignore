@@ -4,6 +4,9 @@
 !package.json
 !package-lock.json
 !crates
+!about.toml
+!LICENSE
+!scripts
 !web
 !e2e/package.json
 **/node_modules
