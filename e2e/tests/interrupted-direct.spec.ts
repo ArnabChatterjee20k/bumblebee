@@ -3,6 +3,8 @@ import { CHUNK, hashFile, makeFile } from "../support/files";
 import { expect, PIN, test } from "../support/test";
 
 test.use({ connectionLossExpected: true });
+// Browsers encrypt what they send directly, which takes a busy machine long with this much.
+test.describe.configure({ timeout: 120_000 });
 
 /** More than the sender may have on its way before it is stored. */
 const PIECES = 16;
@@ -19,7 +21,7 @@ async function sendPart(from: Device, to: Device, film: string): Promise<void> {
   await from.sendTo(to.name, "Directly");
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
-  await expect.poll(() => to.progress(FILM)).toBe(ARRIVED_PERCENT);
+  await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(ARRIVED_PERCENT);
 }
 
 test("either side can pause a direct transfer", async ({ phone, otherPhone, scratch }) => {
@@ -153,6 +155,83 @@ test("after a reload, unfinished files are not offered to someone else with the 
   await expect(again).toHaveCount(0);
 });
 
+test("unfinished files are not offered to a namesake before the computer says who it is", async ({
+  phone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  const maria = await newDevice("phone", "Maria");
+  await maria.pair(server.address, PIN);
+  await sendPart(phone, maria, await makeFile(scratch, FILM, SIZE));
+  await phone.page.reload();
+  const again = phone.page.getByRole("button", { name: "Choose the same files" });
+  await expect(again).toBeVisible();
+  await maria.leave();
+  await expect(again).toHaveCount(0);
+
+  await phone.page.evaluate(() => {
+    const look = () => {
+      if (document.body.textContent.includes("Choose the same files")) document.title = "offered";
+    };
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true });
+  });
+  // The introduction is faster than the computer's answer. Here it surely is.
+  await phone.page.route("**/api/state", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.continue().catch(() => {});
+  });
+  const other = await newDevice("computer", "Maria");
+  await other.pair(server.address, PIN);
+  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(3);
+  await expect(again).toHaveCount(0);
+  await expect(phone.page).not.toHaveTitle("offered");
+
+  // Nor when the computer can't be asked.
+  await other.leave();
+  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(2);
+  await phone.page.unroute("**/api/state");
+  await phone.page.route("**/api/state", (route) => route.abort());
+  await expect(phone.page.getByText(/Can’t reach/)).toBeVisible();
+  await other.page.goBack();
+  await other.isReady();
+  await phone.page.waitForTimeout(1000);
+  await expect(again).toHaveCount(0);
+  await expect(phone.page).not.toHaveTitle("offered");
+});
+
+test("a device that comes back while the computer is away can be chosen by hand", async ({
+  phone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  const maria = await newDevice("phone", "Maria");
+  await maria.pair(server.address, PIN);
+  const film = await makeFile(scratch, FILM, SIZE);
+  await sendPart(phone, maria, film);
+  await phone.page.reload();
+  const sent = phone.transfer(FILM);
+  await expect(sent.getByRole("button", { name: "Choose the same files" })).toBeVisible();
+  await maria.leave();
+  await expect(sent).toContainText("open bumblebee on Maria too");
+  await phone.page.route("**/api/state", (route) => route.abort());
+  await expect(phone.page.getByText(/Can’t reach/)).toBeVisible();
+  await maria.page.goBack();
+  await maria.isReady();
+  await expect(sent).toContainText(
+    "To continue, choose Maria and “Directly” under “Send to”, then choose the same files again.",
+  );
+  await phone.sendTo("Maria", "Directly");
+  await phone.chooseFiles(film);
+  await maria.accept(FILM);
+  await expect(sent).toHaveCount(1);
+  await expect(sent).toContainText("Maria has it");
+  await phone.page.unroute("**/api/state");
+  await expect(phone.page.getByText(/Can’t reach/)).toHaveCount(0);
+  await expect(sent).toHaveCount(1);
+});
+
 test("without a computer that knows the devices, the person says who goes on receiving", async ({
   start,
   newDevice,
@@ -176,7 +255,7 @@ test("without a computer that knows the devices, the person says who goes on rec
   await from.sendTo(to.name);
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
-  await expect.poll(() => to.progress(FILM)).toBe(ARRIVED_PERCENT);
+  await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(ARRIVED_PERCENT);
   await from.page.reload();
   const sent = from.transfer(FILM);
   await expect(sent).toContainText(
