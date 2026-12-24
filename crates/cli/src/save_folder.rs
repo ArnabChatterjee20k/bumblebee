@@ -6,6 +6,9 @@ use std::{env, fs};
 
 use anyhow::{Context, bail};
 
+/// The file that holds the last folder.
+const MEMORY: &str = "save-folder";
+
 /// How to talk to the person at the terminal.
 pub struct Terminal<'a> {
     pub input: &'a mut dyn BufRead,
@@ -117,21 +120,14 @@ pub fn explain(folder: &Path, error: &io::Error) -> String {
 }
 
 pub fn remembered() -> Option<PathBuf> {
-    let folder = fs::read_to_string(memory()?).ok()?;
+    let folder = fs::read_to_string(settings()?.join(MEMORY)).ok()?;
     Some(folder.trim_end_matches('\n').into()).filter(|folder: &PathBuf| folder.is_absolute())
 }
 
 pub fn remember(folder: &Path) -> io::Result<()> {
-    let memory = memory().ok_or(io::ErrorKind::NotFound)?;
-    if let Some(parent) = memory.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(memory, format!("{}\n", folder.display()))
-}
-
-/// The file that holds the last folder.
-fn memory() -> Option<PathBuf> {
-    Some(settings()?.join("save-folder"))
+    let config = settings().ok_or(io::ErrorKind::NotFound)?;
+    fs::create_dir_all(&config)?;
+    fs::write(config.join(MEMORY), format!("{}\n", folder.display()))
 }
 
 /// Where bumblebee keeps what belongs to the person and not to one save folder.
