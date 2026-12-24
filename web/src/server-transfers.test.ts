@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import type { ServerState, Transfer } from "./api";
 import { howChosen } from "./files";
-import { aboutRemoving, sameNames } from "./server-transfers";
+import { aboutRemoving, sameNames, uploadStatus } from "./server-transfers";
+import type { Upload } from "./upload";
 
 const chosen = (...paths: string[]) => howChosen(paths.map((path) => ({ path })));
 
@@ -41,5 +42,23 @@ test("before removing it is clear whose files are deleted, and where", () => {
   );
   expect(about("phone").explanation).toBe(
     "Deletes the copy on office-pc. What was downloaded stays.",
+  );
+});
+
+test("what was saved on the computer says where it is, and its name when it got another one", () => {
+  const saved = (savedAs: string | null, saveDir: string | null) => {
+    const transfer = { id: "t", label: "report.txt", problems: 0, savedAs } as Transfer;
+    const state = { computer: "office-pc", saveFolder: "Received", transfers: [transfer] };
+    const upload = { status: "done", recipient: { kind: "computer" }, transfer };
+    return uploadStatus(upload as Upload, state as unknown as ServerState, saveDir);
+  };
+  expect(saved(null, null)).toBe("Saved on office-pc, in the folder “Received”");
+  expect(saved("report.txt", null)).toBe("Saved on office-pc, in the folder “Received”");
+  expect(saved("report (1).txt", null)).toBe(
+    "Saved on office-pc as “report (1).txt”, in the folder “Received”",
+  );
+  expect(saved(null, "/home/pat/Received")).toBe("Saved in /home/pat/Received on office-pc");
+  expect(saved("report (1).txt", "/home/pat/Received")).toBe(
+    "Saved as “report (1).txt” in /home/pat/Received on office-pc",
   );
 });
