@@ -5,7 +5,7 @@ use std::net::TcpStream;
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::support::{Device, Server, computer, everyone, folder};
 
@@ -212,4 +212,44 @@ async fn a_device_removed_while_it_sends_is_told_so() {
     sending.read_to_string(&mut answer).unwrap();
     // A 404 would only say that the transfer is gone.
     assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+}
+
+/// Only the list of files and their pieces are large.
+#[tokio::test]
+async fn small_requests_have_a_small_limit() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let owner = server.owner().await;
+    let long = |length: usize| "a".repeat(length);
+    let pairing = |name: String| json!({"name": name, "join": server.join_token});
+    let too_long = [
+        server
+            .stranger()
+            .post("/api/pair", pairing(long(16_400)))
+            .await,
+        owner.put("/api/me", json!({"name": long(16_400)})).await,
+        owner
+            .put("/api/settings", json!({"pin": long(16_400)}))
+            .await,
+        owner
+            .post("/api/reachable", json!({"address": long(16_400)}))
+            .await,
+    ];
+    for answer in too_long {
+        assert_eq!(answer.status(), 400);
+        let answer: Value = answer.json().await.unwrap();
+        assert_eq!(answer["code"], "invalid");
+        let sentence = "That is too much for one request. Send less at once.";
+        assert_eq!(answer["message"], sentence);
+    }
+    let answer = server
+        .stranger()
+        .post("/api/pair", pairing(long(16_000)))
+        .await;
+    assert_eq!(answer.status(), 200);
+
+    let names: Vec<String> = (0..500).map(|i| format!("{i}{}", long(100))).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|name| (&**name, &b"1"[..])).collect();
+    let begun = owner.begin(computer(), &files).await;
+    assert_eq!(begun["transfer"]["files"], 500);
 }
