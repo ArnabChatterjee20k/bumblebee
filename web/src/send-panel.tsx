@@ -38,8 +38,12 @@ function awayText({ target }: Choice, removed: boolean): string {
   return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
 
-export function SendPanel(props: { session: Session | null; direct: Direct }) {
-  const { session, direct } = props;
+export function SendPanel(props: {
+  session: Session | null;
+  direct: Direct;
+  onSendDirectly: (peerId: string, files: OutgoingFile[]) => Promise<void>;
+}) {
+  const { session, direct, onSendDirectly } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
   const [earlier] = useState(earlierChoice);
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
@@ -108,7 +112,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
     if (!ready) {
       setProblem(`Nothing was sent. When ${target.name} is back, choose the files again.`);
     } else if (isDirect && target.peerId) {
-      await direct.send(target.peerId, files).catch((error) => setProblem(errorText(error)));
+      await onSendDirectly(target.peerId, files).catch((error) => setProblem(errorText(error)));
     } else if (!isDirect && target.recipient) {
       session?.send(target.recipient, files);
     }
