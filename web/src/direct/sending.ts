@@ -7,6 +7,7 @@ import {
   checkMissing,
   missingBytes,
   ProtocolError,
+  type Reason,
   type ReconnectKey,
 } from "./messages";
 import { randomId } from "./random";
@@ -115,7 +116,8 @@ export class Sending extends Session {
       case "cancel":
         // An earlier version of the page does this when it has ended the earlier try.
         if (!this.accepted) this.forget(this.earlierKey);
-        this.end("cancelled");
+        if (message.reason) this.end("failed", REASON_TEXT[message.reason](this.peer.name));
+        else this.end("cancelled");
         break;
       case "pause":
       case "resume":
@@ -181,6 +183,12 @@ export class Sending extends Session {
     await this.chunks.run();
   }
 }
+
+const REASON_TEXT: Record<Reason, (name: string) => string> = {
+  full: (name) => `${name} is out of space. Free some up there and send the same files again.`,
+  storage: (name) =>
+    `${name} can’t store anything right now. Its disk may be full: free some up there and send the same files again.`,
+};
 
 const notKnown = (name: string) =>
   `Still looking for ${name}. If it doesn't come back, reload the page there.`;

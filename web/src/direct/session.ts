@@ -2,7 +2,8 @@ import { type FileMeta, hashText } from "../chunk";
 import { SpeedMeter } from "../speed";
 import type { DirectStatus, DirectTransfer } from "./index";
 import type { ControlStream } from "./link";
-import type { Control } from "./messages";
+import type { Control, Reason } from "./messages";
+import { StorageError } from "./store";
 
 type Stage = Exclude<DirectStatus, "paused">;
 export type End = "done" | "declined" | "cancelled" | "failed";
@@ -15,6 +16,8 @@ export abstract class Session {
   protected transferred = 0;
   protected message: string | null = null;
   protected paused = false;
+  /** What the other device should hear about the end. */
+  protected reason: Reason | undefined;
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
   private checkNumber: string | null = null;
@@ -85,8 +88,14 @@ export abstract class Session {
 
   fail(error: unknown): void {
     if (this.ended) return;
-    this.control?.send({ type: "cancel" });
+    if (error instanceof Error && error.name === "QuotaExceededError") this.reason = "full";
+    if (isStorageError(error)) this.reason = "storage";
+    this.control?.send(this.goodbye);
     this.end("failed", explain(error));
+  }
+
+  protected get goodbye(): Control {
+    return { type: "cancel", reason: this.reason };
   }
 
   protected abstract handle(message: Control): void;
@@ -144,14 +153,23 @@ export function prove(secret: string, role: "sender" | "receiver", control: Cont
   return hashText(`${secret}:${role}:${control.link.binding}`);
 }
 
+/** What was stored can't be read when the browser deleted it, which it does on a full disk. */
+const isStorageError = (error: unknown) =>
+  error instanceof StorageError || (error instanceof Error && error.name === "NotReadableError");
+
 function explain(error: unknown): string {
   if (!(error instanceof Error)) return "Something went wrong.";
   switch (error.name) {
     case "QuotaExceededError":
-      return "This device is out of space. Free some up and send the same files again: what has arrived is kept.";
+      return "This device is out of space. Free some up and send the same files again.";
     case "NotAllowedError":
       return "The browser no longer allows saving to that folder. Send the same files again to continue.";
+    case "NotReadableError":
+      return new StorageError().message;
     default:
+      if (error instanceof DOMException) {
+        return "The browser could not finish this. Send the same files again.";
+      }
       return error.message || "Something went wrong.";
   }
 }
