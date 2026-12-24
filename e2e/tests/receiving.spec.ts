@@ -35,7 +35,8 @@ test("a downloaded file moves down and says where it is, also after a reload", a
   await phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(photos);
   const top = forYou(otherPhone);
-  const keep = "If the browser asks about “a.jpg and 1 more.zip”, choose “Keep”.";
+  const keep =
+    "If the browser asks about “a.jpg and 1 more.zip”, choose “Keep”, “Download” or “Download anyway”.";
   await expect(top).toContainText(keep);
   await otherPhone.download(top.getByRole("link", { name: "Download all (.zip)" }));
   await expect(top).toHaveCount(0);
@@ -58,17 +59,18 @@ test("the list of files says what to choose when the browser asks about one", as
   scratch,
 }) => {
   await phone.sendTo(otherPhone.name, "Through a computer");
-  const hint = "If the browser asks about one of these files, choose “Keep”.";
+  const hint = (answer: string) =>
+    `If the browser asks about one of these files, choose ${answer}.`;
   await phone.chooseFiles(await makeFiles(scratch, { "b.jpg": 10, "report.docx": 10 }));
   const top = forYou(otherPhone);
   await top.getByText("Show 2 files").click();
-  await expect(top.getByText(hint)).toBeVisible();
+  await expect(top.getByText(hint("“Keep”, “Download” or “Download anyway”"))).toBeVisible();
   await top.getByRole("button", { name: "Not now" }).click();
-  // Pictures pass without a question.
+  // Chrome only asks about pictures when the name is there already.
   await phone.chooseFiles(await makeFiles(scratch, { "c.jpg": 10, "d.jpg": 10 }));
   await top.getByText("Show 2 files").click();
   await expect(top.getByText("d.jpg")).toBeVisible();
-  await expect(top.getByText(hint)).toHaveCount(0);
+  await expect(top.getByText(hint("“Download”"))).toBeVisible();
 });
 
 test("the page does not move under a finger, and a bar says what is there", async ({

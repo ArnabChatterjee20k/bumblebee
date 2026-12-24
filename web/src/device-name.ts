@@ -65,15 +65,26 @@ export function downloadsPlace(
 const MEDIA =
   /\.(jpe?g|png|gif|webp|avif|heic|mp4|m4v|mov|webm|mkv|3gp|mp3|m4a|aac|ogg|opus|wav|flac)$/i;
 
+const asksAboutNames = (userAgent = navigator.userAgent): boolean =>
+  /Android/.test(userAgent) && /Chrome\//.test(userAgent);
+
 /**
- * Over http, Chrome and its relatives hold many downloads back until the person chooses "Keep".
- * The page can't see whether they ask, or what the answer was.
+ * What to choose when the browser asks about files with these names, or null when it won't ask.
+ * Over http, Chrome and its relatives hold many downloads back. On Android they also ask when the
+ * name is there already, and once more about apps. The page sees neither question nor answer.
  */
-export const mayAskToKeep = (
-  name: string,
+export function rightAnswer(
+  names: string[],
   userAgent = navigator.userAgent,
   isSecure = globalThis.isSecureContext,
-): boolean => !isSecure && /Chrome\//.test(userAgent) && !MEDIA.test(name);
+): string | null {
+  const isHeldBack =
+    !isSecure && /Chrome\//.test(userAgent) && names.some((name) => !MEDIA.test(name));
+  if (asksAboutNames(userAgent)) {
+    return isHeldBack ? "“Keep”, “Download” or “Download anyway”" : "“Download”";
+  }
+  return isHeldBack ? "“Keep”" : null;
+}
 
 /** What was handed to the browser's downloads: one file, or a zip of several. */
 interface Downloaded {
@@ -85,18 +96,19 @@ const zipName = ({ label }: Downloaded) => `${label.replace(/[/\\]/g, "_")}.zip`
 // The one file in a folder has the name of the folder here.
 const called = (download: Downloaded) => (download.files === 1 ? "it" : `“${zipName(download)}”`);
 
-/** What to do when the browser holds the file back, or null when it won't. */
-export const keepHint = (download: Downloaded): string | null =>
-  mayAskToKeep(download.files === 1 ? download.label : zipName(download))
-    ? `If the browser asks about ${called(download)}, choose “Keep”.`
-    : null;
+/** What to do when the browser asks about the download, or null when it won't. */
+export function keepHint(download: Downloaded): string | null {
+  const answer = rightAnswer([download.files === 1 ? download.label : zipName(download)]);
+  return answer && `If the browser asks about ${called(download)}, choose ${answer}.`;
+}
 
 /** For after the download began. The page can't tell whether it ended, or whether it is kept. */
 export function afterDownload(download: Downloaded): string {
   const hint = keepHint(download);
   const place = downloadsPlace();
+  const renamed = asksAboutNames() ? " There may be a number after its name." : "";
   return hint
-    ? `${hint} Then look for it in ${place}.`
+    ? `${hint} Then look for it in ${place}.${renamed}`
     : `Look for ${called(download)} in ${place}.`;
 }
 
