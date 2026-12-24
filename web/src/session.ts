@@ -12,6 +12,7 @@ import { freeName, saveName } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { Observable } from "./observable";
 import { OtherTabs, type Sending } from "./other-tabs";
+import { type Stopped, updateStopped } from "./stopped";
 import { Upload } from "./upload";
 
 const POLL_MS = 1500;
@@ -22,6 +23,8 @@ const HIDDEN_POLL_MS = 5000;
 export class Session extends Observable {
   state: ServerState | null = null;
   uploads: Upload[] = [];
+  /** On its way to this device, but gone before it was complete. */
+  stopped: Stopped[] = [];
   signedOut = false;
   reachable = true;
   /** When the computer was asked for the state above. */
@@ -29,6 +32,7 @@ export class Session extends Observable {
 
   private timer: ReturnType<typeof setTimeout> | undefined;
   private refreshes = 0;
+  private readonly removedHere = new Set<string>();
   private otherTabs: OtherTabs | null = null;
 
   start(): void {
@@ -92,6 +96,19 @@ export class Session extends Observable {
     this.changed();
   }
 
+  /** Stops or removes something that came to this device. */
+  async removeReceived(id: string): Promise<void> {
+    await deleteTransfer(id);
+    this.removedHere.add(id);
+    this.dismissStopped(id);
+    await this.refresh();
+  }
+
+  dismissStopped(id: string): void {
+    this.stopped = this.stopped.filter(({ transfer }) => transfer.id !== id);
+    this.changed();
+  }
+
   /** Another tab of this browser has the files of this transfer and goes on with it. */
   otherTabSending(transfer: string): Sending | undefined {
     return this.otherTabs?.find(transfer);
@@ -105,6 +122,7 @@ export class Session extends Observable {
     try {
       const state = await getState();
       if (refresh !== this.refreshes) return;
+      this.stopped = updateStopped(this.stopped, this.state, state, this.removedHere);
       this.state = state;
       this.stateAskedAt = askedAt;
       this.reachable = true;

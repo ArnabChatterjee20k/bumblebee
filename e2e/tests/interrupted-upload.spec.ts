@@ -2,7 +2,6 @@ import { once } from "node:events";
 import { rename } from "node:fs/promises";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
-
 import { networkAddress } from "../support/bumblebee";
 import { countStored } from "../support/device";
 
@@ -75,6 +74,52 @@ test("the computer says when a transfer stands still, and why", async ({ pc, pho
   await sent.getByRole("button", { name: "Pause" }).click();
   await phone.leave();
   await expect(card).toContainText(`${phone.name} is not here right now.`, { timeout: 40_000 });
+});
+
+test("who was receiving reads that it was stopped, by a cancel or by a removed device", async ({
+  pc,
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  await phone.slowDown(SLOW);
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(film);
+  const card = otherPhone.transfer("film.mp4");
+  await expect(card).toContainText("On its way…");
+  await phone.transfer("film.mp4").getByRole("button", { name: "Cancel" }).click();
+  await phone.page.getByRole("button", { name: "Stop sending?" }).click();
+  await expect(card).toContainText(
+    `Stopped before all of it arrived. If you still want it, ask ${phone.name} to send it again.`,
+  );
+
+  // The old entry makes room when the same is sent again.
+  await phone.chooseFiles(film);
+  await expect(card).toContainText("On its way…");
+  await expect(card).toHaveCount(1);
+  const row = (await pc.openSettings()).getByRole("listitem", { name: phone.name });
+  await row.getByRole("button", { name: "Forget" }).click();
+  await row.getByRole("button", { name: "Forget it?" }).click();
+  await expect(card).toContainText(`Stopped. ${phone.name} is no longer connected to ${COMPUTER}.`);
+  await card.getByRole("button", { name: "Remove from list" }).click();
+  await expect(card).toHaveCount(0);
+});
+
+test("who stops receiving is not told about it", async ({ phone, otherPhone, scratch }) => {
+  await phone.slowDown(SLOW);
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
+  // Otherwise the next part is refused, and the browser reports that.
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
+  const card = otherPhone.transfer("film.mp4");
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await otherPhone.page.getByRole("button", { name: "Stop receiving?" }).click();
+  await expect(card).toHaveCount(0);
+  // Long enough for the page to ask the computer again.
+  await otherPhone.page.waitForTimeout(3000);
+  await expect(card).toHaveCount(0);
 });
 
 test("after a reload, choosing the same files sends only the rest", async ({

@@ -15,12 +15,14 @@ import {
   arrivingStatus,
   ReadyCard,
   ServerTransferCard,
+  StoppedCard,
   UploadCard,
   uploadStatus,
 } from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
+import { stoppedText } from "./stopped";
 import { listTargets, ownName, type Target } from "./targets";
 import { errorText } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
@@ -248,6 +250,10 @@ function Transfers(props: {
       const label = upload.transfer?.label ?? "";
       spoken.set(upload.key, `${label}: ${uploadStatus(upload, state, saveDir)}`);
     }
+    for (const stopped of session?.stopped ?? []) {
+      const { id, label } = stopped.transfer;
+      spoken.set(id, `${label}: ${stoppedText(stopped, state.computer)}`);
+    }
     for (const transfer of others) {
       const { id, label, complete } = transfer;
       if (transfer.sender === state.me.id) continue;
@@ -290,6 +296,19 @@ function Transfers(props: {
                 session={session}
                 state={state}
                 saveDir={saveDir}
+              />
+            ),
+          })),
+          // With the same key, so that it stays where it was.
+          ...session.stopped.map((stopped) => ({
+            key: stopped.transfer.id,
+            created: stopped.transfer.created,
+            card: (
+              <StoppedCard
+                key={stopped.transfer.id}
+                stopped={stopped}
+                computer={state.computer}
+                onRemove={() => session.dismissStopped(stopped.transfer.id)}
               />
             ),
           })),

@@ -15,6 +15,7 @@ import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { type Stopped, stoppedText } from "./stopped";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
 import { latest, RemoveFromList, UnsavedFiles, unsavedText } from "./unsaved-files";
@@ -374,9 +375,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
   const mayRemove =
     me.owner || (transfer.recipient.kind === "device" && transfer.recipient.id === me.id);
   const remove = () =>
-    deleteTransfer(transfer.id)
-      .then(() => session.refresh())
-      .catch((error) => setProblem(errorText(error)));
+    session.removeReceived(transfer.id).catch((error) => setProblem(errorText(error)));
   const unsaved = unsavedText(transfer, state, saveDir);
   const status = () => {
     if (!transfer.complete) return arrivingStatus(transfer, state);
@@ -419,6 +418,27 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
         )}
       </div>
       {!forComputer && transfer.files > 1 && <FileList transfer={transfer} />}
+    </TransferCard>
+  );
+}
+
+export function StoppedCard(props: { stopped: Stopped; computer: string; onRemove: () => void }) {
+  const { transfer, sender } = props.stopped;
+  return (
+    <TransferCard
+      label={transfer.label}
+      who={`From ${sender}`}
+      files={transfer.files}
+      size={transfer.size}
+      status={stoppedText(props.stopped, props.computer)}
+      problem
+      progress={null}
+    >
+      <div class="actions">
+        <button type="button" class="button quiet" onClick={props.onRemove}>
+          Remove from list
+        </button>
+      </div>
     </TransferCard>
   );
 }
