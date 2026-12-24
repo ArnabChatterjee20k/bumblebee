@@ -341,9 +341,13 @@ impl Server {
 
     fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
         self.store.remove_transfer(id)?;
+        self.forget_progress(id);
+        Ok(())
+    }
+
+    fn forget_progress(&self, id: &str) {
         lock(&self.zips).remove(id);
         lock(&self.last_received).remove(id);
-        Ok(())
     }
 
     /// Announces a transfer when all of it is there.
@@ -634,11 +638,15 @@ struct DeviceInfo {
     online: bool,
 }
 
-fn may_see(device: &Device, transfer: &Transfer) -> bool {
+fn is_sender(device: &Device, transfer: &Transfer) -> bool {
     transfer.sender.as_deref() == Some(&device.id)
+}
+
+fn may_see(device: &Device, transfer: &Transfer) -> bool {
+    (is_sender(device, transfer) && !transfer.off_sender_list)
         || match &transfer.recipient {
             Recipient::Everyone => true,
-            Recipient::Computer => device.owner,
+            Recipient::Computer => device.owner && !transfer.off_owner_list,
             Recipient::Device(id) => *id == device.id,
         }
 }
@@ -882,7 +890,7 @@ async fn receive(
     server
         .run(move |s| {
             let transfer = s.visible(&me, &id)?;
-            if transfer.sender.as_deref() != Some(&me.id) {
+            if !is_sender(&me, &transfer) {
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
             }
             let _running = s.running.clone();
@@ -906,13 +914,23 @@ async fn remove_transfer(
         .run(move |s| {
             let transfer = s.store.transfer(&id)?;
             let allowed = me.owner
-                || transfer.sender.as_deref() == Some(&me.id)
+                || is_sender(&me, &transfer)
                 || transfer.recipient == Recipient::Device(me.id.clone());
             if !allowed {
                 return Err(match may_see(&me, &transfer) {
                     true => ApiError::Forbidden("Only the sender can remove this."),
                     false => ApiError::NOT_FOUND,
                 });
+            }
+            let saved = transfer.recipient == Recipient::Computer
+                && transfer.complete
+                && transfer.problems == 0;
+            if saved {
+                // Nothing is left to stop or to delete, so each side only tidies its own list.
+                let sender = is_sender(&me, &transfer);
+                s.store.take_off_list(&id, sender, me.owner)?;
+                s.forget_progress(&id);
+                return Ok(StatusCode::NO_CONTENT);
             }
             s.remove_transfer(&id)?;
             if transfer.sender.is_none() {
