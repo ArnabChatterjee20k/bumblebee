@@ -252,7 +252,7 @@ function Transfers(props: {
     }
     for (const stopped of session?.stopped ?? []) {
       const { id, label } = stopped.transfer;
-      spoken.set(id, `${label}: ${stoppedText(stopped, state.computer)}`);
+      spoken.set(id, `${label}: ${stoppedText(stopped, state.computer, saveDir)}`);
     }
     for (const transfer of others) {
       const { id, label, complete } = transfer;
@@ -308,6 +308,7 @@ function Transfers(props: {
                 key={stopped.transfer.id}
                 stopped={stopped}
                 computer={state.computer}
+                saveDir={saveDir}
                 onRemove={() => session.dismissStopped(stopped.transfer.id)}
               />
             ),

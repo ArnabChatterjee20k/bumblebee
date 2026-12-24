@@ -107,6 +107,43 @@ test("who was receiving reads that it was stopped, by a cancel or by a removed d
   await expect(card).toHaveCount(0);
 });
 
+test("a page that was offline does not call a file stopped that arrived meanwhile", async ({
+  pc,
+  phone,
+  otherPhone,
+  saveDir,
+  scratch,
+}) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  for (const [receiver, how, text] of [
+    [pc, "Save it there", `look for it in ${saveDir}`],
+    [otherPhone, "Through a computer", `If you still need it, ask ${phone.name} to send it again.`],
+  ] as const) {
+    await phone.slowDown(SLOW);
+    await phone.sendTo(receiver === pc ? COMPUTER : receiver.name, how);
+    await phone.chooseFiles(film);
+    const card = receiver.transfer("film.mp4");
+    await expect(card).toContainText("On its way…");
+    await receiver.goOffline();
+    await phone.goOnline();
+    const sent = phone.transfer("film.mp4");
+    if (receiver === pc) {
+      await expect(sent).toContainText("Saved");
+      await sent.getByRole("button", { name: "Remove from list" }).click();
+    } else {
+      await expect(sent).toContainText("can download it now");
+      await sent.getByRole("button", { name: "Remove" }).click();
+      await phone.page.getByRole("button", { name: "Delete for everyone?" }).click();
+    }
+    await expect(sent).toHaveCount(0);
+    await receiver.goOnline();
+    await expect(card).toContainText(text);
+    await expect(card).not.toContainText("Stopped");
+  }
+  expect(await hashFile(join(saveDir, "film.mp4"))).toBe(await hashFile(film));
+});
+
 test("who stops receiving is not told about it", async ({ phone, otherPhone, scratch }) => {
   await phone.slowDown(SLOW);
   await phone.sendTo(otherPhone.name, "Through a computer");

@@ -18,6 +18,8 @@ import { Upload } from "./upload";
 const POLL_MS = 1500;
 /** Still often enough for other devices to see this one as online. */
 const HIDDEN_POLL_MS = 5000;
+/** After a longer gap between two states the page may have missed something. */
+const MAX_GAP_MS = 4000;
 
 /** This device's session with the server: what the server knows, and what we are sending. */
 export class Session extends Observable {
@@ -122,7 +124,8 @@ export class Session extends Observable {
     try {
       const state = await getState();
       if (refresh !== this.refreshes) return;
-      this.stopped = updateStopped(this.stopped, this.state, state, this.removedHere);
+      const isCertain = this.reachable && Date.now() - this.stateAskedAt < MAX_GAP_MS;
+      this.stopped = updateStopped(this.stopped, this.state, state, this.removedHere, isCertain);
       this.state = state;
       this.stateAskedAt = askedAt;
       this.reachable = true;

@@ -422,16 +422,21 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
   );
 }
 
-export function StoppedCard(props: { stopped: Stopped; computer: string; onRemove: () => void }) {
-  const { transfer, sender } = props.stopped;
+export function StoppedCard(props: {
+  stopped: Stopped;
+  computer: string;
+  saveDir: string | null;
+  onRemove: () => void;
+}) {
+  const { transfer, sender, isCertain } = props.stopped;
   return (
     <TransferCard
       label={transfer.label}
       who={`From ${sender}`}
       files={transfer.files}
       size={transfer.size}
-      status={stoppedText(props.stopped, props.computer)}
-      problem
+      status={stoppedText(props.stopped, props.computer, props.saveDir)}
+      problem={isCertain}
       progress={null}
     >
       <div class="actions">
