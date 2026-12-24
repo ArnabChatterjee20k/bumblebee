@@ -349,8 +349,18 @@ struct Drive(std::path::PathBuf);
 impl Drive {
     fn plug_in(place: std::path::PathBuf) -> Self {
         fs::create_dir_all(&place).unwrap();
-        administrate(&["mount", "-t", "tmpfs", "-o", "mode=777", "drive"], &place);
+        let options = "mode=777,size=20m";
+        administrate(&["mount", "-t", "tmpfs", "-o", options, "drive"], &place);
         Self(place)
+    }
+
+    /// Leaves not a single byte.
+    fn fill(&self) {
+        use std::io::Write;
+        let path = self.0.join("other things");
+        let mut options = fs::File::options();
+        let mut file = options.create(true).append(true).open(path).unwrap();
+        while file.write(&[0; 4096]).is_ok_and(|written| written > 0) {}
     }
 }
 
@@ -413,6 +423,41 @@ async fn an_upload_goes_on_after_the_drive_was_plugged_in_again() {
     let server = Server::start_on(&config, &save_dir, &[]);
     let phone = phone.moved_to(&server);
     assert_eq!(phone.state().await["transfers"][0]["complete"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "needs sudo to plug in a drive"]
+async fn transfers_can_be_removed_from_a_full_drive_that_was_plugged_in() {
+    let dir = folder();
+    let place = dir.path().join("drive");
+    let drive = Drive::plug_in(place.clone());
+    let config = dir.path().join("config");
+    let server = Server::start_on(&config, &place.join("save"), &[]);
+    let (phone, owner) = (server.device("phone").await, server.owner().await);
+    let letter = phone.send(computer(), &[("letter", b"dear")]).await;
+    let film = data(2 * CHUNK_SIZE as usize);
+    let begun = phone.begin(computer(), &[("film", &film)]).await;
+    let unfinished = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(
+        phone.send_chunk(unfinished, 0, 0, &film).await.status(),
+        204
+    );
+    // The last two only tidy their own list, until nobody has the letter there any more. The space
+    // kept for this is used up by the first of them, and what it left is enough for the other.
+    for (device, id) in [(&phone, unfinished), (&phone, &letter), (&owner, &letter)] {
+        if device.id == phone.id {
+            drive.fill();
+        }
+        let removed = device.delete(&format!("/api/transfers/{id}")).await;
+        assert_eq!(removed.status(), 204, "{}", removed.text().await.unwrap());
+        let part = place.join("save/.bumblebee/incoming").join(id);
+        assert!(!part.exists());
+    }
+    for device in [&phone, &owner] {
+        assert_eq!(device.state().await["transfers"], json!([]));
+    }
+    assert_eq!(fs::read(place.join("save/letter")).unwrap(), b"dear");
 }
 
 #[tokio::test]
