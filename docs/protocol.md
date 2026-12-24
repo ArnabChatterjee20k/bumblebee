@@ -65,6 +65,10 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   for everyone, or it is for the computer and this device is an owner. `saveFolder` is only the
   name of the save folder; its path is in the settings, for the owner. `saveProblem` is a sentence for the owner, null for
   others, while the save folder is missing or locked.
+- `POST /api/reachable` `{"address": "http://192.168.1.5:7878"}` → `{"answers": bool}`: whether bumblebee runs there in server mode.
+  The server asks that address for `/api/info`, follows no redirects, and says nothing else about it; every no takes 3 seconds.
+  `invalid` for anything but http and a private IPv4 address, so for names and https the page can't know. At most 10 questions a
+  minute per address and 30 in total, then `too_many_attempts`.
 - `PUT /api/me` `{"name"}` → `Device`. Renames this device; the name is cleaned as when pairing.
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
@@ -160,6 +164,15 @@ The receiver answers on the same `data` channel with text: the number of bytes o
 | receiver | `{"type": "resend", "file", "chunk"}`                                                                                                                 | The checksum did not match                                                                   |
 | receiver | `{"type": "done"}`                                                                                                                                    | Every file is whole, and saved or handed to the browser's downloads                          |
 | both     | `{"type": "pause"}`, `{"type": "resume"}`, `{"type": "cancel"}`                                                                                       |                                                                                              |
+
+A connection that is lost comes back without another Accept. For that both sides know a key, `{"tag", "secret"}`, each part 32 random hex digits:
+
+- The sender makes it and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`.
+- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it.
+- That offer has `"proof"` in place of `"reconnect"`: blake3 hex of `secret:sender:<both DTLS fingerprints>`. `accept` has a `"proof"` with `receiver` in place of `sender`. A wrong one is not answered with files. The proof is of no use on another connection.
+- When nobody answers within 20 seconds and the sender never heard an `accept`, it gives up.
+
+A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`.
 
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 
