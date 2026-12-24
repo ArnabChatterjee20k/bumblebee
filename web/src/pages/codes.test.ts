@@ -145,5 +145,7 @@ test("the description for the browser says what the code says", () => {
       { address: NAME, port: 43445 },
     ],
   });
-  expect(sdp).toContain("a=setup:active\r\n");
+  // The first device starts, so that other pages with its code can't come in between.
+  expect(sdp).toContain("a=setup:passive\r\n");
+  expect(toSdp({ ...read, kind: "offer" })).toContain("a=setup:active\r\n");
 });

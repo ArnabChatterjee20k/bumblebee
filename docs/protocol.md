@@ -173,13 +173,18 @@ A code is base64url without padding of these bytes. Both sides wait until the br
 | each  | Kind and address: 4 and an IPv4 address, 6 and an IPv6 address, or 1 and the 16 bytes of a `<uuid>.local` name. Then the port (u16, big-endian) |
 
 A code comes from outside, so a page refuses every other length, version, character and value, and addresses that are loopback, link-local or multicast.
-It builds the session description itself from these fields. The code works for one connection and is taken out of the address.
+It builds the session description itself from these fields. In it the first device is the DTLS client (`a=setup:active` in the offer, `passive` in the
+answer): it starts once it knows whose code it read. Otherwise every page that opened the first code would start at once, and spoil the
+connection for the others, or run out of tries while people take their time. The code works for one connection and is taken out of the address.
 
 The connection has one negotiated data channel, id 0, with JSON text messages of at most 65,536 characters:
 
-- `{"type": "hello", "page": "<32 random hex digits>", "name"}` first, and again when the name changes. `page` is new after every reload; a second
+- `{"type": "hello", "page": "<32 random hex digits>", "name", "computer": bool}` first, and again when the name changes. `page` is new after every reload; a second
   connection to the same page replaces the first.
 - `{"type": "signal", "data": any}`: the signals of direct mode, below.
+
+A camera app opens a first code in a new tab. When another tab of the browser has a transfer, which it says with the web lock
+`bumblebee.transfer`, the new tab leaves the code for it in `localStorage` in the same way as a second code, because only there the transfer can go on.
 
 Rooms are not used and not told. When this connection ends, the devices have to be connected again; transfers then go on as after any other loss.
 

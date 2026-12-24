@@ -54,7 +54,10 @@ export function toSdp({ kind, user, password, fingerprint, candidates }: Code): 
     `a=ice-pwd:${password}`,
     "a=ice-options:trickle",
     `a=fingerprint:sha-256 ${hex.join(":").toUpperCase()}`,
-    `a=setup:${kind === "offer" ? "actpass" : "active"}`,
+    // The first device starts the encryption, once it knows whose code it read. If the second one
+    // did, every page that opened the first code would try at once, and the first try would spoil
+    // the others. One that waits for minutes would also run out of tries.
+    `a=setup:${kind === "offer" ? "active" : "passive"}`,
     "a=mid:0",
     "a=sctp-port:5000",
     "",
