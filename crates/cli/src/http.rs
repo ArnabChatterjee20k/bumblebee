@@ -51,6 +51,8 @@ const LOOK_FOR_FOLDER: Duration = Duration::from_secs(3);
 /// An upload that got nothing for this long is not waited for. A locked phone may still go on.
 const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
+/// For everything else. The longest that a page sends is a name, a PIN and the secret of a link.
+const MAX_SMALL_BODY: usize = 16 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
 /// How long to wait before trying to save files again that could not be saved. It doubles each
@@ -512,6 +514,7 @@ impl Server {
             .route("/api/devices/{id}", delete(remove_device))
             .route("/api/introduce", get(introduce_paired))
             .route("/api/reachable", post(reachable))
+            .layer(DefaultBodyLimit::max(MAX_SMALL_BODY))
             .layer(middleware::from_fn_with_state(self.clone(), tell_trouble))
             .with_state(self);
         with_web_app(api.layer(host_check))
@@ -850,6 +853,9 @@ impl<S: Send + Sync> FromRequest<S> for Body {
             Ok(body) => Ok(Body(body)),
             // A phone that was asleep goes on by itself after this.
             Err(_) if stopped.load(Ordering::Relaxed) => Err(ApiError::TooSlow),
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::Invalid(
+                "That is too much for one request. Send less at once.".into(),
+            )),
             Err(e) => Err(ApiError::Invalid(format!(
                 "The request cannot be read: {}.",
                 e.body_text()
