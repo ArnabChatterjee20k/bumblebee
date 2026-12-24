@@ -1,14 +1,15 @@
 //! The HTTP side of docs/protocol.md.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
-use std::io::{Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
+use std::ops::Range;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -22,18 +23,20 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
-use bumblebee_core::{Device, FileMeta, Recipient, Store, Transfer, secret};
+use bumblebee_core::{Device, Error, FileMeta, Recipient, Store, Transfer, secret};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
-use crate::download::Download;
+use crate::download::{Coverage, Download};
 use crate::error::ApiError;
+use crate::event::{self, Event};
 use crate::introductions::Introductions;
 use crate::zip::{Zip, ZipReader};
 use crate::{network, web};
@@ -42,6 +45,10 @@ const ONLINE: Duration = Duration::from_secs(10);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
+/// How long to wait before trying to save files again that could not be saved. It doubles each
+/// time that nothing changed.
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const LAST_RETRY: Duration = Duration::from_secs(5 * 60);
 /// A device that sends nothing for this long in the middle of a request is gone.
 static MAX_PAUSE: LazyLock<Duration> = LazyLock::new(|| {
     // Only for tests, which can't wait that long.
@@ -70,7 +77,7 @@ pub struct Options {
 }
 
 /// How other devices, and the browser on this computer, get in.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Invitation {
     /// Whoever opens this may change settings.
     pub owner_link: String,
@@ -79,7 +86,7 @@ pub struct Invitation {
 }
 
 /// Files this computer offers to every device.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Offer {
     pub id: String,
     pub label: String,
@@ -90,8 +97,14 @@ pub struct Offer {
 
 impl fmt::Display for Offer {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let files = if self.files == 1 { "file" } else { "files" };
-        write!(f, "{} ({} {files})", self.label, self.files)
+        write!(f, "{} ({})", self.label, count(self.files))
+    }
+}
+
+fn count(files: u64) -> String {
+    match files {
+        1 => "1 file".to_string(),
+        files => format!("{files} files"),
     }
 }
 
@@ -116,7 +129,20 @@ pub struct Server {
     last_seen: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
+    /// How much of what each device has downloaded, until it has all of it.
+    downloads: Mutex<HashMap<DownloadKey, Coverage>>,
+    /// Transfers that arrived during this run. Each is announced once.
+    arrived: Mutex<HashSet<String>>,
+    events: broadcast::Sender<Event>,
     introductions: Arc<Introductions>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DownloadKey {
+    transfer: String,
+    device: String,
+    /// Changes with the contents.
+    etag: String,
 }
 
 type Result<T, E = ApiError> = std::result::Result<T, E>;
@@ -148,7 +174,7 @@ impl Server {
                 id
             }
         };
-        Ok(Arc::new(Self {
+        let server = Arc::new(Self {
             session_cookie: auth::cookie_name(&server_id, options.tls),
             options,
             store,
@@ -157,8 +183,13 @@ impl Server {
             wrong_pins: Attempts::new(5, 30),
             last_seen: Mutex::default(),
             zips: Mutex::default(),
+            downloads: Mutex::default(),
+            arrived: Mutex::default(),
+            events: broadcast::Sender::new(1024),
             introductions: Introductions::new(true),
-        }))
+        });
+        tokio::spawn(retry_problems(Arc::downgrade(&server)));
+        Ok(server)
     }
 
     fn pin(&self) -> Option<String> {
@@ -190,20 +221,114 @@ impl Server {
         }
     }
 
+    /// What happens from now on.
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    fn announce(&self, event: Event) {
+        // Nobody may be listening.
+        let _ = self.events.send(event);
+    }
+
+    /// Offers files for another run of bumblebee.
     pub fn offer(&self, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
-        offer(&self.store, paths)
+        let offer = offer(&self.store, paths)?;
+        self.announce(Event::Offered {
+            what: offer.to_string(),
+        });
+        Ok(offer)
     }
 
     /// Stops offering files. Running downloads go on.
-    pub fn withdraw(&self, offer: &str) {
-        // Its owner may have removed it already.
-        let _ = self.remove_transfer(offer);
+    pub fn withdraw(&self, offer: &Offer) {
+        // Someone may have removed it on the page already.
+        if self.remove_transfer(&offer.id).is_ok() {
+            self.announce(Event::Withdrawn {
+                what: offer.to_string(),
+            });
+        }
     }
 
     fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
         self.store.remove_transfer(id)?;
         lock(&self.zips).remove(id);
+        lock(&self.downloads).retain(|key, _| key.transfer != id);
         Ok(())
+    }
+
+    /// Announces a transfer when all of it is there.
+    fn announce_arrival(&self, sender: &Device, id: &str) -> Result<()> {
+        let transfer = self.store.transfer(id)?;
+        if !transfer.complete || !lock(&self.arrived).insert(id.to_string()) {
+            return Ok(());
+        }
+        let to = match &transfer.recipient {
+            Recipient::Computer => None,
+            Recipient::Everyone => Some("every device".to_string()),
+            Recipient::Device(id) => {
+                let devices = self.store.devices()?;
+                let device = devices.into_iter().find(|device| device.id == *id);
+                Some(device.map_or("another device".to_string(), |device| device.name))
+            }
+        };
+        let first = self.store.downloads(id, Some(0))?.pop();
+        let saved_as = first.filter(|_| to.is_none()).and_then(|first| {
+            let place = first.location.strip_prefix(self.store.save_dir()).ok()?;
+            let name = place.components().next()?.as_os_str().to_str()?;
+            let renamed = first.path.split('/').next() == Some(&transfer.label);
+            (renamed && name != transfer.label).then(|| name.to_string())
+        });
+        let size = event::size(transfer.size);
+        let amount = match transfer.files {
+            1 => size,
+            files => format!("{}, {size}", count(files)),
+        };
+        self.announce(Event::Sent {
+            by: sender.name.clone(),
+            what: format!("{} ({amount})", transfer.label),
+            to,
+            saved_as,
+        });
+        Ok(())
+    }
+
+    /// Notes which bytes of a download were sent, and announces it when it was all of them.
+    fn note_download(&self, key: &DownloadKey, size: u64, sent: Range<u64>, by: &str, what: &str) {
+        let mut downloads = lock(&self.downloads);
+        let coverage = downloads.entry(key.clone()).or_default();
+        coverage.add(sent);
+        if !coverage.is_all_of(size) {
+            return;
+        }
+        downloads.remove(key);
+        drop(downloads);
+        self.announce(Event::Downloaded {
+            transfer: key.transfer.clone(),
+            by: by.to_string(),
+            what: what.to_string(),
+        });
+    }
+
+    /// The answer to a request for `download`, which gets announced when the device has it.
+    fn send<R: Read + Send + 'static>(
+        self: &Arc<Self>,
+        device: Device,
+        transfer: String,
+        download: Download,
+        what: String,
+        request: &HeaderMap,
+        open: impl FnOnce(u64) -> io::Result<R>,
+    ) -> Result<Response> {
+        let key = DownloadKey {
+            transfer,
+            device: device.id,
+            etag: download.etag.clone(),
+        };
+        let (server, size) = (self.clone(), download.size);
+        Ok(download.respond(request, open, move |sent| {
+            server.note_download(&key, size, sent, &device.name, &what);
+        })?)
     }
 
     /// Links for other devices, the most likely to work first. Falls back to this computer only.
@@ -252,7 +377,7 @@ impl Server {
     /// Runs blocking work, such as anything with the store, off the async threads.
     async fn run<T: Send + 'static>(
         self: &Arc<Self>,
-        work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&Arc<Self>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let server = self.clone();
         tokio::task::spawn_blocking(move || work(&server))
@@ -279,6 +404,19 @@ impl Server {
             .get(&device.id)
             .is_some_and(|at| at.elapsed() < ONLINE);
         DeviceInfo { device, online }
+    }
+
+    /// Why nothing can be saved right now, for the owner, who may know the path and can fix it.
+    fn save_problem(&self) -> Option<String> {
+        let folder = self.store.save_dir().display();
+        match self.store.save_problem()? {
+            Error::SaveFolderMissing(_) => Some(format!(
+                "Can’t reach the save folder {folder}. If it is on a drive, connect it again."
+            )),
+            _ => Some(format!(
+                "Can’t save into {folder}. Allow bumblebee to write to it."
+            )),
+        }
     }
 
     /// The transfer, if this device may know about it.
@@ -312,6 +450,24 @@ impl Server {
             "urls": urls,
             "qr": qr,
         }))
+    }
+}
+
+/// The reason why a file could not be saved may be gone after a moment.
+async fn retry_problems(server: Weak<Server>) {
+    let (mut wait, mut before) = (FIRST_RETRY, 0);
+    loop {
+        tokio::time::sleep(wait).await;
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        let left = server.run(|s| Ok(s.store.retry_problems()?)).await;
+        let left = left.unwrap_or(before);
+        wait = match left == 0 || left != before {
+            true => FIRST_RETRY,
+            false => LAST_RETRY.min(wait * 2),
+        };
+        before = left;
     }
 }
 
@@ -510,6 +666,9 @@ async fn pair(
         .run(move |s| Ok(s.store.add_device(&request.name, owner)?))
         .await?;
     lock(&server.last_seen).insert(device.id.clone(), Instant::now());
+    server.announce(Event::Connected {
+        device: device.name.clone(),
+    });
     let cookie = auth::session_cookie(&server.session_cookie, &session, server.options.tls);
     let body = Json(json!({"device": server.describe(device)}));
     Ok(([(header::SET_COOKIE, cookie)], body).into_response())
@@ -544,6 +703,10 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 .collect();
             let mut transfers = s.store.transfers()?;
             transfers.retain(|transfer| may_see(&me, transfer));
+            let save_problem = match me.owner {
+                true => s.save_problem(),
+                false => None,
+            };
             let nearby = s.options.discovery.as_ref().map(Discovery::nearby);
             Ok(Json(json!({
                 "me": s.describe(me),
@@ -551,6 +714,7 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 "devices": devices,
                 "transfers": transfers,
                 "nearby": nearby.unwrap_or_default(),
+                "saveProblem": save_problem,
             })))
         })
         .await
@@ -577,6 +741,9 @@ async fn begin(
             }
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
+            if transfer.complete {
+                let _ = s.announce_arrival(&me, &transfer.id);
+            }
             Ok(Json(json!({
                 "transfer": transfer,
                 "chunkSize": CHUNK_SIZE,
@@ -613,6 +780,10 @@ async fn receive(
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
             }
             s.store.receive(&id, &chunk::decode(&body.0)?)?;
+            if !transfer.complete {
+                // It has been stored, whatever goes wrong with telling about it.
+                let _ = s.announce_arrival(&me, &id);
+            }
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -678,18 +849,19 @@ async fn file(
             let changed = metadata.modified()?.duration_since(UNIX_EPOCH);
             let changed = changed.map_or(0, |d| d.as_nanos());
             let name = FilePath::new(&found.path).file_name().unwrap_or_default();
+            let name = name.to_string_lossy().into_owned();
             let download = Download {
-                name: name.to_string_lossy().into_owned(),
+                name: name.clone(),
                 content_type: mime_guess::from_path(&found.path)
                     .first_or_octet_stream()
                     .to_string(),
                 size: metadata.len(),
                 etag: format!("{id}-{index}-{:x}-{changed:x}", metadata.len()),
             };
-            Ok(download.respond(&headers, move |start| {
+            s.send(me, id, download, name, &headers, move |start| {
                 file.seek(SeekFrom::Start(start))?;
                 Ok(file)
-            })?)
+            })
         })
         .await
 }
@@ -708,7 +880,7 @@ async fn zip(
             }
             let mut zip = Arc::new(Zip::new(s.store.downloads(&id, None)?).map_err(missing_file)?);
             // Keep the one we had, with its checksums, as long as no file changed.
-            match lock(&s.zips).entry(id) {
+            match lock(&s.zips).entry(id.clone()) {
                 Entry::Occupied(mut known) => {
                     if known.get().etag() == zip.etag() {
                         zip = known.get().clone();
@@ -726,7 +898,8 @@ async fn zip(
                 size: zip.size(),
                 etag: zip.etag().to_string(),
             };
-            Ok(download.respond(&headers, |start| Ok(ZipReader::new(zip, start)))?)
+            let open = |start| Ok(ZipReader::new(zip, start));
+            s.send(me, id, download, transfer.label, &headers, open)
         })
         .await
 }
@@ -753,6 +926,7 @@ async fn change_settings(
             s.store
                 .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
             *lock(&s.access) = Access::new(pin);
+            s.announce(Event::InvitationChanged);
             s.settings().map(Json)
         })
         .await
@@ -768,6 +942,7 @@ async fn remove_device(
             let removed = s.store.remove_device(&id);
             // Its open connection ends even if the store had trouble.
             lock(&s.last_seen).remove(&id);
+            lock(&s.downloads).retain(|key, _| key.device != id);
             s.introductions.remove_device(&id);
             removed?;
             Ok(StatusCode::NO_CONTENT)
@@ -792,8 +967,8 @@ mod tests {
     use super::*;
 
     /// Browsers do not let a page on http replace a cookie that was set over https.
-    #[test]
-    fn http_and_https_use_different_cookies() {
+    #[tokio::test]
+    async fn http_and_https_use_different_cookies() {
         let folder = tempfile::tempdir().unwrap();
         let cookie = |tls| {
             let options = Options {

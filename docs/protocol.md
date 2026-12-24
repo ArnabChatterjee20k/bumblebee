@@ -22,15 +22,16 @@ another; see [below](#handing-files-to-a-running-server).
 - Errors: a 4xx/5xx status with `{"code": "...", "message": "..."}`. `message` can be shown as is.
   Codes: `unauthorized` 401, `wrong_pin` 403, `forbidden` 403, `not_found` 404, `too_many_attempts` 429
   (with `Retry-After`), `invalid` 400, `checksum_mismatch` 422, `disk_full` 507, `save_folder_missing` 503,
-  `too_slow` 503, `internal` 500. `not_found` only means that the transfer, file or device does not exist.
-  `save_folder_missing` passes when its drive is connected again, so a sender keeps trying. After any 5xx other than 507,
+  `save_folder_locked` 503 (bumblebee may not write to it), `too_slow` 503, `internal` 500. `not_found` only means that the transfer, file or
+  device does not exist. The two about the save folder pass when its owner fixes it, so a sender keeps trying. After any 5xx other than 507,
   trying again can help.
 - The session is an `HttpOnly; SameSite=Strict; Path=/; Max-Age=1 year` cookie, `bumblebee_session_<id of the save folder>`:
   browsers share cookies between ports, and one computer can run several servers. With `--tls` it is
   `bumblebee_secure_session_<id>` and `Secure`; browsers don't let a page on http replace such a cookie.
 - A connection is closed when it takes longer than 15 seconds to send the start of a request, or is idle for that long between
   requests. When the body of a request pauses for a minute, the answer is `too_slow`, and the page sends that part again. How long a
-  whole upload or download takes does not matter, and a download may pause.
+  whole upload or download takes does not matter, and a download may pause. An answer with a
+  file or zip ends its connection, and counts as downloaded when the browser has closed it.
 - Requests that change something are refused (403 `forbidden`) when an `Origin` header is present and
   its host differs from `Host`. In server mode, `Host` must be an IP address, `localhost`,
   `*.local`, `*.localhost` or this computer's host name.
@@ -44,28 +45,35 @@ another; see [below](#handing-files-to-a-running-server).
 
 `Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "created"}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "created"}`.
 `sender: null` means this computer offered it.
+`complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
+`GET …/files` says which and why. The other files are saved.
+The server tries those again by itself, and when it worked they no longer count. Asking for the transfer, or beginning with the
+same files, tries at once; nothing is sent again. A page must not call a transfer with `problems` saved.
 
 - `POST /api/pair` `{"name", "pin"?, "join"?, "owner"?}` → `{"device": Device}` and the cookie.
   Accepts any one of: the PIN, the join token (in the QR code), the owner token (in the link printed on
   this computer), or nothing when the PIN is off. With a valid session already, a correct owner
   token upgrades that device; otherwise the existing device is returned.
   At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
-  random bits, new on every start, and keep working meanwhile.
-- `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}]}`.
+  random bits, new on every start, and keep working meanwhile. The join token is made of digits, which keeps the QR code small.
+- `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
-  for everyone, or it is for the computer and this device is an owner.
+  for everyone, or it is for the computer and this device is an owner. `saveProblem` is a sentence for the owner, null for
+  others, while the save folder is missing or locked.
 - `PUT /api/me` `{"name"}` → `Device`. Renames this device; the name is cleaned as when pairing.
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
   **Beginning is also resuming:** the same files from the same device to the same recipient give back the
   unfinished transfer with only what is still missing. A list may have at most 200,000 files and 8 TiB in total, otherwise `invalid`.
 - `GET /api/transfers/{id}` → `{"transfer", "missing"}`. The sender uses it after a lost connection.
-  A file in `missing` without chunks has arrived but could not be saved under its name; beginning again retries that.
+  A file in `missing` without chunks has arrived and is still being saved. Asking tries again to save what could not be saved
+  because the disk was full or the save folder missing or locked.
 - `POST /api/transfers/{id}/chunks`, body = one or more frames, at most 9 MiB → 204. Repeats are harmless.
   Only the sender may do this.
-- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete"}]`.
+- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete", "problem"?}]`. `problem` is a sentence that can be
+  shown, and only there when the file could not be saved.
 - `GET /api/transfers/{id}/files/{index}` → the file as an attachment, with `Range`, `If-Range` and a strong `ETag`.
   Files sent to the computer can only be downloaded by an owner.
 - `GET /api/transfers/{id}/zip` → every file as one uncompressed zip, with `Content-Length`, `Range` and `ETag`.
@@ -165,7 +173,7 @@ A page of an earlier version sends no `reconnect` in its offer. Then the receive
 
 A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and after the proofs sends its offer followed by `cancel`. A receiver that knew already answers with `cancel`.
 
-`cancel` from the receiver has `"reason": "full"` when that device has no space left, or `"tries"`, see the check number below. A page of an earlier version doesn't send it and ignores it.
+`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), or `"tries"`, see the check number below. A page of an earlier version doesn't send it and ignores it.
 
 Both sides show the same 6-digit check number, so people can see that nobody sits in between:
 
@@ -193,5 +201,6 @@ its user, where others can't read it. It is removed at the end; one that a kille
 the port belongs to another program now. Then `send` writes `{"paths": ["/absolute/path", …], "tls": bool}`. `tls` means that the
 files must not travel unencrypted. The server answers with one line, `{"refused": "<message>"}` or
 `{"offered": [{"owner_link", "join_link", "pin"}, {"id", "label", "files", "skipped"}]}`, and offers the files until the connection closes. A
-wrong secret gets no answer. Both sides are the same program, so this may change with any version; a `send` that gets no answer
+wrong secret gets no answer. After that the server sends a line for each thing worth telling: `{"line": "<text>"}` when a device has
+downloaded the files, and `{"invitationChanged": {…}}` with the new PIN and links. Both sides are the same program, so this may change with any version; a `send` that gets no answer
 it understands says that bumblebee is already running.
