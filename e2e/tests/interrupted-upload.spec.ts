@@ -176,14 +176,13 @@ test("a folder is saved once the drive with the save folder is back", async ({
     if (/\/api\/transfers(\/[^/]+)?$/.test(request.url())) asked++;
   });
   const elsewhere = `${saveDir}-elsewhere`;
-  await phone.page.route(
-    "**/chunks",
-    async (route) => {
-      await rename(saveDir, elsewhere);
-      await route.continue();
-    },
-    { times: 1 },
-  );
+  let driveIsThere = true;
+  // Not `times: 1`: a request of the page got lost once while Playwright stopped intercepting.
+  await phone.page.route("**/chunks", async (route) => {
+    if (driveIsThere) await rename(saveDir, elsewhere);
+    driveIsThere = false;
+    await route.continue();
+  });
   await phone.chooseFolder(folder);
   const card = phone.transfer("docs");
   await expect(card).toContainText("can’t be reached. If it is on a drive, connect it again.");
