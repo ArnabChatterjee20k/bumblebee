@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { contentsOf, hashFile, makeFile } from "../support/files";
-import { COMPUTER, expect, serveArgs, test } from "../support/test";
+import { COMPUTER, expect, PIN, serveArgs, test } from "../support/test";
 
 test.describe(() => {
   test.use({ connectionLossExpected: true });
@@ -25,6 +25,31 @@ test.describe(() => {
     await expect(pc.page.getByText(/Can’t reach/)).toBeVisible();
     expect(await contentsOf(join(scratch, "music"))).toEqual({ "song.mp3": before });
   });
+});
+
+test("everyone includes who connects later, and the sender is told before and after", async ({
+  phone,
+  otherPhone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  await otherPhone.isReady();
+  await phone.sendTo("Everyone");
+  const row = phone.page.locator("label", {
+    has: phone.page.getByRole("radio", { name: "Everyone" }),
+  });
+  await expect(row).toContainText("All devices, also ones that connect later");
+  await phone.chooseFiles(await makeFile(scratch, "song.mp3", 1000));
+  const sent = phone.transfer("song.mp3");
+  await expect(sent).toContainText("also ones that connect later, until you remove it.");
+
+  const later = await newDevice("phone", "Mia’s phone");
+  await later.pair(server.address, PIN);
+  await expect(later.page.getByText("sent you song.mp3").first()).toBeVisible();
+  await sent.getByRole("button", { name: "Remove" }).click();
+  await sent.getByRole("button", { name: "Delete for everyone?" }).click();
+  await expect(later.page.getByText("song.mp3")).toHaveCount(0);
 });
 
 test("everyone is told which copy is deleted", async ({ phone, otherPhone, pc, scratch }) => {
@@ -53,4 +78,30 @@ test("everyone is told which copy is deleted", async ({ phone, otherPhone, pc, s
   // As the settings said.
   await expect(received).toHaveCount(0);
   await expect(otherPhone.transfer("song.mp3")).toHaveCount(0);
+});
+
+test("a double tap only asks, and the keyboard answers at once", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "song.mp3", 1000));
+  const sent = phone.transfer("song.mp3");
+  await phone.doubleTap(sent.getByRole("button", { name: "Remove" }));
+  const answer = sent.getByRole("button", { name: "Delete for everyone?" });
+  await expect(answer).toBeVisible();
+  const { path } = await otherPhone.download(
+    otherPhone.page.getByRole("link", { name: "Download" }),
+  );
+  expect(await hashFile(path)).toBe(await hashFile(join(scratch, "song.mp3")));
+  await answer.tap();
+  await expect(sent).toHaveCount(0);
+
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", 1000));
+  const film = phone.transfer("film.mp4");
+  await film.getByRole("button", { name: "Remove" }).focus();
+  await phone.page.keyboard.press("Enter");
+  await phone.page.keyboard.press("Enter");
+  await expect(film).toHaveCount(0);
 });

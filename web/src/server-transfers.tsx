@@ -17,6 +17,7 @@ import { formatFiles, formatSize } from "./format";
 import { type Gone, goneText } from "./gone";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
@@ -49,7 +50,9 @@ function sentText(
       ? `Saved${name} in ${saveDir} on ${state.computer}`
       : `Saved on ${state.computer}${name}, in the folder “${state.saveFolder}”`;
   }
-  if (recipient.kind === "everyone") return "Sent. Every connected device can download it now.";
+  if (recipient.kind === "everyone") {
+    return "Sent. Every device can download it, also ones that connect later, until you remove it.";
+  }
   return `Sent. ${recipientName(recipient, state)} can download it now, or later.`;
 }
 
@@ -86,6 +89,7 @@ export function UploadCard(props: {
 }) {
   const { upload, session, state } = props;
   const { status } = upload;
+  const settling = useSettling(status);
   const transfer = upload.transfer && latest(upload.transfer, state);
   const unsaved = status === "done" && transfer !== null && transfer.problems > 0;
   const [problem, setProblem] = useState<string | null>(null);
@@ -118,7 +122,7 @@ export function UploadCard(props: {
       }
     >
       {unsaved && <UnsavedFiles transfer={transfer} session={session} />}
-      <div class="actions">
+      <div class={`actions ${settling}`}>
         {(status === "preparing" || status === "sending") && (
           <button type="button" class="button" onClick={() => upload.pause()}>
             Pause

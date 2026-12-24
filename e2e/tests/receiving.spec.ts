@@ -194,6 +194,22 @@ test("a click waits until the page takes taps again and does not scroll it", asy
   await expect(page.locator("[data-scrolled]")).toHaveCount(0);
 });
 
+test("a double tap on Accept does not pause", async ({ phone, otherPhone, scratch }) => {
+  await phone.stallDirectAfter(CHUNK);
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", 3 * CHUNK));
+  const card = forYou(otherPhone);
+  await otherPhone.doubleTap(card.getByRole("button", { name: "Accept", exact: true }));
+  await expect(card.getByRole("progressbar")).toBeVisible();
+  // The other phone would hear of it.
+  await otherPhone.page.waitForTimeout(1000);
+  for (const device of [phone, otherPhone]) {
+    await expect(device.transfer("film.mp4")).not.toContainText("Paused");
+  }
+  await phone.letDirectGoOn();
+  await expect(card).toContainText("in this phone’s Downloads");
+});
+
 test("a received file stays where it was while an older one still waits", async ({
   phone,
   otherPhone,
