@@ -75,7 +75,7 @@ export function SendPanel(props: {
   useEffect(() => {
     // Not when something was tapped since this was drawn.
     setChosen((now) => (now === chosen ? choice : now));
-    // A device chosen before the computer listed it can only be remembered from now on.
+    // With its newest name.
     if (chosen && choice && !choice.isDefault && target) rememberChoice(choice);
   }, [target?.key, target?.name, target?.peerId]);
 
