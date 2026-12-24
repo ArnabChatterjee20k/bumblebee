@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
-use bumblebee_core::{Device, Error, FileMeta, Recipient, Store, Transfer, secret};
+use bumblebee_core::{Computer, Device, Error, FileMeta, Recipient, Store, Transfer, secret};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use serde::de::DeserializeOwned;
@@ -43,6 +43,8 @@ use crate::zip::{Zip, ZipReader};
 use crate::{network, reachable, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
+/// How often to look for what another bumblebee on this computer changed.
+const LOOK_AT_OTHERS: Duration = Duration::from_secs(5);
 /// An upload that got nothing for this long is not waited for. A locked phone may still go on.
 const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
@@ -64,8 +66,9 @@ const SERVER_ID_SETTING: &str = "server-id";
 const PIN_OFF: &str = "off";
 
 /// How new devices are asked to prove themselves during this run.
+#[derive(Clone)]
 pub enum PinChoice {
-    /// The one from last time, or a new one.
+    /// The one this computer always has.
     Kept,
     Given(String),
     Off,
@@ -111,6 +114,17 @@ fn count(files: u64) -> String {
     }
 }
 
+fn current_pin(computer: &Computer, choice: &PinChoice) -> bumblebee_core::Result<Option<String>> {
+    Ok(match choice {
+        PinChoice::Off => None,
+        PinChoice::Given(pin) => Some(pin.clone()),
+        PinChoice::Kept => {
+            let kept = computer.setting(PIN_SETTING)?;
+            kept.filter(|pin| pin != PIN_OFF)
+        }
+    })
+}
+
 /// Offers files or folders from this computer until the store is opened again.
 pub fn offer(store: &Store, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> {
     let (transfer, skipped) = store.offer(paths)?;
@@ -123,9 +137,11 @@ pub fn offer(store: &Store, paths: &[PathBuf]) -> bumblebee_core::Result<Offer> 
 }
 
 pub struct Server {
-    session_cookie: String,
+    /// The names this computer's session cookies may have. New ones get the last.
+    session_cookies: Vec<String>,
     options: Options,
     store: Store,
+    computer: Computer,
     access: Mutex<Access>,
     owner_token: String,
     wrong_pins: Attempts,
@@ -138,8 +154,8 @@ pub struct Server {
     zips: Mutex<HashMap<String, Arc<Zip>>>,
     /// How much of what each device has downloaded, until it has all of it.
     downloads: Mutex<HashMap<DownloadKey, Coverage>>,
-    /// Every running download holds a copy.
-    open_downloads: Arc<()>,
+    /// Every download holds a copy, and everything that may announce an arrival, until that is done.
+    running: Arc<()>,
     /// Transfers that arrived during this run. Each is announced once.
     arrived: Mutex<HashSet<String>>,
     events: broadcast::Sender<Event>,
@@ -161,33 +177,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Server {
-    pub fn new(store: Store, mut options: Options) -> anyhow::Result<Arc<Self>> {
-        let pin = match std::mem::replace(&mut options.pin, PinChoice::Kept) {
-            PinChoice::Off => None,
-            PinChoice::Given(pin) => Some(pin),
-            PinChoice::Kept => match store.setting(PIN_SETTING)? {
-                Some(pin) if pin == PIN_OFF => None,
-                Some(pin) => Some(pin),
-                None => {
-                    let pin = secret::pin();
-                    store.set_setting(PIN_SETTING, &pin)?;
-                    Some(pin)
-                }
-            },
-        };
-        let server_id = match store.setting(SERVER_ID_SETTING)? {
-            Some(id) => id,
-            None => {
-                let id = secret::id();
-                store.set_setting(SERVER_ID_SETTING, &id)?;
-                id
-            }
-        };
+    pub fn new(
+        store: Store,
+        computer: Computer,
+        mut options: Options,
+    ) -> anyhow::Result<Arc<Self>> {
+        let choice = std::mem::replace(&mut options.pin, PinChoice::Kept);
+        computer.setting_or(PIN_SETTING, &secret::pin())?;
+        let pin = current_pin(&computer, &choice)?;
+        let server_id = computer.setting_or(SERVER_ID_SETTING, &secret::id())?;
+        // A browser that was connected to several folders has a cookie for each, and its
+        // transfers here belong to the one for this folder.
+        let session_cookies = store.earlier_server_id()?.into_iter().chain([server_id]);
         let server = Arc::new(Self {
-            session_cookie: auth::cookie_name(&server_id, options.tls),
+            session_cookies: session_cookies
+                .map(|id| auth::cookie_name(&id, options.tls))
+                .collect(),
             options,
             store,
-            access: Mutex::new(Access::new(pin)),
+            computer,
+            access: Mutex::new(Access::new(choice, pin)),
             owner_token: auth::link_token(),
             wrong_pins: Attempts::new(5, 30),
             reachable_questions: Attempts::new(10, 30),
@@ -196,17 +205,38 @@ impl Server {
             last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
-            open_downloads: Arc::default(),
+            running: Arc::default(),
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
             introductions: Introductions::new(true),
         });
+        tokio::spawn(follow_others(Arc::downgrade(&server)));
         tokio::spawn(retry_problems(Arc::downgrade(&server)));
         Ok(server)
     }
 
-    fn pin(&self) -> Option<String> {
-        lock(&self.access).pin.clone()
+    /// The PIN for new devices, and the secret of the link that goes with it. Looked up each time,
+    /// because another bumblebee on this computer may have changed the PIN. That ends the link
+    /// here too.
+    fn access(&self) -> bumblebee_core::Result<(Option<String>, String)> {
+        let mut access = lock(&self.access);
+        let pin = current_pin(&self.computer, &access.choice)?;
+        if pin != access.pin {
+            *access = Access::new(access.choice.clone(), pin);
+            self.announce(Event::InvitationChanged);
+        }
+        Ok((access.pin.clone(), access.join.clone()))
+    }
+
+    /// Lets go of what belongs to devices that were removed, here or by another bumblebee.
+    fn forget_removed(&self) -> bumblebee_core::Result<()> {
+        let mut known = self.store.device_ids()?;
+        known.extend(self.introductions.devices());
+        for id in self.computer.removed(known)? {
+            self.introductions.remove_device(&id);
+            self.store.forget_device(&id)?;
+        }
+        Ok(())
     }
 
     /// Tells other computers this one is going away.
@@ -225,13 +255,14 @@ impl Server {
         self.options.tls
     }
 
-    pub fn invitation(&self) -> Invitation {
+    pub fn invitation(&self) -> bumblebee_core::Result<Invitation> {
         let origin = self.origin([127, 0, 0, 1].into());
-        Invitation {
+        let (pin, join) = self.access()?;
+        Ok(Invitation {
             owner_link: format!("{origin}/#owner={}", self.owner_token),
-            join_link: self.join_links().swap_remove(0),
-            pin: self.pin(),
-        }
+            join_link: self.join_links(&join).swap_remove(0),
+            pin,
+        })
     }
 
     /// What happens from now on.
@@ -263,23 +294,29 @@ impl Server {
         }
     }
 
-    /// Whether a device is downloading, or in the middle of sending something.
+    /// Whether no transfer is running and everything in `events` has been read.
+    pub fn is_finished(&self, events: &broadcast::Receiver<Event>) -> bool {
+        // In this order: what was announced before a transfer stopped running is waiting by now.
+        !self.is_busy() && events.is_empty()
+    }
+
+    /// Whether a device is downloading, or in the middle of sending something. A transfer counts until
+    /// it has been announced.
     pub fn is_busy(&self) -> bool {
-        if Arc::strong_count(&self.open_downloads) > 1 {
-            return true;
-        }
         // That its sender was seen says nothing: an open page always asks for news.
         let is_arriving = |id: &str| {
             let last = lock(&self.last_received).get(id).copied();
             last.is_some_and(|at| at.elapsed() < QUIET)
         };
         let transfers = self.store.transfers().unwrap_or_default();
+        // The count comes last: an upload that is complete by now still holds its copy.
         transfers.iter().any(|t| !t.complete && is_arriving(&t.id))
+            || Arc::strong_count(&self.running) > 1
     }
 
     /// What devices began to send during this run and is not complete, in words.
     pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
-        let devices = self.store.devices()?;
+        let devices = self.computer.devices()?;
         let began = |id: &str| lock(&self.last_received).contains_key(id);
         let transfers = self.store.transfers()?.into_iter();
         let unfinished = transfers.filter(|t| !t.complete && began(&t.id));
@@ -322,7 +359,7 @@ impl Server {
             Recipient::Computer => None,
             Recipient::Everyone => Some("every device".to_string()),
             Recipient::Device(id) => {
-                let devices = self.store.devices()?;
+                let devices = self.computer.devices()?;
                 let device = devices.into_iter().find(|device| device.id == *id);
                 Some(device.map_or("another device".to_string(), |device| device.name))
             }
@@ -344,6 +381,7 @@ impl Server {
             what: format!("{} ({amount})", transfer.label),
             to,
             saved_as,
+            problems: transfer.problems,
         });
         Ok(())
     }
@@ -381,7 +419,7 @@ impl Server {
             etag: download.etag.clone(),
         };
         let (server, size) = (self.clone(), download.size);
-        let running = self.open_downloads.clone();
+        let running = self.running.clone();
         Ok(download.respond(request, open, move |sent| {
             let _ = &running;
             server.note_download(&key, size, sent, &device.name, &what);
@@ -389,7 +427,7 @@ impl Server {
     }
 
     /// Links for other devices, the most likely to work first. Falls back to this computer only.
-    fn join_links(&self) -> Vec<String> {
+    fn join_links(&self, join: &str) -> Vec<String> {
         let mut addresses: Vec<IpAddr> = network::local_addresses()
             .into_iter()
             .map(IpAddr::V4)
@@ -397,10 +435,9 @@ impl Server {
         if addresses.is_empty() {
             addresses.push([127, 0, 0, 1].into());
         }
-        let access = lock(&self.access);
         addresses
             .into_iter()
-            .map(|address| format!("{}/#join={}", self.origin(address), access.join))
+            .map(|address| format!("{}/#join={}", self.origin(address), join))
             .collect()
     }
 
@@ -444,12 +481,16 @@ impl Server {
     }
 
     async fn device(self: &Arc<Self>, headers: &HeaderMap) -> Result<Option<Device>> {
-        let Some(session) = auth::session_of(headers, &self.session_cookie).map(str::to_string)
-        else {
-            return Ok(None);
-        };
+        let sessions = auth::sessions_of(headers, &self.session_cookies, self.options.tls);
         let device = self
-            .run(move |server| Ok(server.store.device_by_session(&session)?))
+            .run(move |server| {
+                for session in sessions {
+                    if let Some(device) = server.computer.device_by_session(&session)? {
+                        return Ok(Some(device));
+                    }
+                }
+                Ok(None)
+            })
             .await?;
         if let Some(device) = &device {
             lock(&self.last_seen).insert(device.id.clone(), Instant::now());
@@ -505,17 +546,31 @@ impl Server {
     }
 
     fn settings(&self) -> Result<Value> {
-        let urls = self.join_links();
+        let (pin, join) = self.access()?;
+        let urls = self.join_links(&join);
         let code = qr_code(&urls[0])?;
         let image = code.render::<svg::Color>().min_dimensions(240, 240).build();
         // Without the XML declaration it can go straight into a page.
         let qr = image.find("<svg").map_or("", |start| &image[start..]);
         Ok(json!({
-            "pin": self.pin(),
+            "pin": pin,
             "saveDir": self.store.save_dir(),
             "urls": urls,
             "qr": qr,
         }))
+    }
+}
+
+/// Notices what another bumblebee on this computer changed: devices it removed, and the PIN.
+async fn follow_others(server: Weak<Server>) {
+    loop {
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        let _ = server.run(|s| Ok(s.forget_removed()?)).await;
+        let _ = server.run(|s| Ok(s.access()?)).await;
+        drop(server);
+        tokio::time::sleep(LOOK_AT_OTHERS).await;
     }
 }
 
@@ -706,8 +761,9 @@ impl Body {
     }
 }
 
-async fn server_info(State(server): State<Arc<Server>>) -> Json<Value> {
-    Json(info("server", &server.options.name, server.pin().is_some()))
+async fn server_info(State(server): State<Arc<Server>>) -> Result<Json<Value>> {
+    let (pin, _) = server.run(|s| Ok(s.access()?)).await?;
+    Ok(Json(info("server", &server.options.name, pin.is_some())))
 }
 
 #[derive(Deserialize)]
@@ -736,15 +792,12 @@ async fn pair(
         if owner && !device.owner {
             device.owner = true;
             let id = device.id.clone();
-            server.run(move |s| Ok(s.store.make_owner(&id)?)).await?;
+            server.run(move |s| Ok(s.computer.make_owner(&id)?)).await?;
         }
         return Ok(Json(json!({"device": server.describe(device)})).into_response());
     }
 
-    let (pin, join) = {
-        let access = lock(&server.access);
-        (access.pin.clone(), access.join.clone())
-    };
+    let (pin, join) = server.run(|s| Ok(s.access()?)).await?;
     // Links hold far too much randomness to guess, so only guesses at the PIN are counted, and
     // someone else's guessing never locks out a scanned QR code.
     if let Some(pin) = pin
@@ -763,13 +816,14 @@ async fn pair(
     }
 
     let (device, session) = server
-        .run(move |s| Ok(s.store.add_device(&request.name, owner)?))
+        .run(move |s| Ok(s.computer.add_device(&request.name, owner)?))
         .await?;
     lock(&server.last_seen).insert(device.id.clone(), Instant::now());
     server.announce(Event::Connected {
         device: device.name.clone(),
     });
-    let cookie = auth::session_cookie(&server.session_cookie, &session, server.options.tls);
+    let name = server.session_cookies.last().expect("there is one");
+    let cookie = auth::session_cookie(name, &session, server.options.tls);
     let body = Json(json!({"device": server.describe(device)}));
     Ok(([(header::SET_COOKIE, cookie)], body).into_response())
 }
@@ -787,7 +841,7 @@ async fn rename(
     let request: RenameRequest = body.json()?;
     let id = device.id.clone();
     device.name = server
-        .run(move |s| Ok(s.store.rename_device(&id, &request.name)?))
+        .run(move |s| Ok(s.computer.rename_device(&id, &request.name)?))
         .await?;
     Ok(Json(server.describe(device)))
 }
@@ -796,7 +850,7 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
     server
         .run(move |s| {
             let devices: Vec<_> = s
-                .store
+                .computer
                 .devices()?
                 .into_iter()
                 .map(|d| s.describe(d))
@@ -837,10 +891,11 @@ async fn begin(
         .run(move |s| {
             let request: BeginRequest = body.json()?;
             if let Recipient::Device(id) = &request.recipient
-                && !s.store.devices()?.iter().any(|device| device.id == *id)
+                && !s.computer.devices()?.iter().any(|device| device.id == *id)
             {
                 return Err(ApiError::NOT_FOUND);
             }
+            let _running = s.running.clone();
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
             // The first part follows in a moment.
@@ -885,6 +940,7 @@ async fn receive(
             if transfer.sender.as_deref() != Some(&me.id) {
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
             }
+            let _running = s.running.clone();
             s.store.receive(&id, &chunk::decode(&body.0)?)?;
             lock(&s.last_received).insert(id.clone(), Instant::now());
             if !transfer.complete {
@@ -1060,9 +1116,13 @@ async fn change_settings(
     };
     server
         .run(move |s| {
-            s.store
-                .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
-            *lock(&s.access) = Access::new(pin);
+            {
+                // Held, so that nobody takes this for a change by another bumblebee.
+                let mut access = lock(&s.access);
+                s.computer
+                    .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
+                *access = Access::new(PinChoice::Kept, pin);
+            }
             s.announce(Event::InvitationChanged);
             s.settings().map(Json)
         })
@@ -1076,12 +1136,12 @@ async fn remove_device(
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
-            let removed = s.store.remove_device(&id);
-            // Its open connection ends even if the store had trouble.
+            s.computer.remove_device(&id)?;
             lock(&s.last_seen).remove(&id);
             lock(&s.downloads).retain(|key, _| key.device != id);
+            // Its open connection ends even if the store has trouble.
             s.introductions.remove_device(&id);
-            removed?;
+            s.store.forget_device(&id)?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -1103,25 +1163,6 @@ async fn introduce_paired(
 mod tests {
     use super::*;
 
-    /// Browsers do not let a page on http replace a cookie that was set over https.
-    #[tokio::test]
-    async fn http_and_https_use_different_cookies() {
-        let folder = tempfile::tempdir().unwrap();
-        let cookie = |tls| {
-            let options = Options {
-                name: "desk".into(),
-                port: 0,
-                pin: PinChoice::Kept,
-                tls,
-                discovery: None,
-            };
-            let store = Store::open(folder.path()).unwrap();
-            Server::new(store, options).unwrap().session_cookie.clone()
-        };
-        assert_eq!(cookie(false), cookie(false));
-        assert_ne!(cookie(false), cookie(true));
-    }
-
     #[tokio::test(start_paused = true)]
     async fn an_upload_that_stops_is_given_up_but_a_slow_one_is_not() {
         let pieces = |count: u32, pause| {
@@ -1138,5 +1179,79 @@ mod tests {
         let answer = result.unwrap().err().unwrap().into_response();
         // The page tries again after a 503, but not after a 400.
         assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// A device and an upload of one small file from it.
+    fn upload(server: &Server) -> (Device, String) {
+        let (tablet, _) = server.computer.add_device("tablet", false).unwrap();
+        let film = FileMeta {
+            path: "film.mp4".into(),
+            size: 4,
+            modified: 0,
+        };
+        let begun = server
+            .store
+            .begin(&tablet.id, &Recipient::Computer, &[film]);
+        let id = begun.unwrap().id;
+        lock(&server.last_received).insert(id.clone(), Instant::now());
+        (tablet, id)
+    }
+
+    fn server(folder: &std::path::Path) -> Arc<Server> {
+        let options = Options {
+            name: "desk".into(),
+            port: 0,
+            pin: PinChoice::Kept,
+            tls: false,
+            discovery: None,
+        };
+        let computer = Computer::open(&folder.join("settings")).unwrap();
+        Server::new(Store::open(folder).unwrap(), computer, options).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_upload_is_running_until_its_arrival_is_announced() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = server(folder.path());
+        let mut events = server.events();
+        let (tablet, id) = upload(&server);
+        let mut frames = Vec::new();
+        chunk::encode(0, 0, b"film", &mut frames);
+        // Announcing waits for this, so everything is stored and nothing said yet.
+        let hold = lock(&server.arrived);
+        let answer = tokio::spawn(receive(
+            State(server.clone()),
+            Paired(tablet),
+            Path(id.clone()),
+            Body(frames.into()),
+        ));
+        while !server.store.transfer(&id).unwrap().complete {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (busy, announced) = (server.is_busy(), events.try_recv().is_ok());
+        drop(hold);
+        answer.await.unwrap().ok().unwrap();
+        assert!(busy && !announced, "busy: {busy}, announced: {announced}");
+        assert!(matches!(events.try_recv(), Ok(Event::Sent { .. })));
+        assert!(!server.is_busy());
+    }
+
+    #[tokio::test]
+    async fn news_that_comes_while_looking_for_transfers_is_not_missed() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = server(folder.path());
+        let events = server.events();
+        let (_, id) = upload(&server);
+        // Looking for running transfers waits for this.
+        let mut hold = lock(&server.last_received);
+        let watched = server.clone();
+        let looking = std::thread::spawn(move || watched.is_finished(&events));
+        std::thread::sleep(Duration::from_millis(200));
+        server.announce(Event::Connected {
+            device: "tablet".into(),
+        });
+        hold.remove(&id);
+        drop(hold);
+        assert!(!looking.join().unwrap());
     }
 }

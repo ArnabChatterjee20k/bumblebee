@@ -76,6 +76,65 @@ impl Screen {
         print(&format!("{time}  {}\n", text.to_string()));
     }
 
+    /// For `introduce`: `here` works on this computer, `other` on other devices.
+    pub fn introduce(&self, here: Option<&str>, other: Option<&str>) {
+        print(&self.introduction(here, other));
+    }
+
+    fn introduction(&self, here: Option<&str>, other: Option<&str>) -> String {
+        const TITLE: &str =
+            "bumblebee introduces devices to each other, and never sees their files.";
+        const GUIDE: &str =
+            "See https://github.com/ArnabChatterjee20k/bumblebee/blob/main/docs/hosting.md";
+        const STOP: &str = "Press Ctrl-C to stop.";
+        let reach = match other {
+            Some(_) => {
+                "These addresses work in your own network. For devices elsewhere, it needs a public address with https."
+            }
+            None => {
+                "This address works only on this computer. For other devices, connect it to a network and leave out --bind, or put a proxy with https in front."
+            }
+        };
+        let here = here.map(|link| format!("  On this computer:   {link}"));
+        let other_line = other.map(|link| format!("  On another device:  {link}"));
+        let mut lines = vec![String::new(), TITLE.into(), String::new()];
+        lines.extend(here.iter().chain(&other_line).cloned());
+        lines.extend(["", reach, GUIDE, "", STOP].map(String::from));
+
+        // A code that fits; without one, the addresses are enough.
+        if let (Some(size), Some(link)) = (self.size, other)
+            && let Some(code) = code(link)
+            && let Some(width) = size.width.checked_sub(code[0].chars().count() + GAP.len())
+            && width >= NARROWEST
+        {
+            let beside = [
+                TITLE,
+                "",
+                SCAN,
+                "Or open this address on the phone:",
+                link,
+                "",
+                reach,
+            ];
+            let beside: Vec<String> = beside
+                .iter()
+                .flat_map(|text| match text.is_empty() {
+                    true => vec![String::new()],
+                    false => wrap(text, width),
+                })
+                .collect();
+            let mut with_code = vec![String::new()];
+            with_code.extend(side_by_side(&code, &beside));
+            with_code.extend(here.iter().map(|line| line.trim_start().to_string()));
+            with_code.extend([GUIDE, STOP].map(String::from));
+            let rows: usize = with_code.iter().map(|line| rows_of(line, size.width)).sum();
+            if rows < size.height {
+                lines = with_code;
+            }
+        }
+        lines.join("\n") + "\n"
+    }
+
     fn plain(&self, invitation: &Invitation, start: &Start) -> String {
         let mut lines = vec![String::new(), start.title.clone(), String::new()];
         let mut fact = |name: &str, value: &str| lines.push(format!("  {name:<19} {value}"));
@@ -392,6 +451,34 @@ mod tests {
             }
             let shown: String = shown.split([' ', '\n', '█', '▀', '▄']).collect();
             assert!(shown.contains(folder), "{shown}");
+        }
+    }
+
+    #[test]
+    fn introduce_shows_a_code_when_a_phone_can_use_it() {
+        let here = Some("http://127.0.0.1:7878");
+        let other = Some("http://192.168.100.100:65535");
+        let show = |size: Option<(usize, usize)>, other| {
+            let size = size.map(|(width, height)| Size { width, height });
+            let with_code = true;
+            Screen { size, with_code }.introduction(here, other)
+        };
+        let shown = show(Some((80, 24)), other);
+        assert!(shown.contains("██") && shown.contains(SCAN), "{shown}");
+        assert!(shown.contains("192.168.100.100:65535\n"), "{shown}");
+        assert!(shown.lines().count() < 24, "{shown}");
+        assert!(shown.lines().all(|line| line.chars().count() <= 80));
+        // In a log, in a small window, and for an address that only works on this computer.
+        for (size, other) in [
+            (None, other),
+            (Some((80, 12)), other),
+            (Some((50, 24)), other),
+            (Some((80, 24)), None),
+        ] {
+            let shown = show(size, other);
+            assert!(!shown.contains("██") && !shown.contains(SCAN), "{shown}");
+            assert!(shown.contains("http://127.0.0.1:7878"), "{shown}");
+            assert!(other.is_none_or(|link| shown.contains(link)), "{shown}");
         }
     }
 
