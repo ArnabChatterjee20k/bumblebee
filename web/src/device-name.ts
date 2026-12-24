@@ -73,18 +73,23 @@ const asksAboutNames = (userAgent = navigator.userAgent): boolean =>
  * Over http, Chrome and its relatives hold many downloads back. On Android they also ask when the
  * name is there already, and once more about apps. The page sees neither question nor answer.
  */
-export function rightAnswer(
-  names: string[],
-  userAgent = navigator.userAgent,
-  isSecure = globalThis.isSecureContext,
-): string | null {
+function rightAnswers(names: string[], userAgent: string, isSecure: boolean): string[] {
   const isHeldBack =
     !isSecure && /Chrome\//.test(userAgent) && names.some((name) => !MEDIA.test(name));
   if (asksAboutNames(userAgent)) {
-    return isHeldBack ? "“Keep”, “Download” or “Download anyway”" : "“Download”";
+    return isHeldBack ? ["“Keep”", "“Download”", "“Download anyway”"] : ["“Download”"];
   }
-  return isHeldBack ? "“Keep”" : null;
+  return isHeldBack ? ["“Keep”"] : [];
 }
+
+const either = (answers: string[]): string | null =>
+  answers.join(", ").replace(/, ([^,]+)$/, " or $1") || null;
+
+export const rightAnswer = (
+  names: string[],
+  userAgent = navigator.userAgent,
+  isSecure = globalThis.isSecureContext,
+): string | null => either(rightAnswers(names, userAgent, isSecure));
 
 /** What was handed to the browser's downloads: one file, or a zip of several. */
 interface Downloaded {
@@ -96,10 +101,26 @@ const zipName = ({ label }: Downloaded) => `${label.replace(/[/\\]/g, "_")}.zip`
 // The one file in a folder has the name of the folder here.
 const called = (download: Downloaded) => (download.files === 1 ? "it" : `“${zipName(download)}”`);
 
+const nameOf = (download: Downloaded) =>
+  download.files === 1 ? download.label : zipName(download);
+
 /** What to do when the browser asks about the download, or null when it won't. */
 export function keepHint(download: Downloaded): string | null {
-  const answer = rightAnswer([download.files === 1 ? download.label : zipName(download)]);
+  const answer = rightAnswer([nameOf(download)]);
   return answer && `If the browser asks about ${called(download)}, choose ${answer}.`;
+}
+
+/**
+ * The same in short, for a file on its way: the next question has to fit on the screen below it.
+ * The question about apps comes last, and by then the card says all of it.
+ */
+export function shortKeepHint(
+  download: Downloaded,
+  userAgent = navigator.userAgent,
+  isSecure = globalThis.isSecureContext,
+): string | null {
+  const answer = either(rightAnswers([nameOf(download)], userAgent, isSecure).slice(0, 2));
+  return answer && `If the browser asks, choose ${answer}.`;
 }
 
 /** For after the download began. The page can't tell whether it ended, or whether it is kept. */
