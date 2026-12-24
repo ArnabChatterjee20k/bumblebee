@@ -101,7 +101,7 @@ test("a file arrives, and its chunks go when the transfer is dismissed", async (
   expect(sending.snapshot.transferred).toBe(content.length);
   expect(receiving.snapshot.transferred).toBe(content.length);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
-  await receiving.dismiss();
+  await receiving.dismiss(async () => false);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(0);
   expect(await store.transfers()).toEqual([]);
 });
