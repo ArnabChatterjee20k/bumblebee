@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { forgetDevice, type ServerState, type Settings, setPin } from "./api";
 import { MAX_NAME } from "./device-name";
 import type { Direct } from "./direct";
+import { forgetKnown } from "./known-devices";
 import type { Session } from "./session";
 import { ConfirmButton, Dialog, errorText, FieldForm } from "./ui";
 
@@ -54,6 +55,8 @@ function PinSetting(props: {
   label: string;
   hint: string;
   offHint: string;
+  /** In place of the hints. */
+  state?: string;
   pin: string | null;
   onChange: (pin: string | null) => Promise<void>;
 }) {
@@ -67,7 +70,7 @@ function PinSetting(props: {
       <FieldForm
         key={props.pin}
         label={props.label}
-        hint={props.pin ? props.hint : `Off. ${props.offHint}`}
+        hint={props.state ?? (props.pin ? props.hint : `Off. ${props.offHint}`)}
         value={props.pin ?? ""}
         action={props.pin ? "Change" : "Turn on"}
         maxLength={MAX_PIN}
@@ -90,18 +93,32 @@ function PinSetting(props: {
 
 function ReceivePin({ direct }: { direct: Direct }) {
   const [pin, setPin] = useState<string | null>(null);
+  const [isUnreadable, setUnreadable] = useState(false);
+  const { warning, lost } = direct.state;
   useEffect(() => {
-    void direct.getReceivePin().then(setPin);
-  }, [direct]);
+    direct.getReceivePin().then(
+      (stored) => {
+        setPin(stored);
+        setUnreadable(false);
+      },
+      () => setUnreadable(true),
+    );
+  }, [direct, warning, lost]); // what is stored may be gone, or readable again
   return (
     <PinSetting
       label="PIN to send to this device directly"
       hint="You are still asked before anything is saved."
       offHint="You are asked before anything is saved."
+      state={
+        isUnreadable
+          ? "It can’t be read right now. Until then, nobody can send to this device directly."
+          : undefined
+      }
       pin={pin}
       onChange={async (changed) => {
         await direct.setReceivePin(changed);
         setPin(changed);
+        setUnreadable(false);
       }}
     />
   );
@@ -122,6 +139,7 @@ function ConnectedDevices({ session, state }: { session: Session; state: ServerS
       title="Connected devices"
       empty="No other devices yet."
       devices={others}
+      forgetting="It has to connect again. Files that it left for others or that wait for it are deleted. Saved files stay."
       problem={problem}
       onForget={forget}
     />
@@ -130,18 +148,23 @@ function ConnectedDevices({ session, state }: { session: Session; state: ServerS
 
 function RememberedDevices({ direct }: { direct: Direct }) {
   const [problem, setProblem] = useState<string | null>(null);
+  const forget = (id: string) => {
+    const name = direct.state.peers.find((peer) => peer.id === id)?.name;
+    direct.unpair(id).then(
+      () => {
+        if (name) forgetKnown(name);
+        setProblem(null);
+      },
+      (error) => setProblem(errorText(error)),
+    );
+  };
   return (
     <DeviceRows
       title="Remembered devices"
       empty="None are here right now."
       devices={direct.state.peers.filter(({ paired }) => paired)}
       problem={problem}
-      onForget={(id) =>
-        direct.unpair(id).then(
-          () => setProblem(null),
-          (error) => setProblem(errorText(error)),
-        )
-      }
+      onForget={forget}
     />
   );
 }
@@ -150,6 +173,8 @@ const DeviceRows = (props: {
   title: string;
   empty: string;
   devices: { id: string; name: string }[];
+  /** What else forgetting one does. */
+  forgetting?: string;
   problem: string | null;
   onForget: (id: string) => void;
 }) => (
@@ -163,6 +188,7 @@ const DeviceRows = (props: {
           <ConfirmButton
             label="Forget"
             question="Forget it?"
+            explanation={props.forgetting}
             onConfirm={() => props.onForget(id)}
           />
         </li>

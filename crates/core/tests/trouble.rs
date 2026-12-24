@@ -110,6 +110,33 @@ fn being_killed_while_saving_leaves_no_empty_or_second_file() {
 }
 
 #[test]
+fn a_file_that_cannot_be_saved_does_not_block_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let files = [
+        meta("d/x", 1),
+        meta("d/x/y", 1),
+        meta("d/z", 1),
+        meta("d/empty", 0),
+    ];
+    let id = begin(&store, &files).id;
+    for file in 0..3 {
+        send(&store, &id, &[(file, b"a")]).unwrap();
+    }
+    let transfer = store.transfer(&id).unwrap();
+    assert!(transfer.complete);
+    assert_eq!(transfer.problems, 1);
+    assert!(store.missing(&id).unwrap().is_empty());
+    let problems: Vec<_> = store.files(&id).unwrap();
+    assert!(problems.iter().all(|f| f.complete == f.problem.is_none()));
+    assert!(problems[1].problem.as_ref().unwrap().contains("folder"));
+    assert_eq!(names(&dir.path().join("d")), ["empty", "x", "z"]);
+
+    // Sending again goes on with the same transfer.
+    assert_eq!(begin(&store, &files).id, id);
+}
+
+#[test]
 fn a_list_may_not_claim_more_than_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
@@ -152,6 +179,49 @@ fn a_save_folder_that_went_away_is_named() {
     assert_eq!(fs::read(drive.join("a")).unwrap(), b"a");
 }
 
+/// Unlike moving it back, this makes other files of it, as a drive has when it is plugged in again.
+#[cfg(unix)]
+fn plug_in_again(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        match entry.file_type().unwrap().is_dir() {
+            true => plug_in_again(&entry.path(), &to.join(entry.file_name())),
+            false => drop(fs::copy(entry.path(), to.join(entry.file_name())).unwrap()),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_drive_that_was_plugged_in_again_is_used_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let (drive, out) = (dir.path().join("My drive"), dir.path().join("elsewhere"));
+    fs::write(dir.path().join("letter"), "dear").unwrap();
+    let store = open(&drive);
+    let id = begin(&store, &[meta("a", 1), meta("b", 1)]).id;
+    let (offer, _) = store.offer(&[dir.path().join("letter")]).unwrap();
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    // Nothing happens as long as it is the same one.
+    store.reopen_if_replaced().unwrap();
+    for _ in 0..2 {
+        fs::rename(&drive, &out).unwrap();
+        store.reopen_if_replaced().unwrap();
+        assert!(!drive.exists());
+        plug_in_again(&out, &drive);
+        fs::remove_dir_all(&out).unwrap();
+        store.reopen_if_replaced().unwrap();
+        assert!(matches!(Store::open(&drive), Err(Error::AlreadyRunning(_))));
+        // What was written last is still there, and so is what this run offers.
+        assert_eq!(store.missing(&id).unwrap(), [(1, vec![0])]);
+        assert_eq!(store.transfer(&offer.id).unwrap().files, 1);
+    }
+    send(&store, &id, &[(1, b"b")]).unwrap();
+    assert_eq!(names(&drive), ["a", "b"]);
+    drop(store);
+    assert!(open(&drive).transfer(&id).unwrap().complete);
+}
+
 #[test]
 fn removing_during_an_upload_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -159,10 +229,9 @@ fn removing_during_an_upload_leaves_nothing() {
     let incoming = dir.path().join(".bumblebee/incoming");
     let content = vec![1; 100_000];
     for round in 0..200 {
-        let (device, _) = store.add_device("phone", false).unwrap();
         let files: Vec<_> = (0..200).map(|i| meta(format!("f{i}"), 100_000)).collect();
         let id = store
-            .begin(&device.id, &Recipient::Everyone, &files)
+            .begin("phone", &Recipient::Everyone, &files)
             .unwrap()
             .id;
         std::thread::scope(|scope| {
@@ -178,7 +247,7 @@ fn removing_during_an_upload_leaves_nothing() {
             std::thread::sleep(Duration::from_millis(5));
             match round % 2 {
                 0 => store.remove_transfer(&id).unwrap(),
-                _ => store.remove_device(&device.id).unwrap(),
+                _ => store.forget_device("phone").unwrap(),
             }
         });
         assert!(names(&incoming).is_empty(), "round {round}");
@@ -248,6 +317,23 @@ fn many_files_with_one_name_are_saved_quickly() {
     );
 }
 
+#[test]
+fn data_that_did_not_reach_the_disk_is_asked_for_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [meta("a", 2 * chunk::CHUNK_SIZE)];
+    let id = {
+        let store = open(dir.path());
+        let id = begin(&store, &files).id;
+        send(&store, &id, &[(0, &vec![1; chunk::CHUNK_SIZE as usize])]).unwrap();
+        assert_eq!(store.missing(&id).unwrap(), [(0, vec![1])]);
+        id
+    };
+    fs::remove_file(dir.path().join(format!(".bumblebee/incoming/{id}/0"))).unwrap();
+    let store = open(dir.path());
+    assert_eq!(begin(&store, &files).received, 0);
+    assert_eq!(store.missing(&id).unwrap(), [(0, vec![0, 1])]);
+}
+
 /// The tables as the first version made them.
 const FIRST_VERSION: &str = "
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -262,7 +348,6 @@ const FIRST_VERSION: &str = "
         received_bytes INTEGER NOT NULL DEFAULT 0, destination TEXT NOT NULL,
         reserved TEXT, complete INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (transfer, idx)) WITHOUT ROWID;
-    INSERT INTO settings VALUES ('pin', '123456');
     INSERT INTO transfers VALUES ('t', 'phone', '@computer', 'trip', 'f', 1),
         ('r', 'phone', '@everyone', 'b', 'g', 1);";
 
@@ -329,7 +414,6 @@ fn goes_on_with_a_transfer_of_the_first_version() {
 
     for _ in 0..2 {
         let store = open(dir.path());
-        assert_eq!(store.setting("pin").unwrap().unwrap(), "123456");
         assert_eq!(fs::read(trip.join("named")).unwrap(), b"n");
         assert_eq!(store.missing("t").unwrap(), [(2, vec![1]), (3, vec![0])]);
         let relayed = &store.downloads("r", None).unwrap()[0].location;
@@ -344,6 +428,18 @@ fn goes_on_with_a_transfer_of_the_first_version() {
     assert_eq!(names(dir.path()), ["trip (1)"]);
     assert_eq!(names(&trip), ["deep", "named", "none", "saved"]);
     assert_eq!(fs::read(trip.join("deep/half")).unwrap().len(), 8388609);
+}
+
+#[cfg(unix)]
+#[test]
+fn names_a_disk_does_not_allow_are_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    // Makes the store's try fail, as on a drive that was made for Windows.
+    fs::create_dir_all(dir.path().join(".bumblebee/any: name?")).unwrap();
+    let store = open(dir.path());
+    let id = begin(&store, &[meta("12:30/why?.txt", 1)]).id;
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    assert!(dir.path().join("12_30/why_.txt").exists());
 }
 
 #[test]
@@ -362,6 +458,12 @@ fn very_many_tiny_files_fit_in_one_request() {
 
 #[test]
 fn a_transfer_finished_at_the_start_is_not_sent_twice() {
+    for tidied in [false, true] {
+        finish_at_the_start(tidied);
+    }
+}
+
+fn finish_at_the_start(tidied: bool) {
     let dir = tempfile::tempdir().unwrap();
     let files = [meta("trip/a", 1)];
     // Everything arrived, and then the power went.
@@ -378,6 +480,13 @@ fn a_transfer_finished_at_the_start_is_not_sent_twice() {
 
     let store = open(dir.path());
     assert_eq!(fs::read(dir.path().join("trip/a")).unwrap(), b"a");
+    if tidied {
+        // The sender saw that it is there, so sending the same again is meant that way.
+        store.take_off_list(&id, true, false).unwrap();
+        assert_ne!(begin(&store, &files).id, id);
+        assert!(store.transfer(&id).is_ok(), "the owner still has it");
+        return;
+    }
     let again = begin(&store, &files);
     assert_eq!((&again.id, again.complete), (&id, true));
     // Now the sender knows, so one more time is meant that way.
@@ -393,4 +502,37 @@ fn starting_again_writes_nothing_to_the_database() {
     let before = fs::read(&database).unwrap();
     drop(open(dir.path()));
     assert!(fs::read(&database).unwrap() == before);
+}
+
+#[test]
+fn what_could_not_be_saved_is_tried_again_and_keeps_its_reason_until_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let files = [meta("d/a", 1), meta("d/x/y", 1)];
+    fs::create_dir(dir.path().join("d")).unwrap();
+    let id = begin(&store, &files).id;
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    // Something else is where its folder must be.
+    let blocked = dir.path().join("d (1)/x");
+    fs::write(&blocked, "in the way").unwrap();
+    send(&store, &id, &[(1, b"b")]).unwrap();
+    assert_eq!(store.retry_problems().unwrap(), 1);
+    let transfer = store.transfer(&id).unwrap();
+    assert_eq!((transfer.complete, transfer.problems), (true, 1));
+
+    fs::remove_file(&blocked).unwrap();
+    assert_eq!(store.retry_problems().unwrap(), 0);
+    let transfer = store.transfer(&id).unwrap();
+    assert_eq!((transfer.complete, transfer.problems), (true, 0));
+    assert!(
+        store
+            .files(&id)
+            .unwrap()
+            .iter()
+            .all(|f| f.problem.is_none())
+    );
+    assert_eq!(fs::read(blocked.join("y")).unwrap(), b"b");
+    // The sender was told to send it again and does not know that it worked meanwhile.
+    assert_eq!(begin(&store, &files).id, id);
+    assert_eq!(names(dir.path()), ["d", "d (1)"]);
 }

@@ -3,6 +3,7 @@
 //! Devices that share a secret room, or that are near each other, can exchange signals. Nobody
 //! learns of a room they are not in.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,6 +26,9 @@ const MAX_ROOMS: usize = 32;
 const MAX_GROUP: usize = 64;
 const MAX_PEERS: usize = 10_000;
 const MAX_PER_ADDRESS: usize = 64;
+/// Tabs of one paired device, so that it leaves room for others. Connections that were cut off
+/// count for a moment too.
+const MAX_PER_DEVICE: usize = 16;
 /// A device may send this many messages at once, then one per `MESSAGE_PAUSE`.
 const MESSAGE_BURST: u32 = 200;
 const MESSAGE_PAUSE: Duration = Duration::from_millis(50);
@@ -47,6 +51,8 @@ struct State {
     peers: HashMap<String, Peer>,
     groups: HashMap<Group, HashSet<String>>,
     codes: HashMap<String, Code>,
+    /// Counts up each time a page shows itself.
+    turns: u64,
 }
 
 struct Peer {
@@ -56,6 +62,8 @@ struct Peer {
     address: Option<IpAddr>,
     /// The paired device behind it, on a home server.
     device: Option<String>,
+    /// When it last showed itself. Of several tabs of one device, the highest is the one in use.
+    turn: u64,
     outbox: mpsc::UnboundedSender<Waiting>,
     /// Bytes `outbox` still has room for.
     room_left: Arc<Semaphore>,
@@ -95,6 +103,7 @@ enum Request {
 struct PeerInfo<'a> {
     id: &'a str,
     name: &'a str,
+    device: Option<&'a str>,
     rooms: Vec<&'a str>,
     nearby: bool,
     address: Option<IpAddr>,
@@ -129,7 +138,9 @@ impl Introductions {
             let mut state = self.state();
             let network = address.map(network_of);
             let same = |peer: &&Peer| peer.address.map(network_of) == network;
+            let own = |peer: &&Peer| device.is_some() && peer.device == device;
             if state.peers.len() >= MAX_PEERS
+                || state.peers.values().filter(own).count() >= MAX_PER_DEVICE
                 || network.is_some() && state.peers.values().filter(same).count() >= MAX_PER_ADDRESS
             {
                 return Err(ApiError::TooManyAttempts { retry_after: 60 });
@@ -139,6 +150,7 @@ impl Introductions {
                 groups: Vec::new(),
                 address,
                 device,
+                turn: 0,
                 outbox,
                 room_left: Arc::new(Semaphore::new(MAX_WAITING)),
                 others_changed,
@@ -153,6 +165,13 @@ impl Introductions {
             .max_message_size(MAX_MESSAGE)
             .max_frame_size(MAX_MESSAGE)
             .on_upgrade(move |socket| member.talk(socket, messages, changes)))
+    }
+
+    /// The paired devices that are connected right now.
+    pub fn devices(&self) -> Vec<String> {
+        let state = self.state();
+        let devices = state.peers.values().filter_map(|peer| peer.device.clone());
+        devices.collect()
     }
 
     /// Cuts off a device that is no longer paired.
@@ -235,6 +254,8 @@ impl State {
             return true;
         };
         peer.name = clean_device_name(name);
+        self.turns += 1;
+        peer.turn = self.turns;
         let near = match (home, peer.address) {
             (true, _) => Some(Group::Near(None)),
             (false, Some(address)) => Some(Group::Near(Some(network_of(address)))),
@@ -321,7 +342,10 @@ impl State {
             .filter(|other| *other != id)
             .filter_map(|other| self.info(id, other, home))
             .collect();
-        others.sort_by_key(|other| (other.name, other.id));
+        others.sort_by_key(|other| {
+            let turn = other.device.map(|_| Reverse(self.peers[other.id].turn));
+            (other.device, turn, other.name, other.id)
+        });
         Some(json!({"type": "peers", "peers": others}).to_string().into())
     }
 
@@ -331,6 +355,7 @@ impl State {
         let mut info = PeerInfo {
             id,
             name: &peer.name,
+            device: peer.device.as_deref(),
             rooms: Vec::new(),
             nearby: false,
             address: peer.address.filter(|address| home && is_private(*address)),

@@ -15,19 +15,26 @@ const named = <T extends { name: string }>(list: T[], name: string) =>
   list.filter((item) => item.name === name);
 
 /**
- * One entry per real device. The server and direct mode use different ids, so a device and a peer
- * are joined by name, but only when no other device or peer has it.
+ * One entry per real device, whatever number of tabs it has open. The first of its peers is the tab
+ * in use.
  */
 export function listTargets(state: ServerState | null, peers: Peer[]): Target[] {
-  if (!state) return tellApart(peers.map(directTarget));
-  const others = state.devices.filter((device) => device.id !== state.me.id);
-  const twin = (name: string) => {
-    const matches = named(peers, name);
-    return matches.length === 1 && named(others, name).length === 1 ? matches[0] : undefined;
-  };
+  const pageOf = (device: string) => peers.find((peer) => peer.device === device);
+  const inUse = peers.filter((peer) => !peer.device || pageOf(peer.device) === peer);
+  if (!state) return tellApart(inUse.map(directTarget));
+  // A page that opens is known here a moment before the computer lists its device.
+  const listed = new Set(state.devices.map(({ id }) => id)).add(state.me.id);
+  const justOpened = inUse.flatMap(({ device, name }) =>
+    device && !listed.has(device) ? [{ id: device, name, owner: false, online: true }] : [],
+  );
+  // In the order of the computer's list, so that no row moves when it is listed.
+  const place = ({ name, id }: { name: string; id: string }) => `${name}\n${id}`;
+  const others = [...state.devices, ...justOpened]
+    .filter(({ id }) => id !== state.me.id)
+    .sort((a, b) => (place(a) < place(b) ? -1 : 1));
   // The page open on the computer itself is not a second place to send to.
   const owners = others.filter((device) => device.owner);
-  const onComputer = owners.find(({ name }) => twin(name)) ?? owners[0];
+  const onComputer = owners.find(({ id }) => pageOf(id)) ?? owners[0];
   const devices = others
     .filter((device) => device !== onComputer)
     .map(
@@ -36,8 +43,8 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
         kind: device.owner ? "computer" : "device",
         name: device.name,
         recipient: { kind: "device", id: device.id },
-        peerId: twin(device.name)?.id ?? null,
-        online: device.online || twin(device.name) !== undefined,
+        peerId: pageOf(device.id)?.id ?? null,
+        online: device.online || pageOf(device.id) !== undefined,
       }),
     )
     // Pages on the computer come last.
@@ -47,7 +54,7 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
     kind: "computer",
     name: state.computer,
     recipient: { kind: "computer" },
-    peerId: (onComputer && twin(onComputer.name)?.id) ?? null,
+    peerId: (onComputer && pageOf(onComputer.id)?.id) ?? null,
     online: true,
   };
   const everyone: Target = {
@@ -58,25 +65,15 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
     peerId: null,
     online: true,
   };
-  // A single peer with our own name is this device in another tab.
-  const ownPeers = named(peers, state.me.name);
-  const ownTab = ownPeers.length === 1 && named(others, state.me.name).length === 0;
-  const used = new Set([computer, ...devices].map(({ peerId }) => peerId));
-  const directOnly = peers
-    .filter((peer) => !used.has(peer.id) && !(ownTab && peer === ownPeers[0]))
-    .map(directTarget);
-  return tellApart([
-    computer,
-    ...devices,
-    ...directOnly,
-    ...(devices.length > 0 ? [everyone] : []),
-  ]);
+  return tellApart([computer, ...devices, ...(devices.length > 0 ? [everyone] : [])]);
 }
 
 export const COMPUTER = "computer";
 
+const PEER = "peer:";
+
 const directTarget = (peer: Peer): Target => ({
-  key: `peer:${peer.id}`,
+  key: `${PEER}${peer.id}`,
   kind: "device",
   name: peer.name,
   recipient: null,
@@ -100,13 +97,11 @@ export function ownName({ me, devices }: ServerState): string {
   return named(devices, me.name).length > 1 ? `${me.name} ${mark(me.id)}` : me.name;
 }
 
-/** Who files go to. It stays as it is while the device is away. */
+/** Who files go to. */
 export interface Choice {
   target: Target;
   /** The person picked the direct way, or a device that was only there directly. */
   direct: boolean;
-  /** Its place in the list. */
-  position: number;
   /** Nobody chose it yet, so something else may be offered when it is removed. */
   isDefault?: boolean;
 }
@@ -117,7 +112,7 @@ export interface CurrentChoice {
   targets: Target[];
   /** Files can go there right now. */
   ready: boolean;
-  /** The computer no longer knows it, so waiting for it is no use. */
+  /** It is not in the list any more, so the person has to choose again. */
   removed: boolean;
 }
 
@@ -127,34 +122,14 @@ export const goesDirectly = ({ target, direct }: Choice) => direct || target.rec
 export const choose = (target: Target, direct = false): Choice => ({
   target,
   direct,
-  position: 0,
 });
 
-/**
- * Finds the choice in a newer list. When it is gone it keeps its row, and it is not ready: files
- * must never go to someone else or another way than the one on the screen.
- */
-export function follow(
-  choice: Choice,
-  targets: Target[],
-  /** A computer lists its devices also while they are away, so one that is missing was removed. */
-  listsAway = false,
-): CurrentChoice {
-  const target = findTarget(targets, choice.target);
-  if (!target && (listsAway || choice.target.recipient))
-    return { choice, targets, ready: false, removed: true };
-  if (!target) {
-    const gone = { ...choice.target, online: false };
-    const { position } = choice;
-    return {
-      choice: { ...choice, target: gone },
-      targets: [...targets.slice(0, position), gone, ...targets.slice(position)],
-      ready: false,
-      removed: false,
-    };
-  }
+/** Finds the choice in a newer list. Files must never go to someone else than on the screen. */
+export function follow(choice: Choice, targets: Target[]): CurrentChoice {
+  const target = targets.find(({ key }) => key === choice.target.key);
+  if (!target) return { choice, targets, ready: false, removed: true };
   return {
-    choice: { ...choice, target, position: targets.indexOf(target) },
+    choice: { ...choice, target },
     targets,
     ready: (goesDirectly({ ...choice, target }) ? target.peerId : target.recipient) !== null,
     removed: false,
@@ -166,27 +141,34 @@ export function currentChoice(
   chosen: Choice | null,
   targets: Target[],
   first: Target | undefined,
-  listsAway = false,
 ): CurrentChoice | null {
-  const current = chosen && follow(chosen, targets, listsAway);
+  const current = chosen && follow(chosen, targets);
   if (current && !(current.removed && chosen.isDefault)) return current;
   return first ? follow({ ...choose(first), isDefault: true }, targets) : null;
 }
 
-/** Peer ids change on every connection, so a peer is also found by its name. */
-function findTarget(targets: Target[], chosen: Target): Target | undefined {
-  const same = targets.find((target) => target.key === chosen.key);
-  if (same || chosen.recipient) return same;
-  const matches = named(targets, chosen.name).filter(({ kind }) => kind === "device");
-  return (
-    targets.find((target) => target.peerId === chosen.peerId) ??
-    (matches.length === 1 ? matches[0] : undefined)
-  );
-}
+/**
+ * The key of a device that the computer knows. Without it a device has a new id after every
+ * connection. Then nothing shows that it is the same one, because anyone can have its name.
+ */
+export const lastingKey = ({ key }: Target): string | undefined =>
+  key.startsWith(PEER) ? undefined : key;
 
 /** Files go to the computer unless the person chose someone. Another person is never a default. */
 export const defaultTarget = (targets: Target[]): Target | undefined =>
   targets.find(({ key }) => key === COMPUTER);
+
+/**
+ * Devices that are away share one row, or the list pushes everything else off a phone's screen.
+ * The chosen one stays out of it, because people have to see who gets the files.
+ */
+export function foldAway(targets: Target[], chosen: string | undefined): Target[] {
+  const away = targets.filter(({ online }) => !online);
+  const devices = targets.filter(({ key, kind }) => key !== COMPUTER && kind !== "everyone");
+  // The row would take as much room as the device.
+  if (away.length === 1 && devices.length === 1) return [];
+  return away.filter(({ key }) => key !== chosen);
+}
 
 const CHOICE_KEY = "bumblebee.recipient";
 
@@ -199,10 +181,8 @@ export interface EarlierChoice {
 }
 
 export function rememberChoice({ target, direct }: Choice): void {
-  const { name, recipient } = target;
-  // Peer ids change with every connection, and a name can belong to someone else by then.
-  const key = recipient ? target.key : undefined;
-  sessionStorage.setItem(CHOICE_KEY, JSON.stringify({ key, name, direct } satisfies EarlierChoice));
+  const earlier: EarlierChoice = { key: lastingKey(target), name: target.name, direct };
+  sessionStorage.setItem(CHOICE_KEY, JSON.stringify(earlier));
 }
 
 export const earlierChoice = (): EarlierChoice | null =>

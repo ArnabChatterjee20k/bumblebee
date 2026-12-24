@@ -4,12 +4,12 @@
 //! can reuse it as is.
 
 pub mod chunk;
+mod computer;
 mod error;
 pub mod paths;
 pub mod secret;
 mod store;
 
+pub use computer::{Computer, Device};
 pub use error::{Error, Result};
-pub use store::{
-    Device, FileEntry, FileMeta, Recipient, Store, Transfer, TransferFile, clean_device_name,
-};
+pub use store::{FileEntry, FileMeta, Recipient, Store, Transfer, TransferFile, clean_device_name};

@@ -1,10 +1,13 @@
 //! Which folder received files go to: given, remembered, or asked for once.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use anyhow::{Context, bail};
+
+/// The file that holds the last folder.
+const MEMORY: &str = "save-folder";
 
 /// How to talk to the person at the terminal.
 pub struct Terminal<'a> {
@@ -47,10 +50,15 @@ fn ask(
     terminal: Terminal,
 ) -> io::Result<Option<PathBuf>> {
     let Terminal { input, output } = terminal;
+    writeln!(output, "Where should received files be saved?")?;
     loop {
-        write!(output, "Where should received files be saved? ")?;
-        if let Some(default) = default {
-            write!(output, "[{}] ", default.display())?;
+        match default {
+            Some(default) => write!(
+                output,
+                "Press Enter to use {}, or type another folder: ",
+                default.display()
+            )?,
+            None => write!(output, "Type a folder: ")?,
         }
         output.flush()?;
         let mut answer = String::new();
@@ -65,7 +73,7 @@ fn ask(
         };
         match prepare(&folder) {
             Ok(folder) => return Ok(Some(folder)),
-            Err(error) => writeln!(output, "{} cannot be used: {error}", folder.display())?,
+            Err(error) => writeln!(output, "Sorry, {}.", explain(&folder, &error))?,
         }
     }
 }
@@ -90,22 +98,36 @@ fn prepare(folder: &Path) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// Why `folder` cannot be used, for people.
+pub fn explain(folder: &Path, error: &io::Error) -> String {
+    let shown = folder.display();
+    if let Some(file) = folder.ancestors().find(|part| part.is_file()) {
+        return format!("{} is a file, not a folder", file.display());
+    }
+    match error.kind() {
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            format!("you are not allowed to save files in {shown}")
+        }
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+            format!("the disk with {shown} is full")
+        }
+        ErrorKind::NotFound => format!("{shown} cannot be created there"),
+        ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
+            format!("{shown} is not a name that a folder can have")
+        }
+        _ => format!("{shown} cannot be used: {error}"),
+    }
+}
+
 pub fn remembered() -> Option<PathBuf> {
-    let folder = fs::read_to_string(memory()?).ok()?;
+    let folder = fs::read_to_string(settings()?.join(MEMORY)).ok()?;
     Some(folder.trim_end_matches('\n').into()).filter(|folder: &PathBuf| folder.is_absolute())
 }
 
 pub fn remember(folder: &Path) -> io::Result<()> {
-    let memory = memory().ok_or(io::ErrorKind::NotFound)?;
-    if let Some(parent) = memory.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(memory, format!("{}\n", folder.display()))
-}
-
-/// The file that holds the last folder.
-fn memory() -> Option<PathBuf> {
-    Some(settings()?.join("save-folder"))
+    let config = settings().ok_or(io::ErrorKind::NotFound)?;
+    fs::create_dir_all(&config)?;
+    fs::write(config.join(MEMORY), format!("{}\n", folder.display()))
 }
 
 /// Where bumblebee keeps what belongs to the person and not to one save folder.
@@ -150,7 +172,8 @@ mod tests {
         assert_eq!(
             output,
             format!(
-                "Where should received files be saved? [{}] ",
+                "Where should received files be saved?\n\
+                 Press Enter to use {}, or type another folder: ",
                 expected.display()
             )
         );
@@ -172,8 +195,11 @@ mod tests {
         fs::write(home.path().join("file"), "").unwrap();
         let (folder, output) = answer("~/file\n~/good\n", home.path(), None);
         assert_eq!(folder, Some(home.path().join("good")));
-        assert!(output.contains("file cannot be used: "));
-        assert_eq!(output.matches("Where should").count(), 2);
+        assert!(
+            output.contains("file is a file, not a folder.\n"),
+            "{output}"
+        );
+        assert_eq!(output.matches("Press Enter").count(), 2);
     }
 
     #[test]
@@ -214,5 +240,23 @@ mod tests {
         let home = Path::new("/home/bee");
         let folder = choose(None, Some(home), None).unwrap();
         assert_eq!(folder, Some(home.join("Downloads").join("bumblebee")));
+    }
+
+    #[test]
+    fn problems_with_a_folder_are_told_in_words() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("file");
+        fs::write(&file, "").unwrap();
+        let problem = |folder: &Path| explain(folder, &prepare(folder).unwrap_err());
+        let expected = format!("{} is a file, not a folder", file.display());
+        assert_eq!(problem(&file), expected);
+        assert_eq!(problem(&file.join("a/b")), expected);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            problem(Path::new("/proc/x")),
+            "/proc/x cannot be created there"
+        );
+        let denied = explain(Path::new("/x"), &io::ErrorKind::PermissionDenied.into());
+        assert_eq!(denied, "you are not allowed to save files in /x");
     }
 }

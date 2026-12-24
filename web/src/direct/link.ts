@@ -4,7 +4,6 @@ import { type Control, ControlReader, encodeControl, ProtocolError } from "./mes
 export interface Link {
   /** Differs for every connection, and is the same on both sides only when nobody sits in between. */
   readonly binding: string;
-  readonly checkNumber: string;
   readonly maxMessage: number;
   sendControl(text: string): void;
   /** Copies the bytes. Waits while too much is on its way. */
@@ -20,6 +19,8 @@ const MAX_UNREAD = 10_000;
 
 /** The control messages of a link, read one after another. */
 export class ControlStream {
+  /** The number both people can compare, once both sides agreed on it. */
+  checkNumber: string | null = null;
   private readonly unread: Control[] = [];
   private readonly reader = new ControlReader();
   private failure: unknown;

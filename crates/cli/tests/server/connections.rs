@@ -145,3 +145,39 @@ async fn the_end_of_a_paused_download_is_not_lost() {
     });
     assert_eq!(length.await.unwrap(), photo.len());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_counts_as_being_sent_only_while_more_of_it_arrives() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let (device, cookie) = paired(&server).await;
+    let owner = server.owner().await;
+    let begun = device.begin(computer(), &[("letter", b"dear")]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    let mut upload = connect(
+        &server,
+        &format!(
+            "POST /api/transfers/{id}/chunks HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\
+             Content-Length: 1000\r\n\r\n"
+        ),
+    );
+    let seen = async || {
+        let state = owner.state().await;
+        let devices = state["devices"].as_array().unwrap();
+        let sender = devices.iter().find(|it| it["name"] == "phone").unwrap();
+        (
+            state["transfers"][0]["sending"].clone(),
+            sender["online"].clone(),
+        )
+    };
+    // One slow part can take minutes, and the page can't ask for anything else meanwhile.
+    for _ in 0..6 {
+        upload.write_all(b"slow").unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    assert_eq!(seen().await, (json!(true), json!(true)));
+    // The Wi-Fi is off. Nobody closes the connection then.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(seen().await, (json!(false), json!(false)));
+    drop(upload);
+}

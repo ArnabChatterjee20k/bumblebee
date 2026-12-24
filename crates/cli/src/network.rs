@@ -3,38 +3,44 @@
 use std::convert::Infallible;
 use std::fs;
 use std::future::Future;
-use std::io::{self, IoSlice};
+use std::io::{self, ErrorKind, IoSlice};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context as Task, Poll};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context as Task, Poll, ready};
 use std::time::Duration;
 
 use anyhow::Context;
 use axum::Router;
 use axum::extract::{ConnectInfo, Request};
 use axum::serve::Listener;
+use bumblebee_core::Computer;
+use hyper::header::{self, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::{Service, service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{ServerConfig, crypto};
+use tokio_rustls::server::TlsStream;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connection may take to send the start of a request, and stay open between requests.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the rest of a download may wait in the system for a browser that reads nothing.
 const DOWNLOAD_PAUSE: Duration = Duration::from_secs(60 * 60);
+/// Browsers close a connection at once when they have read an answer that ends it.
+const CLOSING: Duration = Duration::from_secs(5);
+/// How long it takes at most to learn that data was refused.
+const REFUSAL: Duration = Duration::from_secs(1);
 /// Open downloads get this long to finish after Ctrl-C.
 const GOODBYE: Duration = Duration::from_secs(2);
 
@@ -71,41 +77,51 @@ pub fn computer_name() -> String {
     }
 }
 
-/// Reads the certificate kept in `dir`, or makes one the first time. It is kept so that browsers
-/// that were told to accept it stay satisfied.
-pub fn tls(dir: &Path) -> anyhow::Result<TlsAcceptor> {
-    let (cert_path, key_path) = (dir.join("tls-cert.pem"), dir.join("tls-key.pem"));
-    if !cert_path.exists() || !key_path.exists() {
-        let mut names = vec![
-            "localhost".into(),
-            "bumblebee.local".into(),
-            "127.0.0.1".into(),
-        ];
-        names.extend(local_addresses().iter().map(ToString::to_string));
-        let made =
-            rcgen::generate_simple_self_signed(names).context("cannot make a certificate")?;
-        fs::write(&key_path, made.signing_key.serialize_pem())?;
-        fs::write(&cert_path, made.cert.pem())?;
-    }
-    let config = || -> anyhow::Result<ServerConfig> {
-        let cert = CertificateDer::from_pem_file(&cert_path)?;
-        let key = PrivateKeyDer::from_pem_file(&key_path)?;
-        // Deprecated for lacking post-quantum algorithms. The alternative needs a C toolchain
-        // that is hard to come by on some systems.
-        #[allow(deprecated)]
-        let provider = Arc::new(crypto::ring::default_provider());
-        Ok(ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(vec![cert], key)?)
-    };
-    let config = config().with_context(|| {
-        format!(
-            "cannot use the certificate in {}; delete it to get a new one",
-            cert_path.display()
-        )
-    })?;
+const TLS_SETTING: &str = "tls";
+
+pub fn tls(computer: &Computer, private_dir: &Path) -> anyhow::Result<TlsAcceptor> {
+    let pem = certificate(computer, private_dir)?;
+    let cert = CertificateDer::from_pem_slice(pem.as_bytes())?;
+    let key = PrivateKeyDer::from_pem_slice(pem.as_bytes())?;
+    // Deprecated for lacking post-quantum algorithms. The alternative needs a C toolchain
+    // that is hard to come by on some systems.
+    #[allow(deprecated)]
+    let provider = Arc::new(crypto::ring::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)?;
     Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+/// This computer's certificate and its key, made the first time. It is kept so that browsers that
+/// were told to accept it stay satisfied. Earlier versions had one in each save folder,
+/// `private_dir`.
+fn certificate(computer: &Computer, private_dir: &Path) -> anyhow::Result<String> {
+    if let Some(pem) = computer.setting(TLS_SETTING)? {
+        return Ok(pem);
+    }
+    let read = |name| fs::read_to_string(private_dir.join(name));
+    let pem = match (read("tls-cert.pem"), read("tls-key.pem")) {
+        (Ok(cert), Ok(key)) => format!("{cert}\n{key}"),
+        _ => make_certificate()?,
+    };
+    Ok(computer.setting_or(TLS_SETTING, &pem)?)
+}
+
+fn make_certificate() -> anyhow::Result<String> {
+    let mut names = vec![
+        "localhost".into(),
+        "bumblebee.local".into(),
+        "127.0.0.1".into(),
+    ];
+    names.extend(local_addresses().iter().map(ToString::to_string));
+    let made = rcgen::generate_simple_self_signed(names).context("cannot make a certificate")?;
+    Ok(format!(
+        "{}\n{}",
+        made.cert.pem(),
+        made.signing_key.serialize_pem()
+    ))
 }
 
 /// Serves until `stop` resolves, then gives open requests a moment to finish.
@@ -145,23 +161,27 @@ pub async fn serve(
 
 /// Answers the requests of one connection. `axum::serve` would do, but it waits for them forever.
 async fn talk(
-    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    stream: impl Connection,
     from: SocketAddr,
     routes: TowerToHyperService<Router>,
     mut stopped: watch::Receiver<()>,
 ) {
-    let patient = Arc::new(AtomicBool::new(false));
+    let slow = Arc::new(Mutex::new(None));
     let stream = Patient {
         stream: Some(stream),
-        patient: patient.clone(),
+        slow: slow.clone(),
+        sent: false,
     };
     let answer = service_fn(move |mut request: Request<_>| {
         request.extensions_mut().insert(ConnectInfo(from));
-        let (answer, patient) = (routes.call(request), patient.clone());
+        let (answer, slow) = (routes.call(request), slow.clone());
         async move {
-            let answer = answer.await?;
-            if answer.extensions().get::<TakesItsTime>().is_some() {
-                patient.store(true, Ordering::Relaxed);
+            let mut answer = answer.await?;
+            if let Some(taken) = answer.extensions_mut().remove::<TakesItsTime>() {
+                *slow.lock().unwrap_or_else(PoisonError::into_inner) = Some(taken);
+                // The browser closes the connection when it has read all of it.
+                let close = HeaderValue::from_static("close");
+                answer.headers_mut().insert(header::CONNECTION, close);
             }
             Ok::<_, Infallible>(answer)
         }
@@ -182,49 +202,92 @@ async fn talk(
     }
 }
 
-/// Marks answers that a browser may read slowly, such as a download that was paused.
-#[derive(Clone, Copy)]
-pub struct TakesItsTime;
+/// Goes with answers that a browser may read slowly, such as a download that was paused. The function
+/// is called when the browser has taken all that was sent.
+#[derive(Clone)]
+pub struct TakesItsTime(pub Arc<dyn Fn() + Send + Sync>);
 
-/// Keeps the connection after a download until the browser has closed it too.
+/// What `Patient` needs to know about a connection, with TLS or without.
+trait Connection: AsyncRead + AsyncWrite + Unpin + Send + 'static {
+    fn socket(&self) -> &TcpStream;
+}
+
+impl Connection for TcpStream {
+    fn socket(&self) -> &TcpStream {
+        self
+    }
+}
+
+impl Connection for TlsStream<TcpStream> {
+    fn socket(&self) -> &TcpStream {
+        self.get_ref().0
+    }
+}
+
+/// Keeps the connection after a download until the browser has closed it, and so has all of it.
 ///
 /// The end of a file is still in the system when the server is done with it. A closed connection
 /// that nobody reads from is given up by the system after some minutes, and the end would be lost.
-struct Patient<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> {
+struct Patient<S: Connection> {
     /// `None` only while dropping.
     stream: Option<S>,
-    patient: Arc<AtomicBool>,
+    slow: Arc<Mutex<Option<TakesItsTime>>>,
+    /// Everything was given to the system, without an error.
+    sent: bool,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Patient<S> {
+impl<S: Connection> Patient<S> {
     fn stream(self: Pin<&mut Self>) -> Pin<&mut S> {
         Pin::new(self.get_mut().stream.as_mut().expect("is not dropped yet"))
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Drop for Patient<S> {
+impl<S: Connection> Drop for Patient<S> {
     fn drop(&mut self) {
         let Some(mut stream) = self.stream.take() else {
             return;
         };
-        if !self.patient.load(Ordering::Relaxed) {
+        let slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(TakesItsTime(taken)) = slow.clone().filter(|_| self.sent) else {
             return;
-        }
+        };
         // There is none when the program is ending.
         let Ok(runtime) = Handle::try_current() else {
             return;
         };
         runtime.spawn(timeout(DOWNLOAD_PAUSE, async move {
-            // Tells the browser that nothing follows, so that it closes its side when it has read all.
-            stream.shutdown().await?;
-            let mut ignored = [0; 1024];
-            while stream.read(&mut ignored).await? > 0 {}
+            // The answer said that the connection ends with it. Those who wait for the server to
+            // begin are told a little later.
+            if let Ok(result) = timeout(CLOSING, closed(&mut stream)).await {
+                result?;
+            } else {
+                stream.shutdown().await?;
+                closed(&mut stream).await?;
+            }
+            // Someone who left early closes it too, and then the system refuses what arrives.
+            sleep(REFUSAL).await;
+            if stream.socket().take_error()?.is_none() {
+                taken();
+            }
             io::Result::Ok(())
         }));
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for Patient<S> {
+/// Resolves when the other side has closed the connection. An error when it was cut.
+async fn closed(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+    let mut ignored = [0; 1024];
+    loop {
+        match stream.read(&mut ignored).await {
+            Ok(0) => return Ok(()),
+            // With TLS some browsers don't say goodbye.
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
+            read => read?,
+        };
+    }
+}
+
+impl<S: Connection> AsyncRead for Patient<S> {
     fn poll_read(
         self: Pin<&mut Self>,
         task: &mut Task<'_>,
@@ -234,7 +297,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for Patient<S
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncWrite for Patient<S> {
+impl<S: Connection> AsyncWrite for Patient<S> {
     fn poll_write(
         self: Pin<&mut Self>,
         task: &mut Task<'_>,
@@ -259,7 +322,41 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncWrite for Patient<
         self.stream().poll_flush(task)
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, task: &mut Task<'_>) -> Poll<io::Result<()>> {
-        self.stream().poll_shutdown(task)
+    fn poll_shutdown(mut self: Pin<&mut Self>, task: &mut Task<'_>) -> Poll<io::Result<()>> {
+        let slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
+        if slow.is_none() {
+            drop(slow);
+            return self.stream().poll_shutdown(task);
+        }
+        drop(slow);
+        // The browser closes it first; see `drop`.
+        let flushed = ready!(self.as_mut().stream().poll_flush(task));
+        self.sent = flushed.is_ok();
+        Poll::Ready(flushed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_certificate_stays_the_same_in_every_save_folder() {
+        let (config, old, new) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        fs::write(old.path().join("tls-cert.pem"), "the old").unwrap();
+        fs::write(old.path().join("tls-key.pem"), "one").unwrap();
+        let computer = Computer::open(config.path()).unwrap();
+        for folder in [old.path(), new.path()] {
+            assert_eq!(certificate(&computer, folder).unwrap(), "the old\none");
+        }
+        let computer = Computer::open(new.path()).unwrap();
+        tls(&computer, new.path()).unwrap();
+        let made = certificate(&computer, new.path()).unwrap();
+        tls(&computer, new.path()).unwrap();
+        assert_eq!(certificate(&computer, new.path()).unwrap(), made);
     }
 }

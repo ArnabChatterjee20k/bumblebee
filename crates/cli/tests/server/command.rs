@@ -127,6 +127,7 @@ fn without_a_terminal_the_remembered_folder_is_used_but_never_recreated() {
     );
     assert!(!gone.exists());
 }
+<<<<<<< HEAD
 
 /// Runs it in a pseudo-terminal, types `typed`, waits until it runs, and presses Ctrl-C.
 #[cfg(target_os = "linux")]
@@ -181,3 +182,5 @@ fn it_calls_itself_by_the_name_people_type() {
     let expected = format!("bumblebee {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
 }
+=======
+>>>>>>> origin/batch-3

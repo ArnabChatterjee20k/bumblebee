@@ -9,6 +9,8 @@ import { DirectMode } from "./direct";
 export interface Peer {
   id: string;
   name: string;
+  /** Which of the computer's devices it is. Tabs of one device share it, the one in use first. */
+  device: string | null;
   /** The server put us together because we are on the same network. */
   nearby: boolean;
   /** We share a remembered pairing. */
@@ -42,7 +44,9 @@ export interface DirectTransfer {
   status: DirectStatus;
   /** Both people see the same number when nobody sits in between. */
   checkNumber: string | null;
-  /** Set when status is "failed", or "pinNeeded" after a wrong PIN. */
+  /** The other page didn't take part in making a number, so there is nothing to compare. */
+  numberMissing: boolean;
+  /** Set when status is "failed", "pinNeeded" after a wrong PIN, or "reconnecting" in vain. */
   message: string | null;
   /**
    * Where accepted files go: into the folder the person chose, or to the browser's downloads. The
@@ -60,6 +64,10 @@ export interface DirectState {
   online: boolean;
   peers: Peer[];
   transfers: DirectTransfer[];
+  /** Something the person should know, whatever they are doing. */
+  warning: string | null;
+  /** The browser deleted what was stored here. Says what the person has to set up again. */
+  lost: string | null;
 }
 
 export interface PairingCode {
@@ -79,6 +87,8 @@ export interface Direct {
   /** Ask senders for this PIN. Remembered on this device; null turns it off. */
   setReceivePin(pin: string | null): Promise<void>;
   getReceivePin(): Promise<string | null>;
+  /** The person has read `lost`. */
+  confirmLost(): void;
   /** A code to type, and a link (for a QR code) that pairs the other device. */
   createCode(): Promise<PairingCode>;
   /** Throws an Error with a message for people when the code is wrong. */
@@ -95,6 +105,8 @@ export interface Direct {
   pause(id: string): void;
   resume(id: string): void;
   cancel(id: string): void;
+  /** Hand what was received to the browser's downloads once more. */
+  downloadAgain(id: string): void;
   /** Remove a finished transfer from the list and delete what is stored for it. */
   dismiss(id: string): Promise<void>;
 }

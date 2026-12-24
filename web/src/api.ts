@@ -5,6 +5,8 @@ export interface Info {
   name: string;
   version: string;
   pinRequired: boolean;
+  /** The name of this device, when it connected without a PIN before and now has to enter it. */
+  knownAs: string | null;
 }
 
 export interface Device {
@@ -26,16 +28,27 @@ export interface Transfer {
   files: number;
   size: number;
   received: number;
+  /** Nothing more to send. Not the same as saved: see `problems`. */
   complete: boolean;
+  /** How many files the computer could not save. It keeps trying. */
+  problems: number;
+  /** The name of the one file or folder in the save folder, which may have got a number. */
+  savedAs: string | null;
   created: number;
+  /** Some of it arrived just now. Missing when the computer runs an older version. */
+  sending?: boolean;
 }
 
 export interface ServerState {
   me: Device;
   computer: string;
+  /** The name of the folder it saves into. The whole path is in the settings, for the owner. */
+  saveFolder: string;
   devices: Device[];
   transfers: Transfer[];
   nearby: { name: string; url: string }[];
+  /** Why this computer can save nothing right now. Only its owner is told. */
+  saveProblem: string | null;
 }
 
 export interface Settings {
@@ -56,6 +69,10 @@ export interface StoredFile {
   path: string;
   size: number;
   complete: boolean;
+  /** Why it could not be saved, as a sentence. */
+  problem?: string;
+  /** Its path in the save folder, when it is another one. */
+  savedAs?: string;
 }
 
 /** Chunks still to be sent, per file index. */
