@@ -55,6 +55,9 @@ jobs:
           path: web/dist
           if-no-files-found: error
           retention-days: 3
+      # The same Rust as in the builds, for the licences of its standard library.
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
       - run: scripts/licences.sh THIRD-PARTY-LICENCES.txt
       - uses: actions/upload-artifact@v7
         with:
