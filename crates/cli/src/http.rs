@@ -6,10 +6,9 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
-use std::ops::Range;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -36,7 +35,7 @@ use tokio_stream::StreamExt;
 use crate::arriving::{Arriving, LastPiece};
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
-use crate::download::{Coverage, Download};
+use crate::download::{Coverage, Download, Sent};
 use crate::error::{ApiError, Trouble};
 use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
@@ -65,6 +64,9 @@ static MAX_PAUSE: LazyLock<Duration> = LazyLock::new(|| {
     let given = std::env::var("BUMBLEBEE_MAX_PAUSE_SECONDS");
     Duration::from_secs(given.ok().and_then(|s| s.parse().ok()).unwrap_or(60))
 });
+/// A download from which nothing was taken for this long stands still. Slow Wi-Fi needs a while for
+/// what the system holds ready.
+static STANDS_STILL: LazyLock<Duration> = LazyLock::new(|| *MAX_PAUSE * 2);
 /// "off" when the PIN is turned off.
 const PIN_SETTING: &str = "pin";
 const SERVER_ID_SETTING: &str = "server-id";
@@ -157,8 +159,8 @@ pub struct Server {
     last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
-    /// How much of what each device has downloaded, until it has all of it.
-    downloads: Mutex<HashMap<DownloadKey, Coverage>>,
+    /// What each device began to download during this run.
+    downloads: Mutex<HashMap<DownloadKey, Downloaded>>,
     /// What each device has downloaded completely in this run, by transfer and device.
     downloaded: Mutex<HashMap<String, HashMap<String, HashSet<Part>>>>,
     /// Every download holds a copy, and everything that may announce an arrival, until that is done.
@@ -178,6 +180,19 @@ struct DownloadKey {
     part: Part,
     /// Changes with the contents.
     etag: String,
+}
+
+struct Downloaded {
+    /// Every open request for it holds a copy.
+    requests: Arc<()>,
+    /// When something was last sent, or still being read here.
+    moved: Instant,
+    /// Empty again when the device has all of it, because it may ask for it once more.
+    parts: Coverage,
+    /// It had all of it at least once.
+    complete: bool,
+    by: String,
+    what: String,
 }
 
 /// What of a transfer is downloaded at once.
@@ -264,6 +279,12 @@ impl Server {
             self.announce(Event::InvitationChanged);
         }
         Ok((access.pin.clone(), access.join.clone()))
+    }
+
+    /// Whether a device was removed, here or by another bumblebee.
+    fn was_removed(&self, device: &str) -> bool {
+        let removed = self.computer.removed([device.to_string()].into());
+        removed.is_ok_and(|removed| !removed.is_empty())
     }
 
     /// Lets go of what belongs to devices that were removed, here or by another bumblebee.
@@ -377,8 +398,35 @@ impl Server {
             || Arc::strong_count(&self.running) > 1
     }
 
-    /// What devices began to send during this run and is not complete, in words.
-    pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
+    /// What devices began to send or to download during this run and is not complete, in words.
+    pub fn unfinished(&self) -> Vec<String> {
+        let mut lines = self.unfinished_uploads().unwrap_or_else(|_| {
+            let arrived = lock(&self.arrived);
+            let all_arrived = lock(&self.last_received).keys().all(|id| arrived.contains(id));
+            match all_arrived {
+                true => Vec::new(),
+                false => vec![
+                    "The save folder can't be read, so some files that were sent to this computer may not be complete".to_string(),
+                ],
+            }
+        });
+        let downloads = lock(&self.downloads);
+        let mut stopped: Vec<String> = downloads
+            .iter()
+            .filter(|(key, download)| !download.complete && !self.was_removed(&key.device))
+            .map(|(_, Downloaded { by, what, .. })| {
+                let (by, what) = (tidy(by), tidy(what));
+                format!(
+                    "{by} did not get all of {what}. To send it, run bumblebee send again and download it there"
+                )
+            })
+            .collect();
+        stopped.sort();
+        lines.append(&mut stopped);
+        lines
+    }
+
+    fn unfinished_uploads(&self) -> bumblebee_core::Result<Vec<String>> {
         let devices = self.computer.devices()?;
         let began = |id: &str| lock(&self.last_received).contains_key(id);
         let transfers = self.store.transfers()?.into_iter();
@@ -448,15 +496,64 @@ impl Server {
         Ok(())
     }
 
-    /// Notes which bytes of a download were sent, and announces it when it was all of them.
-    fn note_download(&self, key: &DownloadKey, size: u64, sent: Range<u64>, by: &str, what: &str) {
+    /// The downloads that are open but did not move for a while, in words. None of them is cut: a
+    /// paused one looks the same, and goes on over the same connection. The system ends it when
+    /// the other one doesn't answer for long.
+    pub fn standing_still(&self) -> Vec<String> {
+        let downloads = lock(&self.downloads);
+        let still = downloads.values().filter(|download| {
+            Arc::strong_count(&download.requests) > 1 && download.moved.elapsed() > *STANDS_STILL
+        });
+        let mut lines: Vec<String> = still
+            .map(|download| {
+                let (by, what) = (tidy(&download.by), tidy(&download.what));
+                let state = match download.complete {
+                    // Its first connection can hang while it goes on over another one.
+                    true => format!(
+                        "{by} has all of {what}, but one more download of it is open and stands still"
+                    ),
+                    false => format!(
+                        "{by}'s download of {what} stands still. It may be paused, or {by} lost its connection"
+                    ),
+                };
+                format!("{state}. bumblebee keeps waiting; Ctrl-C stops it")
+            })
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    /// Notes which bytes of a download were sent, and announces it when it was all of them. The
+    /// request keeps what this returns until it ends.
+    fn note_download(
+        &self,
+        key: &DownloadKey,
+        size: u64,
+        sent: Sent,
+        by: &str,
+        what: &str,
+    ) -> Arc<()> {
         let mut downloads = lock(&self.downloads);
-        let coverage = downloads.entry(key.clone()).or_default();
-        coverage.add(sent);
-        if !coverage.is_all_of(size) {
-            return;
+        // Its download goes on, but how it began is forgotten, so it would never count as complete.
+        if !downloads.contains_key(key) && self.was_removed(&key.device) {
+            return Arc::default();
         }
-        downloads.remove(key);
+        let download = downloads.entry(key.clone()).or_insert_with(|| Downloaded {
+            by: by.to_string(),
+            what: what.to_string(),
+            requests: Arc::default(),
+            moved: Instant::now(),
+            parts: Coverage::default(),
+            complete: false,
+        });
+        download.moved = Instant::now();
+        let requests = download.requests.clone();
+        download.parts.add(sent);
+        if !download.parts.is_all_of(size) {
+            return requests;
+        }
+        download.parts = Coverage::default();
+        download.complete = true;
         drop(downloads);
         lock(&self.downloaded)
             .entry(key.transfer.clone())
@@ -469,6 +566,7 @@ impl Server {
             by: by.to_string(),
             what: what.to_string(),
         });
+        requests
     }
 
     /// The other devices whose browser received all of a transfer.
@@ -504,9 +602,11 @@ impl Server {
         };
         let (server, size) = (self.clone(), download.size);
         let running = self.running.clone();
+        let open_request = OnceLock::new();
         Ok(download.respond(request, open, move |sent| {
             let _ = &running;
-            server.note_download(&key, size, sent, &device.name, &what);
+            let requests = server.note_download(&key, size, sent, &device.name, &what);
+            let _ = open_request.set(requests);
         })?)
     }
 

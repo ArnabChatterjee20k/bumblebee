@@ -123,6 +123,7 @@ bumblebee send holiday/ report.pdf
 Open the address on the phone. **Download all (.zip)** gives you everything, **Show … files** below it lists single files.
 The files are offered until you press Ctrl-C; the terminal says when someone has downloaded them. It also ends when you tap **Stop offering** on
 the PC's page and confirm, once running transfers are finished.
+It says so when a download it waits for has not moved for two minutes.
 
 If bumblebee is already running, just run `send` in a second terminal: the running one offers the files too, at the same address
 and with the same PIN, and devices that are already connected see them right away. That is the case when both use the same folder

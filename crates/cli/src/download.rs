@@ -3,18 +3,22 @@
 use std::io::{self, ErrorKind, Read};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::mpsc;
+use tokio::time::sleep;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::network::TakesItsTime;
 
 const BLOCK: u64 = 1024 * 1024;
+/// How often to say that the next block is still being read.
+const STILL_READING: Duration = Duration::from_millis(500);
 /// Characters RFC 8187 allows as they are.
 const PLAIN: AsciiSet = NON_ALPHANUMERIC
     .remove(b'-')
@@ -31,13 +35,12 @@ pub struct Download {
 }
 
 impl Download {
-    /// `open` gives a reader that starts at the given position. `sent` hears which bytes went out;
-    /// of the last ones only once the browser has them, so all of a file is never said too early.
+    /// `open` gives a reader that starts at the given position. `sent` hears which bytes went out.
     pub fn respond<R: Read + Send + 'static>(
         self,
         request: &HeaderMap,
         open: impl FnOnce(u64) -> io::Result<R>,
-        sent: impl Fn(Range<u64>) + Send + Sync + 'static,
+        sent: impl Fn(Sent) + Send + Sync + 'static,
     ) -> io::Result<Response> {
         let etag = format!("\"{}\"", self.etag);
         let text = |name| request.get(name).and_then(|v| v.to_str().ok());
@@ -60,13 +63,20 @@ impl Download {
             let (sent, last) = (sent.clone(), last.clone());
             move || {
                 let last = last.lock().unwrap_or_else(PoisonError::into_inner).take();
-                last.into_iter().for_each(|last| sent(last));
+                last.into_iter().for_each(|last| sent(Sent::Taken(last)));
             }
+        };
+        let reading = {
+            let sent = sent.clone();
+            move || sent(Sent::Nothing)
         };
         let end = start + length;
         let on_its_way = move |bytes: Range<u64>| match bytes.end == end {
-            true => *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes),
-            false => sent(bytes),
+            true => {
+                sent(Sent::OnItsWay(bytes.clone()));
+                *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
+            }
+            false => sent(Sent::Taken(bytes)),
         };
         let mut response = (
             status,
@@ -78,7 +88,7 @@ impl Download {
                 (header::ETAG, etag),
                 (header::CACHE_CONTROL, "private, no-cache".to_string()),
             ],
-            stream(open(start)?, start, length, on_its_way),
+            stream(open(start)?, start, length, reading, on_its_way),
         )
             .into_response();
         response
@@ -93,6 +103,18 @@ impl Download {
         }
         Ok(response)
     }
+}
+
+/// A piece of a download. The end of an answer stays with the system for a while, so all of a file
+/// is not said too early.
+pub enum Sent {
+    /// The browser waits for this computer. The start of a large file in a zip takes long, because
+    /// its checksum comes first.
+    Nothing,
+    /// The end of an answer, when it goes out.
+    OnItsWay(Range<u64>),
+    /// Anything before, and the end when the browser has it.
+    Taken(Range<u64>),
 }
 
 /// Always a download, never shown: a received page must not run as part of bumblebee.
@@ -148,18 +170,26 @@ fn stream(
     mut reader: impl Read + Send + 'static,
     mut start: u64,
     mut left: u64,
+    reading: impl Fn() + Send + 'static,
     sent: impl Fn(Range<u64>) + Send + 'static,
 ) -> Body {
     let (sender, blocks) = mpsc::channel(2);
     tokio::spawn(async move {
         while left > 0 {
             let want = left.min(BLOCK);
-            let read = tokio::task::spawn_blocking(move || {
+            let mut read = tokio::task::spawn_blocking(move || {
                 let mut block = Vec::with_capacity(want as usize);
                 let result = (&mut reader).take(want).read_to_end(&mut block);
                 (reader, result.map(|_| Bytes::from(block)))
             });
-            let Ok((back, block)) = read.await else {
+            let read = loop {
+                tokio::select! {
+                    read = &mut read => break read,
+                    () = sender.closed() => return,
+                    () = sleep(STILL_READING) => reading(),
+                }
+            };
+            let Ok((back, block)) = read else {
                 return;
             };
             reader = back;
@@ -186,24 +216,46 @@ fn stream(
     }))
 }
 
-/// Which parts of a file have been sent. Browsers ask for large files in parts, in any order.
+/// Which parts of a file a browser has. It asks for large files in parts, in any order.
 #[derive(Default)]
-pub struct Coverage(Vec<Range<u64>>);
+pub struct Coverage {
+    taken: Vec<Range<u64>>,
+    on_their_way: Vec<Range<u64>>,
+}
 
 impl Coverage {
-    pub fn add(&mut self, mut new: Range<u64>) {
-        self.0.retain(|part| {
+    pub fn add(&mut self, sent: Sent) {
+        let (Sent::OnItsWay(new) | Sent::Taken(new)) = &sent else {
+            return;
+        };
+        // A connection that breaks doesn't tell how much of its end arrived. The browser does, by
+        // going on from there.
+        let broken = self
+            .on_their_way
+            .iter()
+            .filter(|end| end.contains(&new.start));
+        let arrived: Vec<_> = broken.map(|end| end.start..new.start).collect();
+        arrived.into_iter().for_each(|part| self.take(part));
+        match sent {
+            Sent::OnItsWay(end) if !self.on_their_way.contains(&end) => self.on_their_way.push(end),
+            Sent::OnItsWay(_) | Sent::Nothing => {}
+            Sent::Taken(part) => self.take(part),
+        }
+    }
+
+    fn take(&mut self, mut new: Range<u64>) {
+        self.taken.retain(|part| {
             let apart = part.end < new.start || new.end < part.start;
             if !apart {
                 new = new.start.min(part.start)..new.end.max(part.end);
             }
             apart
         });
-        self.0.push(new);
+        self.taken.push(new);
     }
 
     pub fn is_all_of(&self, size: u64) -> bool {
-        self.0.contains(&(0..size))
+        self.taken.contains(&(0..size))
     }
 }
 
@@ -236,12 +288,57 @@ mod tests {
     fn parts_are_joined() {
         let mut parts = Coverage::default();
         for (part, whole) in [(6..10, false), (0..2, false), (4..6, false), (1..5, true)] {
-            parts.add(part);
+            parts.add(Sent::Taken(part));
             assert_eq!(parts.is_all_of(10), whole);
         }
         let mut empty = Coverage::default();
-        empty.add(0..0);
+        empty.add(Sent::Taken(0..0));
         assert!(empty.is_all_of(0));
+    }
+
+    #[test]
+    fn an_end_that_broke_counts_as_far_as_the_browser_goes_on_from() {
+        let mut parts = Coverage::default();
+        parts.add(Sent::Taken(0..6));
+        parts.add(Sent::OnItsWay(6..10));
+        // It breaks at 8, and again at 9.
+        parts.add(Sent::OnItsWay(8..10));
+        parts.add(Sent::OnItsWay(9..10));
+        assert!(!parts.is_all_of(10));
+        parts.add(Sent::Taken(9..10));
+        assert!(parts.is_all_of(10));
+    }
+
+    struct SlowDisk;
+
+    impl Read for SlowDisk {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(STILL_READING * 3);
+            buffer.fill(1);
+            Ok(buffer.len())
+        }
+    }
+
+    #[tokio::test]
+    async fn it_says_that_the_browser_waits_for_this_computer() {
+        let download = Download {
+            name: "film".into(),
+            content_type: "video/mp4".into(),
+            size: 10,
+            etag: "film".into(),
+        };
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let hear = said.clone();
+        let answer = download.respond(
+            &HeaderMap::new(),
+            |_| Ok(SlowDisk),
+            move |sent| hear.lock().unwrap().push(matches!(sent, Sent::Nothing)),
+        );
+        let body = axum::body::to_bytes(answer.unwrap().into_body(), 10).await;
+        assert_eq!(body.unwrap().len(), 10);
+        let said = said.lock().unwrap();
+        assert!(said.len() > 1 && said[0], "{said:?}");
+        assert!(!said[said.len() - 1], "{said:?}");
     }
 
     #[test]

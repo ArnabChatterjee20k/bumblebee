@@ -234,11 +234,11 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Says which uploads are not complete, or `when_all_are`, and that it stops.
+/// Says which uploads and downloads are not complete, or `when_all_are`, and that it stops.
 fn say_goodbye(screen: &Screen, server: &Server, when_all_are: &str) {
-    let unfinished = server.unfinished().unwrap_or_default();
-    for upload in &unfinished {
-        screen.line(upload);
+    let unfinished = server.unfinished();
+    for transfer in &unfinished {
+        screen.line(transfer);
     }
     let why = match unfinished.is_empty() {
         true => when_all_are,
@@ -257,6 +257,7 @@ fn report(
     sending: bool,
 ) {
     let mut stops_when_idle = false;
+    let mut standing_still = Vec::new();
     loop {
         if stops_when_idle && server.is_finished(&events) {
             say_goodbye(screen, server, "All transfers are finished");
@@ -264,6 +265,11 @@ fn report(
             return;
         }
         if stops_when_idle && events.is_empty() {
+            let still = server.standing_still();
+            for download in still.iter().filter(|line| !standing_still.contains(*line)) {
+                screen.line(download);
+            }
+            standing_still = still;
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
