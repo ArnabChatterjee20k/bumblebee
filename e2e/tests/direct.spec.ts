@@ -39,7 +39,9 @@ test("a phone sends a file and a folder directly to another phone", async ({
   expect(download.name).toBe("video.mp4");
   expect(await hashFile(download.path)).toBe(await hashFile(video));
   await expect(phone.transfer("video.mp4")).toContainText("Everything arrived at Ravi’s phone");
-  await expect(question).toContainText("Arrived. Look for it in this phone’s Downloads.");
+  await expect(question).toContainText(
+    "Arrived. If the browser asks about it, choose “Download”. Then look for it in this phone’s Downloads. There may be a number after its name.",
+  );
 
   await phone.chooseFolder(trip);
   const zip = await otherPhone.accept("Goa trip");
@@ -48,7 +50,7 @@ test("a phone sends a file and a folder directly to another phone", async ({
   // Over http, Chrome holds a zip back until the person agrees, and the page can't see the answer.
   const received = otherPhone.transfer("Goa trip");
   await expect(received).toContainText(
-    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”. Then look for it in this phone’s Downloads.",
+    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”, “Download” or “Download anyway”. Then look for it in this phone’s Downloads.",
   );
   await expect(received).not.toContainText("Saved");
   await expect(phone.transfer("Goa trip")).toContainText("Everything arrived at Ravi’s phone");
