@@ -44,11 +44,12 @@ another; see [below](#handing-files-to-a-running-server).
 
 ## HTTP, server mode
 
-`Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds.
+`Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds, or sending something.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created"}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created", "sending": bool}`.
 `savedAs` is the name in the save folder of the one file or folder sent to the computer, once it is there: "holiday (1)" when that name
 was taken. Null when several files or folders were sent at once; then see the list of files.
+`sending`: something of it arrived in the last 5 seconds. Otherwise an unfinished transfer is paused, or its sender is gone.
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
 `GET …/files` says which and why. The other files are saved.

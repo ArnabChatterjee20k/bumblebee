@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 
+use crate::arriving::{Arriving, LastPiece};
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::{Coverage, Download};
@@ -149,6 +150,7 @@ pub struct Server {
     wrong_pins: Attempts,
     reachable_questions: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
+    arriving: Arriving,
     /// When each upload began or last got something, in this run.
     last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
@@ -219,6 +221,7 @@ impl Server {
             wrong_pins: Attempts::new(5, 30),
             reachable_questions: Attempts::new(10, 30),
             last_seen: Mutex::default(),
+            arriving: Arriving::default(),
             last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
@@ -570,8 +573,16 @@ impl Server {
     fn describe(&self, device: Device) -> DeviceInfo {
         let online = lock(&self.last_seen)
             .get(&device.id)
-            .is_some_and(|at| at.elapsed() < ONLINE);
+            .is_some_and(|at| at.elapsed() < ONLINE)
+            || self.arriving.is_sending_anything(&device.id);
         DeviceInfo { device, online }
+    }
+
+    fn describe_transfer(&self, transfer: Transfer) -> TransferInfo {
+        let sender = transfer.sender.as_deref();
+        let sending = !transfer.complete
+            && sender.is_some_and(|sender| self.arriving.is_sending(sender, &transfer.id));
+        TransferInfo { transfer, sending }
     }
 
     /// Why nothing can be saved right now, for the owner, who may know the path and can fix it.
@@ -740,6 +751,13 @@ struct DeviceInfo {
     online: bool,
 }
 
+#[derive(Serialize)]
+struct TransferInfo {
+    #[serde(flatten)]
+    transfer: Transfer,
+    sending: bool,
+}
+
 fn is_sender(device: &Device, transfer: &Transfer) -> bool {
     transfer.sender.as_deref() == Some(&device.id)
 }
@@ -762,6 +780,29 @@ impl FromRequestParts<Arc<Server>> for Paired {
     async fn from_request_parts(parts: &mut Parts, server: &Arc<Server>) -> Result<Self> {
         let device = server.device(&parts.headers).await?;
         device.map(Paired).ok_or(ApiError::Unauthorized)
+    }
+}
+
+/// A device that sends a part of a transfer. `Body` notes every piece of it, because a part can
+/// take minutes on slow Wi-Fi.
+struct SendingPart {
+    me: Device,
+    id: String,
+}
+
+impl FromRequestParts<Arc<Server>> for SendingPart {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        server: &Arc<Server>,
+    ) -> std::result::Result<Self, Response> {
+        let paired = Paired::from_request_parts(parts, server).await;
+        let Paired(me) = paired.map_err(IntoResponse::into_response)?;
+        let path = Path::<String>::from_request_parts(parts, server).await;
+        let Path(id) = path.map_err(IntoResponse::into_response)?;
+        parts.extensions.insert(server.arriving.begin(&me.id, &id));
+        Ok(Self { me, id })
     }
 }
 
@@ -791,10 +832,14 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     async fn from_request(request: Request, state: &S) -> Result<Self> {
         // On a time limit per piece, so a slow connection may take as long as it needs.
         let stopped = Arc::new(AtomicBool::new(false));
+        let last_piece = request.extensions().get::<LastPiece>().cloned();
         let request = request.map(|body| {
             let stopped = stopped.clone();
             let pieces = body.into_data_stream().timeout(*MAX_PAUSE);
             axum::body::Body::from_stream(pieces.map(move |piece| {
+                if let (Ok(_), Some(last_piece)) = (&piece, &last_piece) {
+                    last_piece.note();
+                }
                 piece.unwrap_or_else(|too_long| {
                     stopped.store(true, Ordering::Relaxed);
                     Err(axum::Error::new(too_long))
@@ -956,6 +1001,8 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 .collect();
             let mut transfers = s.store.transfers()?;
             transfers.retain(|transfer| may_see(&me, transfer));
+            let transfers = transfers.into_iter().map(|t| s.describe_transfer(t));
+            let transfers: Vec<_> = transfers.collect();
             let save_problem = match me.owner {
                 true => s.save_problem(),
                 false => None,
@@ -996,12 +1043,14 @@ async fn begin(
             let _running = s.running.clone();
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
+            // The first part follows in a moment.
+            s.arriving.begin(&me.id, &transfer.id);
             lock(&s.last_received).insert(transfer.id.clone(), Instant::now());
             if transfer.complete {
                 let _ = s.announce_arrival(&me, &transfer.id);
             }
             Ok(Json(json!({
-                "transfer": transfer,
+                "transfer": s.describe_transfer(transfer),
                 "chunkSize": CHUNK_SIZE,
                 "missing": missing,
             })))
@@ -1018,6 +1067,7 @@ async fn progress(
         .run(move |s| {
             let transfer = s.visible(&me, &id)?;
             let missing = s.store.missing(&id)?;
+            let transfer = s.describe_transfer(transfer);
             Ok(Json(json!({"transfer": transfer, "missing": missing})))
         })
         .await
@@ -1025,12 +1075,12 @@ async fn progress(
 
 async fn receive(
     State(server): State<Arc<Server>>,
-    Paired(me): Paired,
-    Path(id): Path<String>,
+    part: SendingPart,
     body: Body,
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
+            let SendingPart { me, id } = part;
             let transfer = s.visible(&me, &id)?;
             if !is_sender(&me, &transfer) {
                 return Err(ApiError::Forbidden("Only the sender can add to this."));
@@ -1327,8 +1377,10 @@ mod tests {
         let hold = lock(&server.arrived);
         let answer = tokio::spawn(receive(
             State(server.clone()),
-            Paired(tablet),
-            Path(id.clone()),
+            SendingPart {
+                me: tablet,
+                id: id.clone(),
+            },
             Body(frames.into()),
         ));
         while !server.store.transfer(&id).unwrap().complete {
