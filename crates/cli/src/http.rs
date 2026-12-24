@@ -364,13 +364,7 @@ impl Server {
                 Some(device.map_or("another device".to_string(), |device| device.name))
             }
         };
-        let first = self.store.downloads(id, Some(0))?.pop();
-        let saved_as = first.filter(|_| to.is_none()).and_then(|first| {
-            let place = first.location.strip_prefix(self.store.save_dir()).ok()?;
-            let name = place.components().next()?.as_os_str().to_str()?;
-            let renamed = first.path.split('/').next() == Some(&transfer.label);
-            (renamed && name != transfer.label).then(|| name.to_string())
-        });
+        let saved_as = transfer.saved_as.filter(|name| *name != transfer.label);
         let size = event::size(transfer.size);
         let amount = match transfer.files {
             1 => size,
@@ -867,6 +861,7 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
             Ok(Json(json!({
                 "me": s.describe(me),
                 "computer": s.options.name,
+                "saveFolder": s.store.save_folder_name(),
                 "devices": devices,
                 "transfers": transfers,
                 "nearby": nearby.unwrap_or_default(),

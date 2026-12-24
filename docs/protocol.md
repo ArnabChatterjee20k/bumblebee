@@ -45,7 +45,9 @@ another; see [below](#handing-files-to-a-running-server).
 
 `Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds, or sending something.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "created", "sending": bool}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created", "sending": bool}`.
+`savedAs` is the name in the save folder of the one file or folder sent to the computer, once it is there: "holiday (1)" when that name
+was taken. Null when several files or folders were sent at once; then see the list of files.
 `sending`: something of it arrived in the last 5 seconds. Otherwise an unfinished transfer is paused, or its sender is gone.
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
@@ -59,9 +61,10 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   token upgrades that device; otherwise the existing device is returned.
   At most 5 wrong PINs a minute per address and 30 in total, then `too_many_attempts`. The join and owner tokens are 128
   random bits, new on every start, and keep working meanwhile. The join token is made of digits, which keeps the QR code small.
-- `GET /api/state` → `{"me": Device, "computer": "my-laptop", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
+- `GET /api/state` → `{"me": Device, "computer": "my-laptop", "saveFolder": "Photos", "devices": [Device], "transfers": [Transfer], "nearby": [{"name", "url"}], "saveProblem": string|null}`.
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
-  for everyone, or it is for the computer and this device is an owner. `saveProblem` is a sentence for the owner, null for
+  for everyone, or it is for the computer and this device is an owner. `saveFolder` is only the
+  name of the save folder; its path is in the settings, for the owner. `saveProblem` is a sentence for the owner, null for
   others, while the save folder is missing or locked.
 - `POST /api/reachable` `{"address": "http://192.168.1.5:7878"}` → `{"answers": bool}`: whether bumblebee runs there in server mode.
   The server asks that address for `/api/info`, follows no redirects, and says nothing else about it; every no takes 3 seconds.
@@ -77,7 +80,7 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   because the disk was full or the save folder missing or locked.
 - `POST /api/transfers/{id}/chunks`, body = one or more frames, at most 9 MiB → 204. Repeats are harmless.
   Only the sender may do this.
-- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete", "problem"?}]`. `problem` is a sentence that can be
+- `GET /api/transfers/{id}/files` → `[{"index", "path", "size", "complete", "problem"?, "savedAs"?}]`. `savedAs` is the path in the save folder when it is another than `path`. `problem` is a sentence that can be
   shown, and only there when the file could not be saved.
 - `GET /api/transfers/{id}/files/{index}` → the file as an attachment, with `Range`, `If-Range` and a strong `ETag`.
   Files sent to the computer can only be downloaded by an owner.
