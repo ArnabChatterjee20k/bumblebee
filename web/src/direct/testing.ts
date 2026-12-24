@@ -366,17 +366,23 @@ export class FakeChannel {
 /** Give `{ locks: new FakeLocks() }` to `vi.stubGlobal("navigator", …)`. A new one: all pages closed. */
 export class FakeLocks {
   private readonly held = new Map<string, number>();
+  private last: Promise<unknown> = Promise.resolve();
 
-  async request(
+  async request<T>(
     name: string,
     options: { mode?: "shared"; ifAvailable?: boolean },
-    work: (lock: object | null) => Promise<void>,
-  ): Promise<void> {
+    work: (lock: object | null) => Promise<T>,
+  ): Promise<T> {
+    if (options.ifAvailable && this.held.get(name)) return work(null);
+    if (!options.ifAvailable && options.mode !== "shared") {
+      const done = this.last.then(() => work({}));
+      this.last = done.catch(() => {});
+      return done;
+    }
     const count = this.held.get(name) ?? 0;
-    if (options.ifAvailable && count > 0) return work(null);
     this.held.set(name, count + 1);
     try {
-      await work({});
+      return await work({});
     } finally {
       this.held.set(name, (this.held.get(name) ?? 1) - 1);
     }

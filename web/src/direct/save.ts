@@ -69,7 +69,6 @@ export class FolderSaver {
   private readonly names = new FreeNames();
   /** By the wished path. The place is the real one, with a slash at the end. */
   private readonly folders = new Map<string, SavedFolder>();
-  private last: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly root: FileSystemDirectoryHandle) {}
 
@@ -97,11 +96,13 @@ export class FolderSaver {
   }
 
   /** Deletes the file if it is empty and was made when its name was noted. */
-  async removeEmpty({ path, modified }: SavedPlace): Promise<void> {
-    const file = await this.read(path);
-    if (file?.size !== 0 || Math.abs(file.lastModified - modified) > MADE_WITHIN) return;
-    const { folder, name } = await this.find(path);
-    await folder.removeEntry(name);
+  removeEmpty({ path, modified }: SavedPlace): Promise<void> {
+    return oneAtATime(async () => {
+      const file = await this.read(path);
+      if (file?.size !== 0 || Math.abs(file.lastModified - modified) > MADE_WITHIN) return;
+      const { folder, name } = await this.find(path);
+      await folder.removeEntry(name).catch(() => {}); // refused while another page writes it
+    });
   }
 
   /** The file has its name before it has its content. `note` is called before it is there. */
@@ -112,17 +113,19 @@ export class FolderSaver {
   ): Promise<SavedPlace> {
     const cleaned = cleanPath(path);
     const slash = cleaned.lastIndexOf("/");
-    // One at a time, so two files cannot find the same name free.
-    const created = this.last.then(async () => {
+    const { place, folder, file } = await oneAtATime(async () => {
       const parent = await this.folder(cleaned.slice(0, Math.max(0, slash)));
-      const name = await this.freeName(parent.handle, cleaned);
-      const place = parent.place + name;
-      await note({ path: place, size: 0, modified: Date.now() });
+      let name: string;
+      let place: string;
+      do {
+        name = await this.freeName(parent.handle, cleaned);
+        place = parent.place + name;
+        await note({ path: place, size: 0, modified: Date.now() });
+        // Another program may have taken it while it was noted.
+      } while (await exists(parent.handle, name));
       const file = await parent.handle.getFileHandle(name, { create: true });
       return { place, folder: parent.handle, file };
     });
-    this.last = created.catch(() => {});
-    const { place, folder, file } = await created;
     let writable: FileSystemWritableFileStream | undefined;
     try {
       writable = await file.createWritable();
@@ -211,6 +214,24 @@ async function exists(
     if (kind === "TypeMismatchError") return true;
     throw error;
   }
+}
+
+/** Only for a page that hangs: a closed one gives its lock back. */
+const LONGEST_WAIT = 60_000;
+let last: Promise<unknown> = Promise.resolve();
+
+/**
+ * For all transfers in all tabs, so two files never find the same name free: the browser would hand
+ * out the same file twice, and one would replace the other.
+ */
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) {
+    const done = last.then(work);
+    last = done.catch(() => {});
+    return done;
+  }
+  const signal = AbortSignal.timeout?.(LONGEST_WAIT); // Chrome has it since version 103
+  return navigator.locks.request("bumblebee-naming", { signal }, work);
 }
 
 /** Every page that can choose a folder has locks. They end when the page is closed. */

@@ -586,6 +586,37 @@ test("a chosen folder keeps what was in it", async () => {
   });
 });
 
+// Each transfer has its own saver, also in other tabs. Without locks there is only this page.
+test.each([
+  ["with locks", new FakeLocks()],
+  ["without locks", undefined],
+])("two transfers into one folder never replace each other's files, %s", async (_, locks) => {
+  vi.stubGlobal("navigator", { locks });
+  const folder = new FakeFolder();
+  const paths = ["Goa trip/a.jpg", "Goa trip/day 1/a.jpg", "Goa trip", "b.jpg", "b.jpg"];
+  const save = (content: string) => {
+    const saver = new FolderSaver(folder.handle);
+    return paths.map((path) => saver.save(path, [new Blob([content])], () => pause(1)));
+  };
+  const places = await Promise.all([...save("one"), ...save("two")]);
+  const contents = await folder.contents();
+  expect(places.map(({ path }) => contents[path])).toEqual([
+    ...paths.map(() => "one"),
+    ...paths.map(() => "two"),
+  ]);
+  expect(Object.keys(contents)).toHaveLength(places.length);
+  expect(Object.keys(contents)).toContain("Goa trip/day 1/a (1).jpg");
+});
+
+test("a file that another program puts there in the last moment stays", async () => {
+  const folder = new FakeFolder();
+  const theirs = new Blob(["theirs"]);
+  await new FolderSaver(folder.handle).save("a.txt", [new Blob(["ours"])], async ({ path }) => {
+    if (path === "a.txt") folder.files.set(path, theirs);
+  });
+  expect(await folder.contents()).toEqual({ "a.txt": "theirs", "a (1).txt": "ours" });
+});
+
 test("files saved before a drop are not sent or saved twice", async () => {
   const folder = new FakeFolder();
   const files = [file("small", "s"), file("big", noise(3 * CHUNK_SIZE))];
