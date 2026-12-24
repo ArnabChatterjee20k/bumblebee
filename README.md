@@ -212,7 +212,7 @@ that is not finished is stopped for both.
 - A phone stops sending when you lock it or open another app, and goes on when you come back to the page. In Chrome on Android the
   screen doesn't turn off by itself while something is sent or received on the page. A download from the computer goes on without the page.
 - For direct transfers, both pages have to stay open. They are slower than a fast network: for big files, send through the computer. Thousands
-  of small files take a while to save after they arrived, above all into a folder you choose.
+  of small files take minutes to save into a folder you choose, and the page shows no progress meanwhile.
 - Both devices need to be on the same network and able to reach each other.
 - If a download from the computer stops because the Wi-Fi was gone, open the browser's list of downloads and tap Resume.
 - The page was tested in Chromium and Firefox on Linux, and in Chrome on an emulated Android phone. On Windows and macOS only the program
