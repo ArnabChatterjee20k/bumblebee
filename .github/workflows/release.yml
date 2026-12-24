@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ["off", "stays", "none"]
+        mode: ["one", "two", "three"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -20,7 +20,7 @@ jobs:
       - run: npm run build
       - run: cargo build --release --locked -p bumblebee-share
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --workers=4 --retries=0 --repeat-each=600 --max-failures=12 --reporter=line try-278
+      - run: npx playwright test --workers=4 --retries=0 --repeat-each=400 --max-failures=6 --reporter=line direct.spec.ts -g "leaves no empty file there"
         working-directory: e2e
         env:
           MODE: ${{ matrix.mode }}

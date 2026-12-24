@@ -150,7 +150,12 @@ test("a reload while saving into a folder leaves no empty file there", async ({
   await phone.sendTo(COMPUTER, "Directly");
   await phone.chooseFiles(film);
   const accept = pc.page.getByRole("button", { name: "Accept into folder…" });
-  await accept.click();
+  await accept.click().catch(async (error) => {
+    const says = await phone.page.locator(".send-problem, .away, .transfers").allInnerTexts();
+    console.log(`@@ phone says: ${JSON.stringify(says)}`);
+    console.log(`@@ phone list: ${JSON.stringify(await phone.page.getByRole("list").allInnerTexts())}`);
+    throw error;
+  });
   await expect.poll(async () => Object.keys(await inChosenFolder(pc))).toContain("film.mp4");
 
   await pc.page.reload();
