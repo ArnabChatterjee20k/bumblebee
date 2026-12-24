@@ -746,16 +746,14 @@ label {
 }
 
 .check-number {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 12px;
   margin-top: 8px;
   font-size: 0.9rem;
 }
 
 .check-number strong {
+  margin-right: 8px;
   font-size: 1.35rem;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 

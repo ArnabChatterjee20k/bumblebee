@@ -38,7 +38,9 @@ export function TransferCard(props: {
       </h3>
       <p class="card-facts">
         {props.who && `${props.who} · `}
-        {`${formatFiles(props.files)}, ${formatSize(props.size)}`}
+        {/* While it is on its way, every line counts on a small phone. */}
+        {props.files > 1 || !props.progress ? `${formatFiles(props.files)}, ` : ""}
+        {formatSize(props.size)}
       </p>
       {props.progress && <ProgressBar {...props.progress} label={props.label} />}
       {props.status && (

@@ -20,7 +20,19 @@ test("a file and a folder sent directly from a computer's browser end up in Down
   await card.getByRole("button", { name: "Accept", exact: true }).click();
   expect(await bare.hashDownload("video.mp4")).toBe(await hashFile(video));
   await expect(laptop.transfer("video.mp4")).toContainText("Everything arrived at Anna’s phone");
-  await expect(card).toContainText("Arrived. Look for it in this phone’s Downloads.");
+  await expect(card).toContainText("look for it in this phone’s Downloads");
+
+  // Phones repeat names, and Chrome asks about another file with the same one (#221).
+  const other = await makeFile(scratch, "video.mp4", 20_000_000);
+  await laptop.page.getByRole("button", { name: "Remove from list" }).click();
+  await bare.device.page.getByRole("button", { name: "Remove from list" }).click();
+  await laptop.chooseFiles(other);
+  await card.getByRole("button", { name: "Accept", exact: true }).click();
+  await bare.find("Download file again?");
+  await expect(card).toContainText("If the browser asks about it, choose “Download”.");
+  await expect(card).toContainText("There may be a number after its name.");
+  await bare.tap("Download");
+  expect(await bare.hashDownload("video (1).mp4")).toBe(await hashFile(other));
 
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, { "beach.jpg": 300_000, "day 1/boat.mp4": 9_000_000 });
@@ -29,7 +41,7 @@ test("a file and a folder sent directly from a computer's browser end up in Down
   await folder.getByRole("button", { name: "Accept", exact: true }).click();
   // Chrome asks before it keeps a zip that came over http, and the page can't see the answer (#150).
   await bare.find("File can’t be downloaded securely");
-  expect(await bare.shell("ls /sdcard/Download")).toBe("video.mp4");
+  expect(await bare.shell("ls /sdcard/Download")).toBe("video (1).mp4\nvideo.mp4");
   await expect(folder).toContainText("choose “Keep”");
   await expect(folder).not.toContainText("Saved");
   await expect(laptop.transfer("Goa trip")).toContainText("Everything arrived at Anna’s phone");
