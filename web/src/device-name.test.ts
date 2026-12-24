@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { cleanName, downloadsPlace, freeName } from "./device-name";
+import { cleanName, downloadsPlace, freeName, mayAskToKeep } from "./device-name";
 
 test.each([
   ["Mozilla/5.0 (Linux; Android 14) Mobile", "this phone’s Downloads"],
@@ -26,4 +26,12 @@ test("a made-up name that is taken changes, a typed one does not", () => {
 test("a name from a link is cut between characters", () => {
   expect(cleanName(`a${"😀".repeat(50)}`)).toBe(`a${"😀".repeat(39)}`);
   expect(cleanName(" Riya\u0007’s phone\n")).toBe("Riya’s phone");
+});
+
+test("over http, Chrome may ask about everything that isn't a picture, a video or music", () => {
+  const chrome = "Mozilla/5.0 (Linux; Android 14) Chrome/149.0 Mobile Safari/537.36";
+  expect(mayAskToKeep("Goa trip.zip", chrome, false)).toBe(true);
+  expect(mayAskToKeep("film.MP4", chrome, false)).toBe(false);
+  expect(mayAskToKeep("Goa trip.zip", chrome, true)).toBe(false);
+  expect(mayAskToKeep("Goa trip.zip", "Mozilla/5.0 (Android 14) Firefox/140.0", false)).toBe(false);
 });

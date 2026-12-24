@@ -55,6 +55,28 @@ test("a phone sends files and a folder to the computer, twice", async ({
   });
 });
 
+test("tidying the list of the phone leaves the computer's list alone", async ({
+  pc,
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  await phone.chooseFiles([await makeFile(scratch, "note.txt", 12)]);
+  await expect(pc.transfer("note.txt")).toBeVisible();
+  const remove = { name: "Remove from list" };
+  await phone.transfer("note.txt").getByRole("button", remove).click();
+  await expect(phone.transfer("note.txt")).toHaveCount(0);
+  // Both pages ask the computer anew.
+  for (const { page } of [pc, phone]) await page.reload();
+  await expect(pc.transfer("note.txt")).toBeVisible();
+  await expect(phone.page.getByRole("heading", { name: "Send to" })).toBeVisible();
+  await expect(phone.transfer("note.txt")).toHaveCount(0);
+
+  await pc.transfer("note.txt").getByRole("button", remove).click();
+  await expect(pc.transfer("note.txt")).toHaveCount(0);
+  expect(Object.keys(await contentsOf(saveDir))).toEqual(["note.txt"]);
+});
+
 test("the computer sends one file and a folder to a phone", async ({ pc, phone, scratch }) => {
   const song = await makeFile(scratch, "song.mp3", 5_000_000);
   const trip = join(scratch, "Goa trip");

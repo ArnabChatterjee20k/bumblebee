@@ -89,10 +89,19 @@ pub struct Transfer {
     pub complete: bool,
     /// How many files could not be saved. `FileEntry::problem` says why.
     pub problems: u64,
+    /// The name in the save folder of the one file or folder this was, once it is there. It may
+    /// have got a number. `None` when there were several; `FileEntry::saved_as` has those.
+    pub saved_as: Option<String>,
+    /// Taken off the sender's list, or off the list of this computer.
+    #[serde(skip)]
+    pub off_sender_list: bool,
+    #[serde(skip)]
+    pub off_owner_list: bool,
     pub created: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileEntry {
     pub index: u32,
     pub path: String,
@@ -101,6 +110,9 @@ pub struct FileEntry {
     /// Why it could not be saved under its name. It is tried again from time to time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Its path in the save folder, when it is another than `path`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_as: Option<String>,
 }
 
 /// A finished file that can be read from `location`.
@@ -176,6 +188,20 @@ impl Store {
         &self.save_dir
     }
 
+    /// Without the path, which is only for this computer's owner.
+    pub fn save_folder_name(&self) -> String {
+        let name = self.save_dir.file_name();
+        let name = name.unwrap_or(self.save_dir.as_os_str());
+        name.to_string_lossy().into_owned()
+    }
+
+    /// The path from the save folder on, with `/` on every system.
+    fn in_save_dir(&self, location: &str) -> Option<String> {
+        let path = Path::new(location).strip_prefix(&self.save_dir).ok()?;
+        let parts: Option<Vec<&str>> = path.iter().map(|part| part.to_str()).collect();
+        Some(parts?.join("/"))
+    }
+
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave SQLite half-written.
         self.db.lock().unwrap_or_else(|e| e.into_inner())
@@ -239,13 +265,19 @@ impl Store {
     pub fn files(&self, transfer: &str) -> Result<Vec<FileEntry>> {
         let db = self.db();
         let mut query = db.prepare_cached(
-            "SELECT idx, path, size, complete, problem FROM files WHERE transfer = ?1 ORDER BY idx",
+            "SELECT f.idx, f.path, f.size, f.complete, f.problem,
+             CASE WHEN f.complete AND t.recipient = '@computer' THEN f.location END
+             FROM files f JOIN transfers t ON t.id = f.transfer WHERE t.id = ?1 ORDER BY f.idx",
         )?;
         let files = query
             .query_map([transfer], |r| {
+                let path: String = r.get(1)?;
+                let location: Option<String> = r.get(5)?;
+                let saved_as = location.and_then(|location| self.in_save_dir(&location));
                 Ok(FileEntry {
                     index: r.get(0)?,
-                    path: r.get(1)?,
+                    saved_as: saved_as.filter(|saved_as| *saved_as != path),
+                    path,
                     size: r.get(2)?,
                     complete: r.get(3)?,
                     problem: r.get(4)?,
@@ -500,6 +532,27 @@ impl Store {
         Ok(files)
     }
 
+    /// Takes a finished transfer off the lists of one side or both. The other side still has it;
+    /// when nobody does, it is removed. Saved files stay.
+    pub fn take_off_list(&self, id: &str, sender: bool, owner: bool) -> Result<()> {
+        let nobody: bool = self
+            .db()
+            .query_row(
+                "UPDATE transfers SET off_sender_list = off_sender_list OR ?2,
+                 off_owner_list = off_owner_list OR ?3,
+                 sender_unaware = sender_unaware AND NOT ?2
+                 WHERE id = ?1 RETURNING off_sender_list AND off_owner_list",
+                params![id, sender, owner],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        match nobody {
+            true => self.remove_transfer(id),
+            false => Ok(()),
+        }
+    }
+
     /// Forgets a transfer and deletes the copies bumblebee made for it. Files already saved on
     /// this computer, and files offered from it, are left alone.
     pub fn remove_transfer(&self, id: &str) -> Result<()> {
@@ -563,7 +616,7 @@ fn forget_transfers(tx: &Connection, which: &str, id: &str) -> Result<Removed> {
 
 /// Creates the tables, or changes those of an earlier version without losing anything.
 fn update_tables(db: &mut Connection) -> Result<()> {
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     // Writes nothing, because it must be possible to start with a full disk.
     if version == VERSION {
@@ -617,6 +670,12 @@ fn update_tables(db: &mut Connection) -> Result<()> {
                  WHERE received_bytes = size AND NOT complete AND problem IS NULL;",
         )?;
     }
+    if version < 3 {
+        tx.execute_batch(
+            "ALTER TABLE transfers ADD COLUMN off_sender_list INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE transfers ADD COLUMN off_owner_list INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     Ok(())
@@ -631,21 +690,35 @@ fn allows_any_name(folder: &Path) -> bool {
 }
 
 const SELECT_TRANSFER: &str = "SELECT t.id, t.sender, t.recipient, t.label, t.created,
-    COUNT(*), SUM(f.size), SUM(f.received_bytes), MIN(f.complete OR f.problem IS NOT NULL), COUNT(f.problem)
+    COUNT(*), SUM(f.size), SUM(f.received_bytes), MIN(f.complete OR f.problem IS NOT NULL), COUNT(f.problem),
+    (SELECT location FROM files WHERE transfer = t.id AND idx = 0 AND path = t.label),
+    (SELECT path FROM folders WHERE transfer = t.id AND name = t.label),
+    t.off_sender_list, t.off_owner_list
     FROM transfers t JOIN files f ON f.transfer = t.id";
 
 fn read_transfer(r: &Row<'_>) -> rusqlite::Result<Transfer> {
+    let recipient = Recipient::from_column(r.get(2)?);
+    let complete: bool = r.get(8)?;
+    // Only one file or folder gives its whole name to the label.
+    let location: Option<String> = match recipient {
+        Recipient::Computer if complete => r.get::<_, Option<String>>(10)?.or(r.get(11)?),
+        _ => None,
+    };
+    let name = location.as_deref().map(Path::new).and_then(Path::file_name);
     Ok(Transfer {
         id: r.get(0)?,
         sender: r.get(1)?,
-        recipient: Recipient::from_column(r.get(2)?),
+        recipient,
+        saved_as: name.map(|name| name.to_string_lossy().into_owned()),
         label: r.get(3)?,
         created: r.get(4)?,
         files: r.get(5)?,
         size: r.get(6)?,
         received: r.get(7)?,
-        complete: r.get(8)?,
+        complete,
         problems: r.get(9)?,
+        off_sender_list: r.get(12)?,
+        off_owner_list: r.get(13)?,
     })
 }
 

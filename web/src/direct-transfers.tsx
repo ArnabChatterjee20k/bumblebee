@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
-import { downloadsPlace } from "./device-name";
+import { afterDownload, keepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
 import { formatSize, percent } from "./format";
+import { stayHint } from "./standstill";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText, FieldForm } from "./ui";
@@ -14,13 +15,17 @@ export const directActive = ({ status }: DirectTransfer) => !ENDED.includes(stat
 /** The folders people chose when they accepted, by transfer. */
 const chosenFolders = new Map<string, string>();
 
-function savedText({ id, files, label }: Pick<DirectTransfer, "id" | "files" | "label">): string {
-  const folder = chosenFolders.get(id);
-  if (folder === "") return "In the folder you chose";
-  if (folder !== undefined) return `In the folder “${folder}” you chose`;
-  return files === 1
-    ? `In ${downloadsPlace()}`
-    : `In ${downloadsPlace()} as “${label.replace(/[/\\]/g, "_")}.zip”`;
+/** Said early, because the browser asks as soon as everything is here. */
+const keepHintFor = (transfer: DirectTransfer) =>
+  transfer.savedTo === "downloads" ? (keepHint(transfer) ?? "") : "";
+
+/** Only a chosen folder is sure to have it. What a browser does with a download can't be seen. */
+function arrivedAt(transfer: DirectTransfer): string {
+  if (transfer.savedTo === "folder") {
+    const folder = chosenFolders.get(transfer.id);
+    return folder ? `Saved in the folder “${folder}” you chose` : "Saved in the folder you chose";
+  }
+  return `Arrived. ${afterDownload(transfer)}`;
 }
 
 export function directStatus(transfer: DirectTransfer): string {
@@ -34,7 +39,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;
     case "active":
-      return `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices.`;
+      return `${sending ? "Sending" : "Receiving"}. ${stayHint(true)} ${keepHintFor(transfer)}`.trim();
     case "paused":
       return "Paused";
     case "reconnecting":
@@ -44,7 +49,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "saving":
       return "Putting the files together…";
     case "done":
-      return sending ? `${peer.name} has it` : savedText(transfer);
+      return sending ? `Everything arrived at ${peer.name}` : arrivedAt(transfer);
     case "declined":
       return sending ? `${peer.name} said no` : "Declined";
     case "cancelled":
@@ -128,7 +133,7 @@ export function UnfinishedSendCard(props: {
 function storedText(stored: StoredFiles): string {
   const { from, size, arrived, bytes, downloaded } = stored;
   if (downloaded) {
-    return `${savedText(stored)}. This browser still has a copy of ${formatSize(bytes)} and deletes it after an hour.`;
+    return `Arrived. ${afterDownload(stored)} This browser still has a copy of ${formatSize(bytes)} and deletes it after an hour.`;
   }
   const next = from
     ? `To continue, ${from} can send the same files again.`
@@ -284,6 +289,11 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
             question={sending ? "Stop sending?" : "Stop receiving?"}
             onConfirm={() => direct.cancel(id)}
           />
+        )}
+        {status === "done" && transfer.savedTo === "downloads" && (
+          <button type="button" class="button" onClick={() => direct.downloadAgain(id)}>
+            Download again
+          </button>
         )}
         {!directActive(transfer) && (
           <button type="button" class="button quiet" onClick={() => direct.dismiss(id)}>

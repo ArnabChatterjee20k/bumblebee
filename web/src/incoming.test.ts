@@ -18,6 +18,7 @@ const transfer = (id: string, more: Partial<Transfer> = {}) =>
 const state = (transfers: Transfer[], owner = false): ServerState => ({
   me: device("me", "My phone", owner),
   computer: "laptop",
+  saveFolder: "Photos",
   devices: [device("me", "My phone", owner), device("riya", "Riya’s phone")],
   transfers,
   nearby: [],

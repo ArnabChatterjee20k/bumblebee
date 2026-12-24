@@ -112,6 +112,8 @@ export interface Direct {
   pause(id: string): void;
   resume(id: string): void;
   cancel(id: string): void;
+  /** Hand what was received to the browser's downloads once more. */
+  downloadAgain(id: string): void;
   /** Remove a finished transfer from the list and delete what is stored for it. */
   dismiss(id: string): Promise<void>;
 }
