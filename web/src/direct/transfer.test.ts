@@ -7,7 +7,7 @@ import { WINDOW } from "./chunk-sender";
 import { ControlStream } from "./link";
 import type { Control, Offer, ReconnectKey } from "./messages";
 import { Receiving } from "./receiving";
-import { FolderSaver, removeUnfinished, whileSaving } from "./save";
+import { FolderSaver, settleUnfinished, whileSaving } from "./save";
 import { Sending } from "./sending";
 import { prove, type Session } from "./session";
 import { Store, type TransferRecord } from "./store";
@@ -586,6 +586,37 @@ test("a chosen folder keeps what was in it", async () => {
   });
 });
 
+// Each transfer has its own saver, also in other tabs. Without locks there is only this page.
+test.each([
+  ["with locks", new FakeLocks()],
+  ["without locks", undefined],
+])("two transfers into one folder never replace each other's files, %s", async (_, locks) => {
+  vi.stubGlobal("navigator", { locks });
+  const folder = new FakeFolder();
+  const paths = ["Goa trip/a.jpg", "Goa trip/day 1/a.jpg", "Goa trip", "b.jpg", "b.jpg"];
+  const save = (content: string) => {
+    const saver = new FolderSaver(folder.handle);
+    return paths.map((path) => saver.save(path, [new Blob([content])], () => pause(1)));
+  };
+  const places = await Promise.all([...save("one"), ...save("two")]);
+  const contents = await folder.contents();
+  expect(places.map(({ path }) => contents[path])).toEqual([
+    ...paths.map(() => "one"),
+    ...paths.map(() => "two"),
+  ]);
+  expect(Object.keys(contents)).toHaveLength(places.length);
+  expect(Object.keys(contents)).toContain("Goa trip/day 1/a (1).jpg");
+});
+
+test("a file that another program puts there in the last moment stays", async () => {
+  const folder = new FakeFolder();
+  const theirs = new Blob(["theirs"]);
+  await new FolderSaver(folder.handle).save("a.txt", [new Blob(["ours"])], async ({ path }) => {
+    if (path === "a.txt") folder.files.set(path, theirs);
+  });
+  expect(await folder.contents()).toEqual({ "a.txt": "theirs", "a (1).txt": "ours" });
+});
+
 test("files saved before a drop are not sent or saved twice", async () => {
   const folder = new FakeFolder();
   const files = [file("small", "s"), file("big", noise(3 * CHUNK_SIZE))];
@@ -718,22 +749,34 @@ test("a page closed while saving leaves no empty file once the folder is chosen 
   expect(await folder.contents()).toEqual({ one: "1", two: "22" });
 });
 
-test("only a file left empty by a closed page is taken for unfinished", async () => {
+test("what a closed page left in the folder is recognised, and nothing else", async () => {
   const folder = new FakeFolder();
   const saver = new FolderSaver(folder.handle);
   const record = { reconnect: { tag: "", secret: "" }, updated: 0, downloaded: false };
   await store.putTransfer({ ...record, id: "t", owner: "me" });
-  for (const [number, path] of ["left", "written", "empty, but not ours"].entries()) {
-    const { lastModified } = await (await folder.getFileHandle(path, { create: true })).getFile();
-    const modified = path === "empty, but not ours" ? 0 : lastModified;
-    await store.markUnfinished("t", { file: number, path, size: 0, modified }, "me");
+  const now = Date.now();
+  const left: [path: string, content: string | null, modified: number][] = [
+    ["empty", "", now],
+    ["empty before that", "", now - 60_000],
+    ["whole", "text", now],
+    ["changed", "test", now],
+    ["written to", "text and more", now],
+    ["not made", null, now],
+  ];
+  for (const [file, [path, content, lastModified]] of left.entries()) {
+    if (content !== null) folder.files.set(path, new File([content], path, { lastModified }));
+    await store.putChunks("t", [{ file, chunk: 0, data: new TextEncoder().encode("text") }]);
+    await store.markUnfinished("t", { file, path, size: 0, modified: now }, "me");
   }
-  folder.files.set("written", new File(["text"], "written"));
+  const before = [...folder.files.keys()];
 
-  await whileSaving("t", () => removeUnfinished(store, "t", saver));
-  expect([...folder.files.keys()]).toEqual(["left", "written", "empty, but not ours"]);
-  await removeUnfinished(store, "t", saver);
-  expect([...folder.files.keys()]).toEqual(["written", "empty, but not ours"]);
+  await whileSaving("t", () => settleUnfinished(store, "t", "me", saver));
+  expect([...folder.files.keys()]).toEqual(before);
+  await settleUnfinished(store, "t", "me", saver);
+  expect([...folder.files.keys()]).toEqual(before.filter((path) => path !== "empty"));
+  expect((await store.arrived("t")).saved).toEqual([
+    { file: 2, path: "whole", size: 4, modified: now },
+  ]);
 });
 
 // As in two tabs: the page of the first try does not know of the second.
