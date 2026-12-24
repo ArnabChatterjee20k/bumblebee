@@ -8,7 +8,7 @@ import {
   rename,
   type ServerState,
 } from "./api";
-import { saveName } from "./device-name";
+import { freeName, saveName } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { Observable } from "./observable";
 import { OtherTabs, type Sending } from "./other-tabs";
@@ -47,9 +47,20 @@ export class Session extends Observable {
     saveName(name);
     this.signedOut = false;
     await this.refresh();
+    await this.avoidTakenName();
     for (const upload of this.uploads) {
       if (upload.waitsForSession) void upload.start();
     }
+  }
+
+  /** Two new phones may have made up the same name. The one that comes later takes another. */
+  private async avoidTakenName(): Promise<void> {
+    if (!this.state) return;
+    const { me, devices } = this.state;
+    const taken = devices.filter(({ id }) => id !== me.id).map(({ name }) => name);
+    const free = freeName(me.name, taken);
+    // The numbers that tell them apart are good enough when this fails.
+    if (free !== me.name) await this.rename(free).catch(() => {});
   }
 
   async rename(name: string): Promise<void> {
