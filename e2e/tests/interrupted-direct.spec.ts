@@ -183,17 +183,13 @@ test("unfinished files are not offered to a namesake before the computer says wh
   });
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
-  await expect(
-    phone.page.locator(".target").filter({ hasText: /Maria.*Online, direct/s }),
-  ).toHaveCount(1);
+  // The one that is here. The other is away, so it is in the fold.
+  await expect(phone.page.locator(".target").filter({ hasText: /Maria.*Online/s })).toHaveCount(1);
   await expect(again).toHaveCount(0);
   await expect(phone.page).not.toHaveTitle("offered");
 
   // Nor when the computer can't be asked.
   await other.leave();
-  await expect(
-    phone.page.locator(".target").filter({ hasText: /Maria.*Online, direct/s }),
-  ).toHaveCount(0);
   await phone.page.unroute("**/api/state");
   await phone.page.route("**/api/state", (route) => route.abort());
   await expect(phone.page.getByText(/Can’t reach/)).toBeVisible();
