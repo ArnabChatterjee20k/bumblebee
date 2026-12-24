@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { freeName, saveName } from "./device-name";
 import type { OutgoingFile } from "./direct";
+import { type Gone, updateGone } from "./gone";
 import { Observable } from "./observable";
 import { OtherTabs, type Sending } from "./other-tabs";
 import { Upload } from "./upload";
@@ -22,6 +23,8 @@ const HIDDEN_POLL_MS = 5000;
 export class Session extends Observable {
   state: ServerState | null = null;
   uploads: Upload[] = [];
+  /** Was on its way to this device when the page last saw it. */
+  gone: Gone[] = [];
   signedOut = false;
   reachable = true;
   /** When the computer was asked for the state above. */
@@ -29,6 +32,7 @@ export class Session extends Observable {
 
   private timer: ReturnType<typeof setTimeout> | undefined;
   private refreshes = 0;
+  private readonly removedHere = new Set<string>();
   private otherTabs: OtherTabs | null = null;
 
   start(): void {
@@ -92,6 +96,29 @@ export class Session extends Observable {
     this.changed();
   }
 
+  /** Stops or removes something that came to this device. */
+  async removeReceived(id: string): Promise<void> {
+    // Before the answer, because the list may be there first.
+    this.removedHere.add(id);
+    try {
+      await deleteTransfer(id);
+    } catch (error) {
+      this.removedHere.delete(id);
+      throw error;
+    }
+    // `bumblebee send` stops after its last offer, so there may be no newer list.
+    if (this.state) {
+      const transfers = this.state.transfers.filter((transfer) => transfer.id !== id);
+      this.state = { ...this.state, transfers };
+    }
+    await this.refresh();
+  }
+
+  dismissGone(id: string): void {
+    this.gone = this.gone.filter(({ transfer }) => transfer.id !== id);
+    this.changed();
+  }
+
   /** Another tab of this browser has the files of this transfer and goes on with it. */
   otherTabSending(transfer: string): Sending | undefined {
     return this.otherTabs?.find(transfer);
@@ -105,6 +132,7 @@ export class Session extends Observable {
     try {
       const state = await getState();
       if (refresh !== this.refreshes) return;
+      this.gone = updateGone(this.gone, this.state, state, this.removedHere);
       this.state = state;
       this.stateAskedAt = askedAt;
       this.reachable = true;

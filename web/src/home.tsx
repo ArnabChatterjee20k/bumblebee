@@ -4,6 +4,7 @@ import { AddDevice } from "./add-device";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus, UnfinishedSendCard } from "./direct-transfers";
+import { goneText } from "./gone";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
 import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
@@ -14,6 +15,7 @@ import { useScreenOn } from "./screen-on";
 import { SendPanel } from "./send-panel";
 import {
   arrivingStatus,
+  GoneCard,
   ReadyCard,
   ServerTransferCard,
   UploadCard,
@@ -274,6 +276,10 @@ function Transfers(props: {
       const label = upload.transfer?.label ?? "";
       spoken.set(upload.key, `${label}: ${uploadStatus(upload, state, saveDir)}`);
     }
+    for (const gone of session?.gone ?? []) {
+      const { id, label } = gone.transfer;
+      spoken.set(id, `${label}: ${goneText(gone, state.computer, saveDir)}`);
+    }
     for (const transfer of others) {
       const { id, label, complete } = transfer;
       if (transfer.sender === state.me.id) continue;
@@ -316,6 +322,20 @@ function Transfers(props: {
                 session={session}
                 state={state}
                 saveDir={saveDir}
+              />
+            ),
+          })),
+          // With the same key, so that it stays where it was.
+          ...session.gone.map((gone) => ({
+            key: gone.transfer.id,
+            created: gone.transfer.created,
+            card: (
+              <GoneCard
+                key={gone.transfer.id}
+                gone={gone}
+                computer={state.computer}
+                saveDir={saveDir}
+                onRemove={() => session.dismissGone(gone.transfer.id)}
               />
             ),
           })),
