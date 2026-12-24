@@ -610,6 +610,22 @@ impl Server {
         Ok(transfer)
     }
 
+    /// Stores a part of a transfer.
+    fn receive(&self, me: &Device, id: &str, body: &Body) -> Result<()> {
+        let transfer = self.visible(me, id)?;
+        if !is_sender(me, &transfer) {
+            return Err(ApiError::Forbidden("Only the sender can add to this."));
+        }
+        let _running = self.running.clone();
+        self.store.receive(id, &chunk::decode(&body.0)?)?;
+        lock(&self.last_received).insert(id.to_string(), Instant::now());
+        if !transfer.complete {
+            // It has been stored, whatever goes wrong with telling about it.
+            let _ = self.announce_arrival(me, id);
+        }
+        Ok(())
+    }
+
     /// The transfer, if this device may read its files. What was sent to this computer is in the
     /// save folder, where its owner may have changed it, so it does not go back to the sender.
     fn readable(&self, device: &Device, transfer: &str) -> Result<Transfer> {
@@ -1081,17 +1097,18 @@ async fn receive(
     server
         .run(move |s| {
             let SendingPart { me, id } = part;
-            let transfer = s.visible(&me, &id)?;
-            if !is_sender(&me, &transfer) {
-                return Err(ApiError::Forbidden("Only the sender can add to this."));
-            }
-            let _running = s.running.clone();
-            s.store.receive(&id, &chunk::decode(&body.0)?)?;
-            lock(&s.last_received).insert(id.clone(), Instant::now());
-            if !transfer.complete {
-                // It has been stored, whatever goes wrong with telling about it.
-                let _ = s.announce_arrival(&me, &id);
-            }
+            s.receive(&me, &id, &body).or_else(|error| {
+                // It was let in when it began, and may have been removed since, with its transfers.
+                match s
+                    .computer
+                    .devices()?
+                    .iter()
+                    .any(|device| device.id == me.id)
+                {
+                    true => Err(error),
+                    false => Err(ApiError::Unauthorized),
+                }
+            })?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await

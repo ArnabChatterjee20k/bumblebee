@@ -181,3 +181,35 @@ async fn a_part_counts_as_being_sent_only_while_more_of_it_arrives() {
     assert_eq!(seen().await, (json!(false), json!(false)));
     drop(upload);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_removed_while_it_sends_is_told_so() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let owner = server.owner().await;
+    let (device, cookie) = paired(&server).await;
+    let begun = device.begin(computer(), &[("letter", b"dear")]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    let mut frame = Vec::new();
+    bumblebee_core::chunk::encode(0, 0, b"dear", &mut frame);
+    let head = format!(
+        "POST /api/transfers/{id}/chunks HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        frame.len()
+    );
+    let mut sending = connect(&server, &head);
+    sending.write_all(&frame[..5]).unwrap();
+    // Time to let the request in.
+    sleep(Duration::from_millis(500));
+
+    let state = owner.state().await;
+    let mut others = state["devices"].as_array().unwrap().iter();
+    let phone = others.find(|device| device["name"] == "phone").unwrap();
+    let path = format!("/api/devices/{}", phone["id"].as_str().unwrap());
+    assert_eq!(owner.delete(&path).await.status(), 204);
+    sending.write_all(&frame[5..]).unwrap();
+    let mut answer = String::new();
+    sending.read_to_string(&mut answer).unwrap();
+    // A 404 would only say that the transfer is gone.
+    assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+}
