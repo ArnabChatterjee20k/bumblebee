@@ -19,6 +19,8 @@ the browser.
 - When a transfer through the computer stands still, the other device sees why: it was paused, or the sender is not there.
 - When the computer's disk is full or the drive with the save folder is gone, the sending device, the computer's page and its terminal say so.
   With the drive back, sending goes on by itself. With space free again, tap Try again.
+- When the disk of a phone or PC is so full that its browser deletes what the page had stored, the page says so, and what to set up again: the
+  PIN for direct transfers, or devices connected with a code.
 - "Remove from list" on the phone leaves the computer's list alone, and the other way round. Saved files stay.
 - The PIN and the connected devices stay the same when you choose another save folder. A device that connected while no PIN was needed has
   to enter it once there is one.
