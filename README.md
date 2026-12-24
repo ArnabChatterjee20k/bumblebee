@@ -10,7 +10,7 @@ the phone: it uses the browser.
 ## Try it without installing
 
 Open <https://arnabchatterjee20k.github.io/bumblebee/> on two devices on the same Wi-Fi: tap **Add device** on one, scan its code with the
-other, then scan the code that the other one shows. Now both can send to each other, directly and encrypted. No server sees the
+other and tap **Connect** there, then scan the code that the other one shows. Now both can send to each other, directly and encrypted. No server sees the
 files or introduces the devices, so you connect them again after a reload. To save into a folder on your PC, or to send to
 a device that isn't there right now, install it.
 

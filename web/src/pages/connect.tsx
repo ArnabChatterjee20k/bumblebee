@@ -9,6 +9,8 @@ import { HandLink } from "./hand-link";
 import { Scanner } from "./scanner";
 
 type Step =
+  /** Opened with the code of a device that began. Nothing is contacted before the person agrees. */
+  | { at: "asking"; received: string }
   | { at: "preparing" }
   /** This device began, and the other one has to read its code. */
   | { at: "first"; code: string }
@@ -30,7 +32,9 @@ export function Connect(props: {
   onClose: () => void;
 }) {
   const { introducer } = props;
-  const [step, setStep] = useState<Step>({ at: "preparing" });
+  const [step, setStep] = useState<Step>(
+    props.received ? { at: "asking", received: props.received } : { at: "preparing" },
+  );
   const [problem, setProblem] = useState<string | null>(null);
   const link = useRef<HandLink | null>(null);
   const isClosed = useRef(false);
@@ -100,8 +104,7 @@ export function Connect(props: {
   };
 
   useEffect(() => {
-    if (props.received) answer(props.received);
-    else begin();
+    if (!props.received) begin();
     return () => {
       isClosed.current = true;
       drop();
@@ -119,12 +122,29 @@ export function Connect(props: {
   return (
     <Dialog title="Connect a device" onClose={props.onClose}>
       <div class="invite">
+        {step.at === "asking" && (
+          <>
+            <h3 class="step">Connect to the other device?</h3>
+            <p>
+              You opened the code of another device. Connect if you just scanned it yourself, or
+              know who sent it. Then this page shows a code too.
+            </p>
+            <div class="actions">
+              <button type="button" class="button primary" onClick={() => answer(step.received)}>
+                Connect
+              </button>
+              <button type="button" class="button" onClick={props.onClose}>
+                Not now
+              </button>
+            </div>
+          </>
+        )}
         {step.at === "preparing" && <p role="status">Making a code…</p>}
         {step.at === "first" && (
           <>
             <StepTitle step={1} text="The other device scans this" />
             <p>
-              Use its camera. The code opens this page there, and then the other device shows a code
+              Use its camera. The code opens this page there. Tap Connect there, and it shows a code
               too. Both need to be on the same Wi-Fi.
             </p>
             <CodeImage code={step.code} />
@@ -137,7 +157,7 @@ export function Connect(props: {
             </button>
             <OtherWay
               title="The other device has no camera?"
-              text="Open this link in its browser. You can send it to yourself, for example by email."
+              text="Open this link in its browser and tap Connect. You can send it to yourself, for example by email."
               code={step.code}
             />
           </>
@@ -168,7 +188,7 @@ export function Connect(props: {
             {isHandheld() && (
               <p>
                 Or scan it with this device’s camera app. That opens another tab, which passes the
-                code on to this one. Then come back here.
+                code on to this one. Then come back here, and leave that tab open.
               </p>
             )}
             <FieldForm

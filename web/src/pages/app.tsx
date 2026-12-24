@@ -3,7 +3,7 @@ import { loadName, saveName } from "../device-name";
 import { createDirect } from "../direct";
 import { Home } from "../home";
 import { useChanges } from "../observable";
-import { handOver, isAnswer, leave, takeCode } from "./code-link";
+import { forgetOldCode, handOver, isAnswer, leave, takeCode } from "./code-link";
 import { Connect } from "./connect";
 import { HandIntroducer } from "./hand-introducer";
 
@@ -13,6 +13,7 @@ const RELEASES = "https://github.com/ArnabChatterjee20k/bumblebee/releases";
 export function App() {
   const [opened, setOpened] = useState(takeCode);
   useEffect(() => {
+    forgetOldCode();
     // Also when a code is opened in a tab that has the page already.
     const check = () => {
       const code = takeCode();
@@ -141,15 +142,31 @@ function PassOn({ code }: { code: string }) {
         {state === "taken" ? (
           <p>Done. Close this tab and go back to the one where you began.</p>
         ) : (
-          <p>Go back to the tab where you began. It takes the code from here.</p>
+          <p>
+            Keep this tab open, and go back to the one where you began. It takes the code from here.
+          </p>
         )}
         {state === "waiting" && (
           <p>
-            Nothing happens there? Then it was closed, or it is in another browser.{" "}
-            <a href={import.meta.env.BASE_URL}>Start again here</a>.
+            Nothing happens there? Scan the code once more. If that doesn’t help, that tab was
+            closed or is in another browser: <a href={import.meta.env.BASE_URL}>start again here</a>
+            .
           </p>
         )}
       </div>
     </main>
   );
 }
+
+/** Another site could lay its own things over this page, and so get a tap on Accept. */
+export const InsideAnotherSite = () => (
+  <main class="splash">
+    <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" />
+    <div class="splash-text pass-on">
+      <p>bumblebee doesn’t work inside another page.</p>
+      <a class="button primary" href={import.meta.env.BASE_URL} target="_blank" rel="noopener">
+        Open bumblebee
+      </a>
+    </div>
+  </main>
+);

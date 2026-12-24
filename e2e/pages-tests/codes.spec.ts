@@ -49,16 +49,23 @@ async function prepare(device: Device, address: string): Promise<Device> {
     await context.grantPermissions(["camera"]);
   }
   await context.addInitScript(cameraThatSees);
+  await context.addInitScript(countConnections);
   page.on("request", (request) =>
-    expect(request.url()).toMatch(/^(http:\/\/localhost:|data:|blob:)/),
+    expect(request.url()).toMatch(
+      /^(http:\/\/localhost:|http:\/\/127\.0\.0\.1:7899\/another-site$|data:|blob:)/,
+    ),
   );
   await page.goto(address);
   const settings = await device.openSettings();
   await settings.getByLabel("This device’s name").fill(name);
   await settings.getByRole("button", { name: "Save" }).click();
   await device.closeDialog();
+  await hasGoneBack(page);
   return device;
 }
+
+/** A window that closes goes back in the history, which would undo an address opened right after it. */
+const hasGoneBack = (page: Page) => page.waitForFunction(() => !history.state?.window);
 
 /** Runs in the page: a camera in front of a screen that shows the picture `seen`. */
 function cameraThatSees(): void {
@@ -78,6 +85,21 @@ function cameraThatSees(): void {
   };
 }
 
+/** Runs in the page. */
+function countConnections(): void {
+  const counted = window as unknown as { connections: number };
+  counted.connections = 0;
+  window.RTCPeerConnection = class extends RTCPeerConnection {
+    constructor(configuration?: RTCConfiguration) {
+      super(configuration);
+      counted.connections++;
+    }
+  };
+}
+
+const connectionsOf = (page: Page) =>
+  page.evaluate(() => (window as unknown as { connections: number }).connections);
+
 const codeLink = async (page: Page) =>
   (await page.locator(".code-link").textContent({ timeout: 15_000 })) ?? "";
 
@@ -88,6 +110,7 @@ async function showBoth(first: Device, second: Device): Promise<void> {
   // Opening a link again that only differs after the # would not load the page.
   await second.page.goto("about:blank");
   await second.page.goto(await codeLink(first.page));
+  await second.page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(second.page.getByText("Step 2 of 2")).toBeVisible();
 }
 
@@ -108,6 +131,7 @@ async function areConnected(one: Device, two: Device): Promise<void> {
     await expect(page.getByText(`Connected to ${other.name}.`)).toBeVisible();
     await page.getByRole("button", { name: "Choose files to send" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
+    await hasGoneBack(page);
   }
 }
 
@@ -181,3 +205,48 @@ for (const where of ["a new tab", "the same tab"]) {
     await areConnected(phone, laptop);
   });
 }
+
+test("a link with a code contacts nobody before the person agrees", async ({ phone, laptop }) => {
+  await phone.page.getByRole("button", { name: "Add device" }).click();
+  const link = await codeLink(phone.page);
+  await laptop.page.goto("about:blank");
+  await laptop.page.goto(link);
+  const question = laptop.page.getByText("Connect to the other device?");
+  await expect(question).toBeVisible();
+  await laptop.page.waitForTimeout(500); // time enough to do it anyway
+  expect(await connectionsOf(laptop.page)).toBe(0);
+  await laptop.page.getByRole("button", { name: "Not now" }).click();
+  await expect(laptop.page.getByRole("dialog")).toHaveCount(0);
+  await hasGoneBack(laptop.page);
+  expect(await connectionsOf(laptop.page)).toBe(0);
+
+  // The same in a tab that has the page already.
+  await laptop.page.goto(link);
+  await expect(question).toBeVisible();
+  expect(await connectionsOf(laptop.page)).toBe(0);
+});
+
+test("a first code that was pasted needs no second question", async ({ phone, laptop }) => {
+  for (const { page } of [phone, laptop]) {
+    await page.getByRole("button", { name: "Add device" }).click();
+    await expect(page.getByText("Step 1 of 2")).toBeVisible();
+  }
+  const link = await codeLink(phone.page);
+  await laptop.page.getByRole("button", { name: NEXT }).click();
+  await laptop.page.getByLabel("Or paste its link").fill(link);
+  await laptop.page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(laptop.page.getByText("Go back to the device where you began.")).toBeVisible();
+});
+
+test("inside another site the page does not start, and opens by itself", async ({ laptop }) => {
+  const { page } = laptop;
+  await page.goto("http://127.0.0.1:7899/another-site");
+  const frame = page.frameLocator("iframe");
+  const link = frame.getByRole("link", { name: "Open bumblebee" });
+  await expect(link).toBeVisible();
+  await expect(frame.getByRole("button")).toHaveCount(0);
+  const opening = page.waitForEvent("popup");
+  await link.click();
+  const opened = await opening;
+  await expect(opened.getByRole("button", { name: "Add device" })).toBeVisible();
+});
