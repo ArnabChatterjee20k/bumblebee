@@ -1,7 +1,7 @@
 name: Release
 
 # To release: push a tag such as v1.0.0 for a commit of main. The version in Cargo.toml has to be the same, and CHANGELOG.md needs a
-# part for it.
+# part for it. Publishing a release with that new tag on GitHub's website does the same; this adds the notes and files to it.
 # Started by hand, it builds and tries everything too, but publishes nothing.
 on:
   push:
@@ -169,6 +169,14 @@ jobs:
           awk -v part="## ${GITHUB_REF_NAME#v}" '/^## /{inside = ($0 == part); next} inside' CHANGELOG.md > part.md
           # A release keeps every line break, a file does not. So each paragraph and list item becomes one line.
           awk '/^$|^#|^- /{if(line!="")print line; line=$0; if($0=="")print ""; next} {sub(/^ +/,""); line=(line==""?$0:line" "$0)} END{print line}' part.md > notes.md
-          options=(--verify-tag --notes-file notes.md)
-          case "$GITHUB_REF_NAME" in *-*) options+=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" "${options[@]}" files/*
+          prerelease=false
+          case "$GITHUB_REF_NAME" in *-*) prerelease=true ;; esac
+          options=(--verify-tag --notes-file notes.md "--prerelease=$prerelease")
+          # Making a release on the website makes the tag too. Then it is there already and only lacks notes and files.
+          # It may also be a draft or marked as a pre-release. That ends when the files are there.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber files/*
+            gh release edit "$GITHUB_REF_NAME" "${options[@]}" --draft=false
+          else
+            gh release create "$GITHUB_REF_NAME" "${options[@]}" files/*
+          fi
