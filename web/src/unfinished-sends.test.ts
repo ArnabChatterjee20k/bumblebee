@@ -12,6 +12,10 @@ test("the same files to a namesake are another transfer", () => {
   expect(isSameSend(send({ key: "device:1" }), send({ key: "device:2" }))).toBe(false);
   expect(isSameSend(send(), send({ id: "2" }))).toBe(true);
   expect(isSameSend(send(), send({ to: "Anna" }))).toBe(false);
+  // Chosen by hand while the computer could not say who it is.
+  expect(isSameSend(send({ key: "device:1" }), send())).toBe(true);
+  expect(isSameSend(send({ key: "device:1" }), send({ to: "Anna" }))).toBe(false);
+  expect(isSameSend(send(), send({ key: "device:1" }))).toBe(false);
 });
 
 test("a device that is only known by its name is never found again", () => {
