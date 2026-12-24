@@ -15,6 +15,8 @@ pub enum Error {
     /// The name of the folder, not its whole path, because other devices see this.
     #[error("The save folder “{0}” can’t be reached. If it is on a drive, connect it again.")]
     SaveFolderMissing(String),
+    #[error("The computer can’t save into its folder. Check there that bumblebee may write to it.")]
+    SaveFolderLocked,
     #[error("bumblebee is already running for {0}")]
     AlreadyRunning(String),
     #[error("file error: {0}")]

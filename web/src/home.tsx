@@ -109,6 +109,11 @@ export function Home(props: {
           Can’t reach {session.state?.computer}. Trying again…
         </p>
       )}
+      {session?.reachable && session.state?.saveProblem && (
+        <p class="banner" role="alert">
+          {session.state.saveProblem}
+        </p>
+      )}
       <main class={incoming.settling ? "home settling" : "home"}>
         {incoming.shown.length > 0 && (
           <section ref={incoming.section} class="incoming" aria-label="For you" tabIndex={-1}>
