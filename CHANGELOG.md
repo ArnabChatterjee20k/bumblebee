@@ -41,8 +41,12 @@ the browser.
   only the rest is loaded. Download on the page starts from the beginning.
 - **Without `--tls`, what goes through the computer is not encrypted.** Others on the same Wi-Fi could read it, the PIN included.
 - **Direct transfers are slower than a fast network.** For big files on fast Wi-Fi, send through the computer.
-- **Thousands of small files sent directly take a while to save** after they arrived, above all into a folder you choose. Keep the page open
-  while it says "Putting the files together…", or send them through the computer.
+- **Thousands of small files sent directly take long to save into a folder you choose.** 10,000 files took 3 to 6 minutes on a busy computer,
+  and the page shows no progress. Keep it open while it says "Putting the files together…", or send them through the computer.
+- **`bumblebee send` can say that all transfers are finished although a download was cancelled.** This happens when you have removed the offer
+  on the page. A download that is complete has its own line, such as "Maria downloaded film.mkv".
+- **`bumblebee send` can wait for minutes without a word** when a phone disappears during a download and you have removed the offer. Press
+  Ctrl-C to stop it.
 - For a direct transfer both devices have to be in the same network, with the page open. Many guest networks keep devices apart.
 - Empty folders are not sent.
 - The program is not signed, so macOS and Windows may warn about it. The
