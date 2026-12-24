@@ -169,36 +169,58 @@ test("files sent directly go into a folder of choice, next to what is there", as
   expect(received).toEqual({ ...folder, ...Object.fromEntries(again) });
 });
 
-test("a reload while saving into a folder leaves no empty file there", async ({
-  pc,
-  phone,
-  scratch,
-}) => {
-  const film = await makeFile(scratch, "film.mp4", CHUNK);
-  const chooseFolder = () => {
-    Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
-  };
-  // Now, and after the reload below. Not with a reload before sending: until the phone has heard of
-  // it, it sends to the page that is gone, and then asks to choose the device again.
-  await pc.page.evaluate(chooseFolder);
-  await pc.page.addInitScript(chooseFolder);
-  // Saving stands still after the browser has made the file, and before there is anything in it.
-  await pc.page.evaluate(() => {
-    FileSystemWritableFileStream.prototype.write = () => new Promise(() => {});
-  });
-  await phone.sendTo(COMPUTER, "Directly");
-  await phone.chooseFiles(film);
-  const accept = pc.page.getByRole("button", { name: "Accept into folder…" });
-  await accept.click();
-  await expect.poll(async () => Object.keys(await inChosenFolder(pc))).toContain("film.mp4");
+for (const moment of ["is made", "is still empty", "is whole"]) {
+  test(`a reload when a file in the chosen folder ${moment} leaves it there once`, async ({
+    pc,
+    phone,
+    scratch,
+  }) => {
+    const film = await makeFile(scratch, "film.mp4", CHUNK);
+    const chooseFolder = () => {
+      Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
+    };
+    // Now, and after the reload below. Not with a reload before sending: until the phone has heard
+    // of it, it sends to the page that is gone, and then asks to choose the device again.
+    await pc.page.evaluate(chooseFolder);
+    await pc.page.addInitScript(chooseFolder);
+    // The browser does its part, but the page never hears of it.
+    await pc.page.evaluate((moment) => {
+      const stopped = new Promise<never>(() => {});
+      const folder = FileSystemDirectoryHandle.prototype;
+      const writable = FileSystemWritableFileStream.prototype;
+      if (moment === "is made") {
+        const getFileHandle = folder.getFileHandle;
+        folder.getFileHandle = async function (name, options) {
+          const file = await getFileHandle.call(this, name, options);
+          return options?.create ? stopped : file;
+        };
+      } else if (moment === "is still empty") {
+        writable.write = () => stopped;
+      } else {
+        const close = writable.close;
+        writable.close = async function () {
+          await close.call(this);
+          return stopped;
+        };
+      }
+    }, moment);
+    await phone.sendTo(COMPUTER, "Directly");
+    await phone.chooseFiles(film);
+    const accept = pc.page.getByRole("button", { name: "Accept into folder…" });
+    await accept.click();
+    const whole = { "film.mp4": await hashFile(film) };
+    await expect
+      .poll(() => inChosenFolder(pc))
+      .toMatchObject(moment === "is whole" ? whole : { "film.mp4": expect.any(String) });
 
-  await pc.page.reload();
-  await accept.click();
-  await expect(phone.transfer("film.mp4")).toContainText(
-    `Everything arrived at Browser on ${COMPUTER}`,
-  );
-  expect(await inChosenFolder(pc)).toEqual({ "film.mp4": await hashFile(film) });
-});
+    await pc.page.reload();
+    await accept.click();
+    await expect(phone.transfer("film.mp4")).toContainText(
+      `Everything arrived at Browser on ${COMPUTER}`,
+    );
+    expect(await inChosenFolder(pc)).toEqual(whole);
+  });
+}
 
 test("the other person says no", async ({ phone, otherPhone, scratch }) => {
   await phone.sendTo(otherPhone.name, "Directly");
