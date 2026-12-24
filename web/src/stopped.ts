@@ -30,10 +30,10 @@ export function updateStopped(
     const senderIsGone = !now.devices.some((device) => device.id === sender);
     return [{ transfer, sender: name, senderIsGone }];
   });
+  const known = new Set(before.transfers.map(({ id }) => id));
+  const fresh = now.transfers.filter(({ id }) => !known.has(id));
   const isSentAgain = ({ transfer }: Stopped) =>
-    now.transfers.some(
-      ({ sender, label }) => sender === transfer.sender && label === transfer.label,
-    );
+    fresh.some(({ sender, label }) => sender === transfer.sender && label === transfer.label);
   return [...news, ...stopped].filter((it) => !isSentAgain(it));
 }
 

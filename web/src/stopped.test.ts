@@ -30,3 +30,10 @@ test("the same sent again takes its place", () => {
   expect(updateStopped(before, state([]), state([]), none)).toEqual(before);
   expect(updateStopped(before, state([]), state([{ ...film, id: "t2" }]), none)).toEqual([]);
 });
+
+test("one with the same name that came before does not hide it", () => {
+  const earlier = { ...film, id: "t0", complete: true };
+  const stopped = updateStopped([], state([earlier, film]), state([earlier]), none);
+  expect(stopped).toHaveLength(1);
+  expect(updateStopped(stopped, state([earlier]), state([earlier]), none)).toEqual(stopped);
+});
