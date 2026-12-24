@@ -39,6 +39,9 @@ the browser.
 - **A phone stops sending when you lock it or open another app.** Android cuts the browser off after a few seconds. It
   goes on when you come back to the page. In Chrome on Android the screen doesn't turn off by itself while something is sent or received on the
   page. A download from the computer goes on without the page.
+- **On Android, a file that is still being saved can arrive cut short, and the page still says "Saved".** Android tells the browser a size
+  that is too small, and the page can't notice. Wait until a video or download is finished before you choose it. The size on the page
+  should be the one your phone shows.
 - **A download from the computer may stop when the Wi-Fi is gone for longer.** Open the browser's list of downloads and tap Resume, and
   only the rest is loaded. Download on the page starts from the beginning.
 - **Without `--tls`, what goes through the computer is not encrypted.** Others on the same Wi-Fi could read it, the PIN included.
