@@ -5,6 +5,7 @@ import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
 import { type IntroducedPeer, Introducer } from "./introducer";
+import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
 import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
 import { PinGuard } from "./pin-guard";
@@ -45,6 +46,7 @@ const LOOK_EVERY = 3000;
 const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
+const RECOVER_TRIES = 10;
 const DISTRUST_FOR = 60_000;
 const OTHERS_FIRST = 1000;
 const OFFER_TIMEOUT = 20_000;
@@ -83,6 +85,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly pinGuard = new PinGuard();
   private readonly tryGuard = new TryGuard();
   private readonly wakeLock = new WakeLock();
+  private readonly keptMark: KeptMark;
+  private lost: Kept = { pin: false, paired: false };
   private rooms: string[] = [];
   /** Only tabs of this browser know it, so whoever is in it is this device. */
   private ownRoom = randomId();
@@ -96,6 +100,8 @@ export class DirectMode extends Observable implements Direct {
     private readonly downloadFile: Download = download,
   ) {
     super();
+    this.keptMark = new KeptMark(`${store.name}.kept`);
+    store.onClosed = () => this.recover().catch(() => {});
   }
 
   get state(): DirectState {
@@ -109,6 +115,7 @@ export class DirectMode extends Observable implements Direct {
       })),
       transfers: this.transfers.map((transfer) => transfer.snapshot),
       warning: this.takesNoMore ? TOO_MANY : this.tryGuard.isSuspicious ? VANISHING : null,
+      lost: lostText(this.lost),
     };
   }
 
@@ -124,6 +131,7 @@ export class DirectMode extends Observable implements Direct {
     this.store
       .cleanUp()
       .then(() => this.loadRooms())
+      .then(() => this.lookForLoss())
       .catch(() => {}) // without storage, devices nearby still work
       .finally(() => {
         if (this.look !== undefined) this.introducer.connect();
@@ -146,8 +154,20 @@ export class DirectMode extends Observable implements Direct {
     this.introducer.greet();
   }
 
-  setReceivePin(pin: string | null): Promise<void> {
-    return this.store.setSetting("pin", pin);
+  async setReceivePin(pin: string | null): Promise<void> {
+    await this.store.setSetting("pin", pin);
+    this.keptMark.set({ pin: pin !== null });
+    await this.lookForLoss();
+  }
+
+  confirmLost(): void {
+    const kept = this.keptMark.get();
+    this.keptMark.set({
+      pin: kept.pin && !this.lost.pin,
+      paired: kept.paired && !this.lost.paired,
+    });
+    this.lost = { pin: false, paired: false };
+    this.changed();
   }
 
   getReceivePin(): Promise<string | null> {
@@ -184,6 +204,7 @@ export class DirectMode extends Observable implements Direct {
   async unpair(peerId: string): Promise<void> {
     const shared = this.peer(peerId)?.rooms ?? [];
     await this.store.deleteRooms(shared);
+    if (!(await this.isPaired())) this.keptMark.set({ paired: false });
     await this.loadRooms();
     this.introducer.greet();
   }
@@ -524,7 +545,10 @@ export class DirectMode extends Observable implements Direct {
 
   private async checkPin(names: string[], control: ControlStream): Promise<boolean> {
     const pin = await this.getReceivePin();
-    if (pin === null) return true;
+    if (pin === null) {
+      this.lookForLoss().catch(() => {});
+      return true;
+    }
     let wrong = false;
     while (!this.pinGuard.isBlocked(names)) {
       control.send({ type: "pinNeeded", wrong });
@@ -604,8 +628,39 @@ export class DirectMode extends Observable implements Direct {
   private async markUsed(met: Set<string>): Promise<void> {
     if (met.size === 0) return;
     for (const room of await this.store.rooms()) {
-      if (!room.used && met.has(room.room)) await this.store.putRoom({ ...room, used: true });
+      if (room.used || !met.has(room.room)) continue;
+      await this.store.putRoom({ ...room, used: true });
+      this.keptMark.set({ paired: true });
+      await this.lookForLoss();
     }
+  }
+
+  private async isPaired(): Promise<boolean> {
+    return (await this.store.rooms()).some(({ used }) => used);
+  }
+
+  /** Compares what is stored with what should be. */
+  private async lookForLoss(): Promise<void> {
+    const pin = (await this.getReceivePin()) !== null;
+    const paired = await this.isPaired();
+    const before = this.keptMark.get();
+    const kept = { pin: before.pin || pin, paired: before.paired || paired };
+    this.keptMark.set(kept);
+    this.lost = { pin: kept.pin && !pin, paired: kept.paired && !paired };
+    this.changed();
+  }
+
+  /** After the browser closed the database. While it deletes it, it can't be opened. */
+  private async recover(triesLeft = RECOVER_TRIES): Promise<void> {
+    try {
+      await this.lookForLoss();
+    } catch (error) {
+      if (triesLeft === 0) throw error;
+      await pause(RETRY_AFTER);
+      return this.recover(triesLeft - 1);
+    }
+    await this.loadRooms();
+    this.introducer.greet();
   }
 
   private peer(id: string): IntroducedPeer | undefined {

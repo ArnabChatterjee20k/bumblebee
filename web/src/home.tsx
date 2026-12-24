@@ -104,6 +104,14 @@ export function Home(props: {
           {direct.state.warning}
         </p>
       )}
+      {direct.state.lost && (
+        <p class="banner" role="alert">
+          {direct.state.lost}{" "}
+          <button type="button" class="button" onClick={() => direct.confirmLost()}>
+            OK
+          </button>
+        </p>
+      )}
       {session?.reachable && session.state?.saveProblem && (
         <p class="banner" role="alert">
           {session.state.saveProblem}

@@ -184,3 +184,21 @@ test("a device with its own PIN asks for it", async ({ phone, otherPhone, scratc
   const download = await otherPhone.accept("note.txt");
   expect(await hashFile(download.path)).toBe(await hashFile(note));
 });
+
+test("a page whose stored data was deleted says that its PIN is gone", async ({ phone }) => {
+  const settings = await phone.openSettings();
+  await settings.getByLabel("PIN to send to this device directly").fill("7351");
+  await settings.getByRole("button", { name: "Turn on" }).click();
+  await expect(settings.getByRole("button", { name: "Turn off PIN" })).toBeVisible();
+  // Chrome does this by itself when the disk is full.
+  await phone.page.evaluate(() => void indexedDB.deleteDatabase("bumblebee-direct"));
+  await phone.page.reload();
+  const banner = phone.page.getByRole("alert").filter({ hasText: "deleted" });
+  await expect(banner).toContainText("The PIN to send to this device directly is gone");
+  await phone.page.reload();
+  await banner.getByRole("button", { name: "OK" }).click();
+  await expect(banner).toHaveCount(0);
+  await phone.page.reload();
+  await phone.isReady();
+  await expect(banner).toHaveCount(0);
+});

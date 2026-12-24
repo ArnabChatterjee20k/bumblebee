@@ -73,7 +73,10 @@ const isFull = (error: unknown) => error instanceof Error && error.name === "Quo
 export class Store {
   private database: Promise<IDBDatabase> | null = null;
 
-  constructor(private readonly name = "bumblebee-direct") {}
+  /** The browser closed the database by itself, and may have deleted it. */
+  onClosed = () => {};
+
+  constructor(readonly name = "bumblebee-direct") {}
 
   async setting(key: string): Promise<string | null> {
     return (await this.read<string | undefined>("settings", (s) => s.get(key))) ?? null;
@@ -239,8 +242,15 @@ export class Store {
       request.onerror = () => reject(request.error);
     });
     const opening = this.database;
-    // So the next one tries again.
-    opening.catch(() => this.forgetDatabase(opening));
+    opening.then(
+      (database) => {
+        database.onclose = () => {
+          this.forgetDatabase(opening);
+          this.onClosed();
+        };
+      },
+      () => this.forgetDatabase(opening), // so the next one tries again
+    );
     return opening;
   }
 

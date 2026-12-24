@@ -28,6 +28,11 @@ beforeEach(() => {
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
   vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  const kept = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => kept.set(key, value),
+  });
   vi.stubGlobal("addEventListener", () => {});
   vi.stubGlobal("removeEventListener", () => {});
 });
@@ -491,13 +496,79 @@ test("of the same files sent twice in a row, the second try stays", async () => 
 
 /** What Chrome 153 does when the disk is full: it closes the database and deletes what is in it. */
 async function wipe(opened: IDBOpenDBRequest[], name: string) {
-  for (const { result } of opened) {
-    if (result.name === name) result.close();
-  }
-  await new Promise((resolve) => {
+  const databases = opened.map(({ result }) => result).filter((one) => one.name === name);
+  for (const database of databases) database.close();
+  const deleted = new Promise((resolve) => {
     indexedDB.deleteDatabase(name).onsuccess = resolve;
   });
+  // While it deletes, it refuses to open the database.
+  vi.mocked(indexedDB.open).mockImplementationOnce(() => {
+    const request = {} as IDBOpenDBRequest;
+    queueMicrotask(() => request.onerror?.(new Event("error")));
+    return request;
+  });
+  for (const database of databases) database.onclose?.(new Event("close"));
+  await deleted;
 }
+
+/** A device with a PIN, connected with a code, whose browser then deletes everything. */
+async function deviceThatLostAll() {
+  const open = vi.spyOn(indexedDB, "open");
+  const phone = start("Phone");
+  const name = `direct${databases}`;
+  const tablet = start("Tablet");
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(1));
+  await phone.device.setReceivePin("2468");
+  await tablet.device.useCode((await phone.device.createCode()).code);
+  await eventually(async () => expect((await phone.store.rooms())[0]?.used).toBe(true));
+  expect(phone.device.state.lost).toBeNull();
+  await wipe(
+    open.mock.results.map(({ value }) => value),
+    name,
+  );
+  return { phone, tablet };
+}
+
+test("says what is gone when the browser deleted everything, until the person has read it", async () => {
+  const { phone } = await deviceThatLostAll();
+  await eventually(() => expect(phone.device.state.lost).toMatch(/PIN.*connected with a code/));
+  expect(phone.device.state.lost).not.toContain("2468");
+  await eventually(() => expect(phone.device.state.peers[0]?.paired).toBe(false));
+  phone.device.stop();
+
+  const reloaded = start("Phone", phone.store);
+  await eventually(() => expect(reloaded.device.state.lost).toMatch(/PIN.*connected with a code/));
+  reloaded.device.confirmLost();
+  expect(reloaded.device.state.lost).toBeNull();
+  reloaded.device.stop();
+
+  const later = start("Phone", phone.store);
+  await eventually(() => expect(later.device.state.online).toBe(true));
+  expect(later.device.state.lost).toBeNull();
+});
+
+test("what is set up again is not called gone any more", async () => {
+  const { phone, tablet } = await deviceThatLostAll();
+  await eventually(() => expect(phone.device.state.lost).toMatch(/PIN/));
+  await phone.device.setReceivePin("1357");
+  expect(phone.device.state.lost).not.toMatch(/PIN/);
+  expect(phone.device.state.lost).toMatch(/connected with a code/);
+  await tablet.device.useCode((await phone.device.createCode()).code);
+  await eventually(() => expect(phone.device.state.lost).toBeNull());
+});
+
+test("what the person removed is not called gone", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.setReceivePin("2468");
+  await phone.device.setReceivePin(null);
+  await tablet.device.useCode((await phone.device.createCode()).code);
+  await eventually(async () => expect((await phone.store.rooms())[0]?.used).toBe(true));
+  await phone.device.unpair(tabletId());
+  phone.device.stop();
+  const reloaded = start("Phone", phone.store);
+  await eventually(() => expect(reloaded.device.state.online).toBe(true));
+  expect(reloaded.device.state.lost).toBeNull();
+});
 
 test("after the browser deleted everything, the same files can be sent again", async () => {
   const open = vi.spyOn(indexedDB, "open");
