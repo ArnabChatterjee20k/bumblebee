@@ -17,9 +17,16 @@ COPY crates crates
 COPY --from=web /src/web/dist web/dist
 RUN cargo build --release --locked -p bumblebee-share
 
+FROM binary AS licences
+RUN apt-get update && apt-get install -y --no-install-recommends curl jq
+COPY about.toml LICENSE ./
+COPY scripts scripts
+RUN scripts/licences.sh THIRD-PARTY-LICENCES.txt
+
 # Only the C library and certificates. Runs as a normal user, and has no shell.
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=binary /src/target/release/bumblebee /usr/local/bin/bumblebee
+COPY --from=licences /src/THIRD-PARTY-LICENCES.txt /src/LICENSE /usr/share/doc/bumblebee/
 EXPOSE 8080
 ENTRYPOINT ["bumblebee", "introduce", "--bind", "0.0.0.0", "--port", "8080"]
 # Behind a proxy that sets X-Forwarded-For, add --trust-proxy: docker run … bumblebee --trust-proxy

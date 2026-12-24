@@ -1,0 +1,66 @@
+# Changelog
+
+## 1.0.0
+
+24 December 2026
+
+The first release. bumblebee sends files and folders between your phone, your PC and other phones, over your own Wi-Fi, from
+the browser.
+
+### What it does
+
+- **Through a computer:** `bumblebee serve` shows a QR code. Scan it with the phone and send files in both directions, or from phone to
+  phone. The other device doesn't have to be there at the same time.
+- **From the terminal:** `bumblebee send holiday/` offers files and folders to your other devices.
+- **Directly:** two browsers send to each other, encrypted. The computer only introduces them. `bumblebee introduce` does that and nothing
+  else, for a server on the internet. Both devices show a number: compare it before you accept, and decline when the two differ.
+- Whole folders with their structure, and files of any size.
+- Pause and resume. After a lost connection, sending goes on by itself. After a reload, choose the same files again, and only what is
+  missing is sent.
+- Every piece is checked when it arrives, and a file that is already there is never overwritten. The page says in which
+  folder it was saved, and under which name if a single file or folder got a new one.
+- Whoever sends through the computer sees when everything has arrived at the other device.
+- What is sent to Everyone can also be downloaded by devices that connect later, until the sender removes it.
+- When a transfer through the computer stands still, the other device sees why: it was paused, or the sender is not there.
+- When the computer's disk is full or the drive with the save folder is gone, the sending device, the computer's page and its terminal say so.
+  With the drive back, sending goes on by itself. With space free again, tap Try again.
+- When the disk of a phone or PC is so full that its browser deletes what the page had stored, the page says so, and what to set up again: the
+  PIN for direct transfers, or devices connected with a code.
+- After a reload, the page shows what it still holds of direct transfers: what has arrived of an unfinished one, and the copy of a finished
+  download. You can delete both there. The page does it by itself when it is opened after 7 days, or after an hour for a copy.
+- "Remove from list" on the phone leaves the computer's list alone, and the other way round. Saved files stay.
+- The PIN and the connected devices stay the same when you choose another save folder. A device that connected while no PIN was needed has
+  to enter it once there is one.
+
+### What doesn't work, or not well
+
+- **iPhones, iPads and Safari have not been tested.** The page was tested in Chromium and Firefox on Linux, and in Chrome on an emulated
+  Android phone. On Windows and macOS only the program was tested, not the page in a browser.
+- **A phone stops sending when you lock it or open another app.** Android cuts the browser off after a few seconds. It
+  goes on when you come back to the page. In Chrome on Android the screen doesn't turn off by itself while something is sent or received on the
+  page. A download from the computer goes on without the page.
+- **On Android, a file that is still being saved can arrive cut short, and the page still says "Saved".** Android tells the browser a size
+  that is too small, and the page can't notice. Wait until a video or download is finished before you choose it. If the size on the page
+  looks too small, the file is not complete.
+- **A download from the computer may stop when the Wi-Fi is gone for longer.** Open the browser's list of downloads and tap Resume, and
+  only the rest is loaded. Download on the page starts from the beginning.
+- **Without `--tls`, what goes through the computer is not encrypted.** Others on the same Wi-Fi could read it, the PIN included.
+- **Direct transfers are slower than a fast network.** For big files on fast Wi-Fi, send through the computer.
+- **Thousands of small files sent directly take long to save into a folder you choose.** 10,000 files took 3 to 6 minutes on a busy computer,
+  and the page shows no progress. Keep it open while it says "Putting the files together…", or send them through the computer.
+- **`bumblebee send` can say that all transfers are finished although a download was cancelled.** This happens when you have removed the offer
+  on the page. A download that is complete has its own line, such as "Maria downloaded film.mkv".
+- **`bumblebee send` can wait for minutes without a word** when a phone disappears during a download and you have removed the offer. Press
+  Ctrl-C to stop it.
+- For a direct transfer both devices have to be in the same network, with the page open. Many guest networks keep devices apart.
+- Empty folders are not sent.
+- The program is not signed, so macOS and Windows may warn about it. The
+  [README](https://github.com/ArnabChatterjee20k/bumblebee#install) says how to go on.
+
+### If you used a version before this one
+
+- A direct transfer that was interrupted before the update starts again from the beginning, once. What had arrived of it is deleted
+  after 7 days.
+- Transfers through the computer go on where they stopped.
+- Devices stay connected, also those that came in while you used `--no-pin`: the version before didn't note which ones these were. If you did
+  that among people you don't know, remove their devices in the settings.

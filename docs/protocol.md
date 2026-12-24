@@ -39,7 +39,7 @@ another; see [below](#handing-files-to-a-running-server).
 
 ## HTTP, both modes
 
-- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "0.1.0", "pinRequired": bool, "knownAs": string|null}`. No session needed.
+- `GET /api/info` → `{"mode": "server"|"introducer", "name": "my-laptop", "version": "1.0.0", "pinRequired": bool, "knownAs": string|null}`. No session needed.
   `knownAs` is the name of this device when it has a session but first has to enter the PIN, see `POST /api/pair`.
 - `GET /*` → the web app (embedded). Unknown paths outside `/api` give `index.html`.
 
