@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import { afterDownload, keepHint } from "./device-name";
+import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import { percent } from "./format";
 import { stayHint } from "./standstill";
@@ -17,7 +17,7 @@ const chosenFolders = new Map<string, string>();
 
 /** Said early, because the browser asks as soon as everything is here. */
 const keepHintFor = (transfer: DirectTransfer) =>
-  transfer.savedTo === "downloads" ? (keepHint(transfer) ?? "") : "";
+  transfer.savedTo === "downloads" ? (shortKeepHint(transfer) ?? "") : "";
 
 /** Only a chosen folder is sure to have it. What a browser does with a download can't be seen. */
 function arrivedAt(transfer: DirectTransfer): string {
