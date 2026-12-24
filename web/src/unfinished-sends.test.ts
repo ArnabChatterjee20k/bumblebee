@@ -19,7 +19,9 @@ test("the same files to a namesake are another transfer", () => {
 });
 
 test("a device that is only known by its name is never found again", () => {
-  const targets = listTargets(null, [{ id: "p1", name: "Maria", nearby: true, paired: false }]);
+  const targets = listTargets(null, [
+    { id: "p1", name: "Maria", nearby: true, paired: false, device: null },
+  ]);
   expect(findReceiver(send(), targets)).toBeUndefined();
   expect(findReceiver(send({ key: "device:1" }), targets)).toBeUndefined();
 });

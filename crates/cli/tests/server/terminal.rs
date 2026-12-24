@@ -120,6 +120,35 @@ async fn it_says_that_the_pin_changed_but_not_what_it_is() {
 }
 
 #[tokio::test]
+async fn it_says_that_the_pin_changed_at_another_bumblebee_on_this_computer() {
+    let (config, one, other) = (folder(), folder(), folder());
+    let one = Server::start_on(config.path(), one.path(), &[]);
+    let other = Server::start_on(config.path(), other.path(), &[]);
+    let owner = one.owner().await;
+    body(owner.put("/api/settings", json!({"pin": "honey"})).await).await;
+    let told = other.next_line();
+    assert!(told.starts_with("The PIN and the link"), "{told}");
+}
+
+#[tokio::test]
+async fn it_says_when_not_everything_could_be_saved() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    assert_eq!(server.next_line(), "phone connected");
+    let files: &[(&str, &[u8])] = &[("trip/a", b"a"), ("trip/day/b", b"b")];
+    let begun = phone.begin(computer(), files).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    phone.send_chunk(id, 0, 0, b"a").await;
+    fs::write(dir.path().join("trip/day"), "in the way").unwrap();
+    phone.send_chunk(id, 1, 0, b"b").await;
+    assert_eq!(
+        server.next_line(),
+        "phone sent trip (2 files, 2 B), but 1 file could not be saved. The page says why"
+    );
+}
+
+#[tokio::test]
 async fn send_says_who_downloaded_and_ends_when_the_offer_is_removed() {
     let (dir, source) = (folder(), folder());
     let letter = source.path().join("letter");
@@ -399,9 +428,11 @@ fn introduce_shows_addresses_that_can_be_opened() {
     let shown = Server::run(&["introduce"]).output.join("\n");
     assert!(!shown.contains("0.0.0.0"), "{shown}");
     assert!(shown.contains("http://127.0.0.1:"), "{shown}");
-    for address in bumblebee_server::network::local_addresses() {
-        assert!(shown.contains(&format!("http://{address}:")), "{shown}");
-    }
+    // The others can be networks inside this computer, such as Docker's.
+    let addresses = bumblebee_server::network::local_addresses();
+    let named = |address: &&std::net::Ipv4Addr| shown.contains(&format!("http://{address}:"));
+    let named: Vec<_> = addresses.iter().filter(named).collect();
+    assert_eq!(named, addresses.iter().take(1).collect::<Vec<_>>());
     assert!(shown.contains("public address with https"), "{shown}");
     let shown = Server::run(&["introduce", "--bind", "127.0.0.1"])
         .output
