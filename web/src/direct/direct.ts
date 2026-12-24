@@ -319,11 +319,6 @@ export class DirectMode extends Observable implements Direct {
   /** Also while the page stays open for days. */
   private async cleanUp(): Promise<void> {
     await this.store.cleanUp();
-    const recorded = new Set((await this.store.transfers()).map(({ id }) => id));
-    for (const transfer of this.transfers) {
-      if (transfer instanceof Receiving && transfer.status === "done" && !recorded.has(transfer.id))
-        transfer.release();
-    }
     await this.findStored();
   }
 
