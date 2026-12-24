@@ -147,6 +147,30 @@ test("after Accept the progress and the end are where the button was", async ({
   await expect(top).toContainText("In this phone’s Downloads");
 });
 
+test("a click waits until the page takes taps again and does not scroll it", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const { page } = otherPhone;
+  await page.setViewportSize({ width: 360, height: 640 });
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
+  const accept = forYou(otherPhone).getByRole("button", { name: "Accept", exact: true });
+  await expect(accept).toBeVisible();
+  await expect(page.locator(".settling")).toHaveCount(0);
+  // As long as Playwright needs to scroll the button to the top of the screen.
+  await page.evaluate(() => {
+    const main = document.querySelector("main");
+    main?.classList.add("settling");
+    setTimeout(() => main?.classList.remove("settling"), 400);
+    addEventListener("scroll", () => document.body.setAttribute("data-scrolled", ""));
+  });
+  await accept.click();
+  await expect(forYou(otherPhone)).toContainText("In this phone’s Downloads");
+  await expect(page.locator("[data-scrolled]")).toHaveCount(0);
+});
+
 test("a received file stays where it was while an older one still waits", async ({
   phone,
   otherPhone,
