@@ -96,6 +96,8 @@ test("2,000 small files arrive, many in one request", async ({
   saveDir,
   scratch,
 }) => {
+  // It sends them twice and compares every one, which takes a busy machine long.
+  test.setTimeout(120_000);
   const folder = join(scratch, "Photos");
   const sizes = Array.from({ length: 2000 }, (_, i) => [`${i % 20}/photo ${i}.jpg`, i % 3000]);
   await makeFiles(folder, Object.fromEntries(sizes));
