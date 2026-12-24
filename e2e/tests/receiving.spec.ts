@@ -188,7 +188,7 @@ test("a click waits until the page takes taps again and does not scroll it", asy
     addEventListener("scroll", () => document.body.setAttribute("data-scrolled", ""));
   });
   await accept.click();
-  await expect(forYou(otherPhone)).toContainText("In this phone’s Downloads");
+  await expect(forYou(otherPhone)).toContainText("in this phone’s Downloads");
   await expect(page.locator("[data-scrolled]")).toHaveCount(0);
 });
 
