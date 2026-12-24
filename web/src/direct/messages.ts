@@ -17,7 +17,9 @@ export interface Offer {
   transfer: string;
   label: string;
   files: FileMeta[];
-  /** Shows that the sender knows the reconnect secret. */
+  /** Only in the first offer. An earlier version of the page doesn't send it. */
+  reconnect?: ReconnectKey;
+  /** In later ones: shows that the sender knows the reconnect secret. */
   proof?: string;
 }
 
@@ -121,10 +123,8 @@ function check(message: Fields): Control {
       return checkOffer(message);
     case "accept": {
       const { missing, reconnect, proof } = message;
-      insist(Array.isArray(missing) && isFields(reconnect));
-      const { tag, secret } = reconnect;
-      insist(isHex(tag, 32) && isHex(secret, 32) && (proof === undefined || isHex(proof, 64)));
-      return { type, missing: missing as Missing, reconnect: { tag, secret }, proof };
+      insist(Array.isArray(missing) && (proof === undefined || isHex(proof, 64)));
+      return { type, missing: missing as Missing, reconnect: checkKey(reconnect), proof };
     }
     case "pinNeeded":
       return { type, wrong: message.wrong === true };
@@ -148,7 +148,12 @@ function check(message: Fields): Control {
   }
 }
 
-function checkOffer({ device, transfer, label, files, proof }: Fields): Offer {
+function checkKey(key: unknown): ReconnectKey {
+  insist(isFields(key) && isHex(key.tag, 32) && isHex(key.secret, 32));
+  return { tag: key.tag, secret: key.secret };
+}
+
+function checkOffer({ device, transfer, label, files, reconnect, proof }: Fields): Offer {
   insist(isHex(device, 32) && isHex(transfer, 64) && typeof label === "string");
   insist(proof === undefined || isHex(proof, 64));
   insist(Array.isArray(files) && files.length > 0 && files.length <= MAX_FILES);
@@ -163,7 +168,15 @@ function checkOffer({ device, transfer, label, files, proof }: Fields): Offer {
     return { path, size, modified };
   });
   insist(Number.isSafeInteger(total));
-  return { type: "offer", device, transfer, label: label.slice(0, 200), files: checked, proof };
+  return {
+    type: "offer",
+    device,
+    transfer,
+    label: label.slice(0, 200),
+    files: checked,
+    reconnect: reconnect === undefined ? undefined : checkKey(reconnect),
+    proof,
+  };
 }
 
 function isSafePath(path: string): boolean {
