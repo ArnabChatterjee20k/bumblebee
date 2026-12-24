@@ -3,7 +3,9 @@ use std::fs;
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
 use serde_json::{Value, json};
 
-use crate::support::{Server, body, computer, data, error, everyone, folder, only, refused};
+use crate::support::{
+    Device, Server, body, computer, data, error, everyone, folder, only, refused,
+};
 
 #[tokio::test]
 async fn a_folder_sent_to_the_computer_lands_in_the_save_folder() {
@@ -23,9 +25,15 @@ async fn a_folder_sent_to_the_computer_lands_in_the_save_folder() {
     assert_eq!(begun["transfer"]["recipient"], computer());
     phone.upload(&begun, &files).await;
 
-    let transfer = &phone.state().await["transfers"][0];
+    let state = phone.state().await;
+    let transfer = &state["transfers"][0];
     assert_eq!(transfer["complete"], true);
     assert_eq!(transfer["received"], transfer["size"]);
+    // A phone learns the names to look for, but not where the folder is.
+    assert_eq!(transfer["savedAs"], "trip");
+    let name = dir.path().file_name().unwrap().to_str().unwrap();
+    assert_eq!(state["saveFolder"], name);
+    assert!(!state.to_string().contains(dir.path().to_str().unwrap()));
     for (path, content) in files {
         assert_eq!(fs::read(dir.path().join(path)).unwrap(), content);
     }
@@ -193,7 +201,36 @@ async fn a_third_device_cannot_touch_what_is_not_for_it() {
         );
     }
     assert!(dir.path().join("report.txt").exists());
-    assert_eq!(sees(sender.state().await), expect(&[]));
+    // The owner only tidied the computer's own list.
+    assert_eq!(sees(owner.state().await), expect(&[]));
+    assert_eq!(sees(sender.state().await), expect(&[&saved]));
+}
+
+#[tokio::test]
+async fn others_see_whether_an_unfinished_transfer_is_being_sent() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let owner = server.owner().await;
+    let big = data(2 * CHUNK_SIZE as usize);
+    let files: [(&str, &[u8]); 1] = [("film.mp4", &big)];
+    let sending = async || owner.state().await["transfers"][0]["sending"].clone();
+    let begun = phone.begin(computer(), &files).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(sending().await, true);
+
+    // Another device can't make it look as if it went on.
+    let gap = std::time::Duration::from_millis(5500);
+    tokio::time::sleep(gap).await;
+    assert_eq!(sending().await, false);
+    let other = server.device("other").await;
+    assert_ne!(other.send_chunk(id, 0, 0, &big).await.status(), 204);
+    assert_eq!(sending().await, false);
+
+    assert_eq!(phone.send_chunk(id, 0, 0, &big).await.status(), 204);
+    assert_eq!(sending().await, true);
+    assert_eq!(phone.send_chunk(id, 0, 1, &big).await.status(), 204);
+    assert_eq!(sending().await, false);
 }
 
 // Windows does not let a folder that is in use be moved.
@@ -221,4 +258,262 @@ async fn trouble_with_the_disk_is_not_called_not_found() {
         let answer = phone.get(&format!("/api/transfers/{shared}/{path}")).await;
         assert_eq!(error(answer).await, refused(404, "not_found"));
     }
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_saved_is_reported_and_the_rest_arrives() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let files: [(&str, &[u8]); 3] = [("d/x", b"1"), ("d/x/y", b"2"), ("d/z", b"3")];
+    let id = phone.send(computer(), &files).await;
+    let transfer = &phone.state().await["transfers"][0];
+    assert_eq!(
+        (&transfer["complete"], &transfer["problems"]),
+        (&json!(true), &json!(1))
+    );
+    let listed = body(phone.get(&format!("/api/transfers/{id}/files")).await).await;
+    assert_eq!(listed[1]["complete"], false);
+    assert!(listed[1]["problem"].as_str().is_some_and(|p| !p.is_empty()));
+    assert_eq!(listed[2]["problem"], Value::Null);
+    assert_eq!(fs::read(dir.path().join("d/z")).unwrap(), b"3");
+
+    // It is saved by itself once nothing is in the way.
+    fs::remove_file(dir.path().join("d/x")).unwrap();
+    let saved = dir.path().join("d/x/y");
+    for _ in 0..300 {
+        if saved.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(phone.state().await["transfers"][0]["problems"], 0);
+    assert_eq!(fs::read(saved).unwrap(), b"2");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_save_folder_that_refuses_files_is_explained_to_sender_and_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder();
+    let allow = |folder: &str, mode| {
+        let path = dir.path().join(folder);
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let owner = server.owner().await;
+    let place = dir.path().to_str().unwrap();
+    for (round, folder) in [".", ".bumblebee/incoming"].into_iter().enumerate() {
+        let name = format!("trip/{round}");
+        let begun = phone.begin(computer(), &[(&name, b"hello")]).await;
+        let id = begun["transfer"]["id"].as_str().unwrap();
+        let part = dir.path().join(format!(".bumblebee/incoming/{id}"));
+        allow(folder, 0o555);
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(dir.path().join(folder).join("try"), "").is_ok() {
+            eprintln!("skipped: this user may write anywhere");
+            return;
+        }
+        // It would also answer like this to a second try, or when asked how far it is.
+        for _ in 0..2 {
+            let answer = phone.send_chunk(id, 0, 0, b"hello").await;
+            assert_eq!(answer.status(), 503);
+            let answer: Value = answer.json().await.unwrap();
+            assert_eq!(answer["code"], "save_folder_locked");
+            let message = answer["message"].as_str().unwrap();
+            assert!(message.contains("can’t save into its folder"), "{message}");
+            assert!(!message.contains(place) && !message.contains("os error"));
+        }
+        let state = phone.state().await;
+        assert_eq!(state["transfers"][0]["complete"], false);
+        assert_eq!(state["saveProblem"], Value::Null);
+        let told = owner.state().await["saveProblem"].clone();
+        assert!(told.as_str().is_some_and(|t| t.contains(place)), "{told}");
+
+        allow(folder, 0o755);
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(phone.send_chunk(id, 0, 0, b"hello").await.status(), 204);
+        assert_eq!(owner.state().await["saveProblem"], Value::Null);
+        assert_eq!(phone.state().await["transfers"][0]["problems"], 0);
+    }
+    assert_eq!(fs::read(dir.path().join("trip/0")).unwrap(), b"hello");
+    assert_eq!(fs::read(dir.path().join("trip (1)/1")).unwrap(), b"hello");
+}
+
+/// A drive that is really plugged in and out, which only an administrator may do.
+#[cfg(target_os = "linux")]
+struct Drive(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Drive {
+    fn plug_in(place: std::path::PathBuf) -> Self {
+        fs::create_dir_all(&place).unwrap();
+        let options = "mode=777,size=20m";
+        administrate(&["mount", "-t", "tmpfs", "-o", options, "drive"], &place);
+        Self(place)
+    }
+
+    /// Leaves not a single byte.
+    fn fill(&self) {
+        use std::io::Write;
+        let path = self.0.join("other things");
+        let mut options = fs::File::options();
+        let mut file = options.create(true).append(true).open(path).unwrap();
+        while file.write(&[0; 4096]).is_ok_and(|written| written > 0) {}
+    }
+}
+
+/// Pulls it out while it is in use.
+#[cfg(target_os = "linux")]
+impl Drop for Drive {
+    fn drop(&mut self) {
+        administrate(&["umount", "--lazy"], &self.0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn administrate(command: &[&str], place: &std::path::Path) {
+    let mut sudo = std::process::Command::new("sudo");
+    let status = sudo.arg("-n").args(command).arg(place).status();
+    assert!(status.unwrap().success(), "{command:?} did not work");
+}
+
+#[cfg(target_os = "linux")]
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    let mut cp = std::process::Command::new("cp");
+    let status = cp.arg("--archive").arg(from).arg(to).status();
+    assert!(status.unwrap().success());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "needs sudo to plug in a drive"]
+async fn an_upload_goes_on_after_the_drive_was_plugged_in_again() {
+    let dir = folder();
+    let place = dir.path().join("drive");
+    let drive = Drive::plug_in(place.clone());
+    let save_dir = place.join("save");
+    // The computer's own things are not on the drive.
+    let config = dir.path().join("config");
+    let mut server = Server::start_on(&config, &save_dir, &[]);
+    let phone = server.device("phone").await;
+    let files: [(&str, &[u8]); 2] = [("trip/a", b"first"), ("trip/b", b"second")];
+    let begun = phone.begin(computer(), &files).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(phone.send_chunk(id, 0, 0, b"first").await.status(), 204);
+
+    // What is on a real drive does not change while it is out.
+    copy(&save_dir, &dir.path().join("kept"));
+    drop(drive);
+    assert_eq!(
+        error(phone.send_chunk(id, 1, 0, b"second").await).await,
+        refused(503, "save_folder_missing")
+    );
+    let _drive = Drive::plug_in(place);
+    copy(&dir.path().join("kept"), &save_dir);
+
+    assert_eq!(phone.send_chunk(id, 1, 0, b"second").await.status(), 204);
+    assert_eq!(phone.state().await["transfers"][0]["complete"], true);
+    for (path, content) in files {
+        assert_eq!(fs::read(save_dir.join(path)).unwrap(), content);
+    }
+    // It was written down on this drive, not on the one that is gone.
+    server.kill();
+    let server = Server::start_on(&config, &save_dir, &[]);
+    let phone = phone.moved_to(&server);
+    assert_eq!(phone.state().await["transfers"][0]["complete"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "needs sudo to plug in a drive"]
+async fn transfers_can_be_removed_from_a_full_drive_that_was_plugged_in() {
+    let dir = folder();
+    let place = dir.path().join("drive");
+    let drive = Drive::plug_in(place.clone());
+    let config = dir.path().join("config");
+    let server = Server::start_on(&config, &place.join("save"), &[]);
+    let (phone, owner) = (server.device("phone").await, server.owner().await);
+    let letter = phone.send(computer(), &[("letter", b"dear")]).await;
+    let film = data(2 * CHUNK_SIZE as usize);
+    let begun = phone.begin(computer(), &[("film", &film)]).await;
+    let unfinished = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(
+        phone.send_chunk(unfinished, 0, 0, &film).await.status(),
+        204
+    );
+    // The last two only tidy their own list, until nobody has the letter there any more. The space
+    // kept for this is used up by the first of them, and what it left is enough for the other.
+    for (device, id) in [(&phone, unfinished), (&phone, &letter), (&owner, &letter)] {
+        if device.id == phone.id {
+            drive.fill();
+        }
+        let removed = device.delete(&format!("/api/transfers/{id}")).await;
+        assert_eq!(removed.status(), 204, "{}", removed.text().await.unwrap());
+        let part = place.join("save/.bumblebee/incoming").join(id);
+        assert!(!part.exists());
+    }
+    for device in [&phone, &owner] {
+        assert_eq!(device.state().await["transfers"], json!([]));
+    }
+    assert_eq!(fs::read(place.join("save/letter")).unwrap(), b"dear");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "needs sudo to plug in a drive"]
+async fn the_owner_hears_that_a_drive_that_was_plugged_in_is_full() {
+    let dir = folder();
+    let place = dir.path().join("drive");
+    let drive = Drive::plug_in(place.clone());
+    let config = dir.path().join("config");
+    let server = Server::start_on(&config, &place.join("save"), &[]);
+    let (phone, owner) = (server.device("phone").await, server.owner().await);
+    let film = data(CHUNK_SIZE as usize);
+    let begun = phone.begin(computer(), &[("film", &film)]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    drive.fill();
+    assert_eq!(owner.state().await["saveProblem"], Value::Null);
+    assert_eq!(
+        error(phone.send_chunk(id, 0, 0, &film).await).await,
+        refused(507, "disk_full")
+    );
+    let told = owner.state().await["saveProblem"].clone();
+    let told = told.as_str().unwrap();
+    assert!(told.contains("full"), "{told}");
+    assert!(told.contains(place.to_str().unwrap()), "{told}");
+    assert_eq!(phone.state().await["saveProblem"], Value::Null);
+
+    fs::remove_file(place.join("other things")).unwrap();
+    assert_eq!(owner.state().await["saveProblem"], Value::Null);
+    assert_eq!(phone.send_chunk(id, 0, 0, &film).await.status(), 204);
+}
+
+#[tokio::test]
+async fn removing_from_the_list_only_changes_the_list_of_that_side() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let (phone, owner) = (server.device("phone").await, server.owner().await);
+    let count = async |device: &Device| {
+        let state = device.state().await;
+        state["transfers"].as_array().unwrap().len()
+    };
+    for (first, second) in [(&phone, &owner), (&owner, &phone)] {
+        let id = phone.send(computer(), &[("note", b"hello")]).await;
+        let path = format!("/api/transfers/{id}");
+        assert_eq!(first.delete(&path).await.status(), 204);
+        assert_eq!((count(first).await, count(second).await), (0, 1));
+        let gone = first.get(&path).await;
+        assert_eq!(error(gone).await, refused(404, "not_found"));
+        assert_eq!(second.delete(&path).await.status(), 204);
+        assert_eq!(count(second).await, 0);
+    }
+    assert!(dir.path().join("note").exists());
+
+    // Before it is there, removing means stopping.
+    let begun = phone.begin(computer(), &[("late", b"hello")]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    phone.delete(&format!("/api/transfers/{id}")).await;
+    assert_eq!(count(&owner).await, 0);
 }
