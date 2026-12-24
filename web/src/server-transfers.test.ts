@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { howChosen, sameNames } from "./server-transfers";
+import { howChosen } from "./files";
+import { sameNames } from "./server-transfers";
 
 const chosen = (...paths: string[]) => howChosen(paths.map((path) => ({ path })));
 
