@@ -198,6 +198,7 @@ Because the sender's part is fixed before it sees the other one, someone in betw
 
 - Hanging up and trying again must not give more guesses. An offer has one number: on a connection that came back both sides prove the secret that was told on the first one, so that number still holds. There the offer has no `commitment`, and both pages keep showing the first number.
 - For new offers the receiver counts those that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns. After 20, with those that are waiting, it answers new offers with `cancel` and `"reason": "tries"`, and its page says so. New tries at an accepted transfer are counted on that transfer alone, with the same limit of 20, so nobody else can keep it from going on.
+- Both pages show the number while the receiver is asked, before any file is sent (names and sizes are in the offer), and say when to compare it and what to do when they differ. It protects only people who do, and in time. The sender is not asked: a device in between that accepts at once gets the files.
 - Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
