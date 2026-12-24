@@ -153,7 +153,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           (cd files && sha256sum --check SHA256SUMS)
-          awk -v part="## ${GITHUB_REF_NAME#v}" '/^## /{inside = ($0 == part); next} inside' CHANGELOG.md > notes.md
+          awk -v part="## ${GITHUB_REF_NAME#v}" '/^## /{inside = ($0 == part); next} inside' CHANGELOG.md > part.md
+          # A release keeps every line break, a file does not. So each paragraph and list item becomes one line.
+          awk '/^$|^#|^- /{if(line!="")print line; line=$0; if($0=="")print ""; next} {sub(/^ +/,""); line=(line==""?$0:line" "$0)} END{print line}' part.md > notes.md
           options=(--verify-tag --notes-file notes.md)
           case "$GITHUB_REF_NAME" in *-*) options+=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" "${options[@]}" files/*
