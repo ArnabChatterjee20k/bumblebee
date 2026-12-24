@@ -77,7 +77,7 @@ export function pause(milliseconds: number): Promise<void> {
 /** A folder in memory that behaves like the browser's. */
 export class FakeFolder {
   /** Every change has its own time, as on a disk. */
-  private static changes = 0;
+  private static lastChange = 0;
   readonly folders = new Map<string, FakeFolder>();
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
@@ -126,7 +126,9 @@ export class FakeFolder {
   }
 
   private write(name: string, ...content: Blob[]): void {
-    this.files.set(name, new File(content, name, { lastModified: ++FakeFolder.changes }));
+    const lastModified = Math.max(Date.now(), FakeFolder.lastChange + 1);
+    FakeFolder.lastChange = lastModified;
+    this.files.set(name, new File(content, name, { lastModified }));
   }
 
   async removeEntry(name: string): Promise<void> {
