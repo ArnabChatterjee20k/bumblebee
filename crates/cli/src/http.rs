@@ -306,8 +306,8 @@ impl Server {
     }
 
     /// Says in the terminal what has to be fixed here, but not again and again while devices keep
-    /// trying.
-    fn tell(&self, trouble: &str) {
+    /// trying, or a drive comes and goes. False when it was said a moment ago.
+    fn tell(&self, trouble: &str) -> bool {
         let mut told = lock(&self.told);
         let known = told
             .as_ref()
@@ -316,6 +316,7 @@ impl Server {
             self.announce(Event::Trouble(trouble.to_string()));
             *told = Some((Instant::now(), trouble.to_string()));
         }
+        !known
     }
 
     /// Offers files for another run of bumblebee.
@@ -611,19 +612,16 @@ async fn follow_others(server: Weak<Server>) {
 
 /// Notices also while nobody sends that the save folder is gone, say with its drive.
 fn watch_save_folder(server: &Weak<Server>) {
-    let mut was_there = true;
+    let mut said = false;
     loop {
         std::thread::sleep(LOOK_FOR_FOLDER);
         let Some(server) = server.upgrade() else {
             return;
         };
-        let missing = server.store.look_for_folder();
-        match &missing {
-            Some(problem) if was_there => server.tell(&problem.to_string()),
-            None if !was_there => *lock(&server.told) = None,
-            _ => {}
-        }
-        was_there = missing.is_none();
+        said = match server.store.look_for_folder() {
+            Some(problem) => said || server.tell(&problem.to_string()),
+            None => false,
+        };
     }
 }
 
