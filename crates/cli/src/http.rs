@@ -39,12 +39,15 @@ use crate::download::{Coverage, Download, Sent};
 use crate::error::{ApiError, Trouble};
 use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
+use crate::ongoing::{Ends, Ongoing, ended};
 use crate::zip::{Zip, ZipReader};
 use crate::{network, reachable, web};
 
 const ONLINE: Duration = Duration::from_secs(10);
 /// How often to look for what another bumblebee on this computer changed.
 const LOOK_AT_OTHERS: Duration = Duration::from_secs(5);
+/// How often to look whether another one removed a device for which something runs here.
+const LOOK_FOR_REMOVED: Duration = Duration::from_secs(1);
 /// How often to look whether the save folder is still there.
 const LOOK_FOR_FOLDER: Duration = Duration::from_secs(3);
 /// An upload that got nothing for this long is not waited for. A locked phone may still go on.
@@ -155,6 +158,7 @@ pub struct Server {
     reachable_questions: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
     arriving: Arriving,
+    ongoing: Ongoing,
     /// When each upload began or last got something, in this run.
     last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
@@ -250,6 +254,7 @@ impl Server {
             reachable_questions: Attempts::new(10, 30),
             last_seen: Mutex::default(),
             arriving: Arriving::default(),
+            ongoing: Ongoing::default(),
             last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
@@ -261,6 +266,7 @@ impl Server {
             introductions: Introductions::new(true),
         });
         tokio::spawn(follow_others(Arc::downgrade(&server)));
+        tokio::spawn(end_for_removed(Arc::downgrade(&server)));
         tokio::spawn(retry_problems(Arc::downgrade(&server)));
         let watched = Arc::downgrade(&server);
         // A drive on the network can keep whoever looks at it waiting.
@@ -289,13 +295,32 @@ impl Server {
 
     /// Lets go of what belongs to devices that were removed, here or by another bumblebee.
     fn forget_removed(&self) -> bumblebee_core::Result<()> {
-        let mut known = self.store.device_ids()?;
-        known.extend(self.introductions.devices());
-        for id in self.computer.removed(known)? {
-            self.introductions.remove_device(&id);
+        for id in self.computer.removed(self.store.device_ids()?)? {
             self.store.forget_device(&id)?;
         }
         self.leave_out_those_without_pin()
+    }
+
+    /// Ends what still runs for devices that were removed, here or by another bumblebee.
+    fn end_for_removed(&self) -> bumblebee_core::Result<()> {
+        let mut busy: HashSet<String> = self.ongoing.devices().into_iter().collect();
+        busy.extend(self.introductions.devices());
+        for id in self.computer.removed(busy)? {
+            self.let_go(&id);
+        }
+        Ok(())
+    }
+
+    /// Ends everything that runs for a device that was removed. Its session is gone already, so it
+    /// can't begin anything new.
+    fn let_go(&self, device: &str) {
+        self.ongoing.end(device);
+        self.introductions.remove_device(device);
+        lock(&self.last_seen).remove(device);
+        lock(&self.downloads).retain(|key, _| key.device != device);
+        for devices in lock(&self.downloaded).values_mut() {
+            devices.remove(device);
+        }
     }
 
     /// Ends the introductions that were open when the PIN was turned on.
@@ -534,10 +559,6 @@ impl Server {
         what: &str,
     ) -> Arc<()> {
         let mut downloads = lock(&self.downloads);
-        // Its download goes on, but how it began is forgotten, so it would never count as complete.
-        if !downloads.contains_key(key) && self.was_removed(&key.device) {
-            return Arc::default();
-        }
         let download = downloads.entry(key.clone()).or_insert_with(|| Downloaded {
             by: by.to_string(),
             what: what.to_string(),
@@ -603,11 +624,14 @@ impl Server {
         let (server, size) = (self.clone(), download.size);
         let running = self.running.clone();
         let open_request = OnceLock::new();
-        Ok(download.respond(request, open, move |sent| {
+        let ends = self.ongoing.begin(&key.device);
+        let mut response = download.respond(request, open, move |sent| {
             let _ = &running;
             let requests = server.note_download(&key, size, sent, &device.name, &what);
             let _ = open_request.set(requests);
-        })?)
+        })?;
+        response.extensions_mut().insert(ends);
+        Ok(response)
     }
 
     /// Links for other devices, the most likely to work first. Falls back to this computer only.
@@ -808,6 +832,17 @@ async fn follow_others(server: Weak<Server>) {
     }
 }
 
+/// Not a part of `follow_others`, because that can't go on while the save folder is gone.
+async fn end_for_removed(server: Weak<Server>) {
+    loop {
+        tokio::time::sleep(LOOK_FOR_REMOVED).await;
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        let _ = tokio::task::spawn_blocking(move || server.end_for_removed()).await;
+    }
+}
+
 /// Notices also while nobody sends that the save folder is gone, say with its drive.
 fn watch_save_folder(server: &Weak<Server>) {
     let mut said = false;
@@ -941,7 +976,9 @@ impl FromRequestParts<Arc<Server>> for Paired {
 
     async fn from_request_parts(parts: &mut Parts, server: &Arc<Server>) -> Result<Self> {
         let device = server.device(&parts.headers).await?;
-        device.map(Paired).ok_or(ApiError::Unauthorized)
+        let device = device.ok_or(ApiError::Unauthorized)?;
+        parts.extensions.insert(server.ongoing.begin(&device.id));
+        Ok(Paired(device))
     }
 }
 
@@ -995,6 +1032,7 @@ impl<S: Send + Sync> FromRequest<S> for Body {
         // On a time limit per piece, so a slow connection may take as long as it needs.
         let stopped = Arc::new(AtomicBool::new(false));
         let last_piece = request.extensions().get::<LastPiece>().cloned();
+        let ends = request.extensions().get::<Ends>().cloned();
         let request = request.map(|body| {
             let stopped = stopped.clone();
             let pieces = body.into_data_stream().timeout(*MAX_PAUSE);
@@ -1008,7 +1046,11 @@ impl<S: Send + Sync> FromRequest<S> for Body {
                 })
             }))
         });
-        match Bytes::from_request(request, state).await {
+        let read = tokio::select! {
+            read = Bytes::from_request(request, state) => read,
+            () = ended(ends) => return Err(ApiError::Unauthorized),
+        };
+        match read {
             Ok(body) => Ok(Body(body)),
             // A phone that was asleep goes on by itself after this.
             Err(_) if stopped.load(Ordering::Relaxed) => Err(ApiError::TooSlow),
@@ -1473,13 +1515,8 @@ async fn remove_device(
     server
         .run(move |s| {
             s.computer.remove_device(&id)?;
-            lock(&s.last_seen).remove(&id);
-            lock(&s.downloads).retain(|key, _| key.device != id);
-            for devices in lock(&s.downloaded).values_mut() {
-                devices.remove(&id);
-            }
-            // Its open connection ends even if the store has trouble.
-            s.introductions.remove_device(&id);
+            // Before the store, which may have trouble.
+            s.let_go(&id);
             s.store.forget_device(&id)?;
             Ok(StatusCode::NO_CONTENT)
         })

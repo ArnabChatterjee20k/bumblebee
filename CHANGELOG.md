@@ -8,6 +8,7 @@
   It no longer says then that all transfers are finished.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
+- **Forget** also stops what the device is downloading. Before, a running download went on to its end.
 
 ## 1.0.0
 

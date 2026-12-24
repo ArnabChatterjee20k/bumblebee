@@ -223,6 +223,7 @@ nobody can download it any more. Both ask once more before they do it.
   change the number it shows. The computer that introduces two devices sees their names, their addresses and who sends to whom,
   but not the files.
 - The PIN limits who can join. Wrong tries are limited too. Change it, or tap **Forget** to remove a device, in the settings on the PC.
+  Then its running downloads and uploads stop too. What it has already saved stays there.
 - Direct transfers use no outside servers. Nothing is sent to us or anyone else.
 
 ## Limits

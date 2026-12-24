@@ -102,8 +102,9 @@ Owner only:
 - `GET /api/settings` → `{"pin": "123456"|null, "saveDir": "...", "urls": ["http://192.168.1.5:7878/#join=…"], "qr": "<svg …>"}`. `qr` is for `urls[0]`.
 - `PUT /api/settings` `{"pin": "4–12 characters"|null}` → the same as GET. Also replaces the join tokens of all servers of the computer. Paired devices stay paired. The PIN is the same for all servers of the
   computer, except one started with its own.
-- `DELETE /api/devices/{id}` → 204. Also ends its session with other servers of the computer. Its transfers there go within 10 seconds, or at their
-  next start.
+- `DELETE /api/devices/{id}` → 204. Also ends its session with other servers of the computer. What runs for the device ends at once, and within
+  2 seconds at the other servers: the connections of its downloads and introductions are cut, and a request that it is still sending is
+  answered with `unauthorized`. Its transfers go too, at the other servers within 10 seconds or at their next start.
 
 The web app reads `#join=`, `#owner=`, `#pair=` and `#name=` from the address, then clears the address bar. `#name=` is what this device is called on the
 computer it came from; the page suggests that name and never takes it over by itself.
