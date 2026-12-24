@@ -26,6 +26,8 @@ interface Fixtures {
   /** Where bumblebee runs. */
   host: Host;
   start: (...args: string[]) => Promise<Bumblebee>;
+  /** Like `start`, on a computer that knows nothing of the first one's PIN and devices. */
+  startOnAnotherComputer: (...args: string[]) => Promise<Bumblebee>;
   /** The computer running `bumblebee serve`. */
   server: Bumblebee;
   /** The browser program a device uses. Here all of them share one. */
@@ -73,6 +75,17 @@ export const test = base.extend<Options & Fixtures>({
     const running: Bumblebee[] = [];
     await use(async (...args) => {
       const bumblebee = await Bumblebee.start(host, args, join(scratch, "config"), serverSettings);
+      running.push(bumblebee);
+      return bumblebee;
+    });
+    await Promise.all(running.map((bumblebee) => bumblebee.kill()));
+  },
+
+  startOnAnotherComputer: async ({ scratch, host, serverSettings }, use) => {
+    const running: Bumblebee[] = [];
+    await use(async (...args) => {
+      const config = join(scratch, "config of another computer");
+      const bumblebee = await Bumblebee.start(host, args, config, serverSettings);
       running.push(bumblebee);
       return bumblebee;
     });
