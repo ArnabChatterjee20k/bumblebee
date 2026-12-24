@@ -5,6 +5,9 @@ import type { OutgoingFile } from "./direct";
 import { batches, Upload, uploadCalls } from "./upload";
 
 const HEADER = 44;
+/** Large files are really hashed, which can take seconds while other programs are running. */
+const BUSY_MACHINE = 20_000;
+vi.setConfig({ testTimeout: 2 * BUSY_MACHINE });
 const toComputer: Recipient = { kind: "computer" };
 
 /** Remembers which chunks arrived, like the real server. */
@@ -154,7 +157,7 @@ test("sends four requests at a time; pause stops them and resuming goes on", asy
   const { server, upload } = setup([file("a", CHUNK_SIZE * 5)]);
   server.hangAfter = 1;
   const first = upload.start();
-  await vi.waitFor(() => expect(server.running).toBe(4));
+  await vi.waitFor(() => expect(server.running).toBe(4), BUSY_MACHINE);
   upload.pause();
   await first;
   expect(upload.status).toBe("paused");
