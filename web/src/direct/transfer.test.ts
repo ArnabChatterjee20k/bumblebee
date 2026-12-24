@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { beforeEach, expect, test, vi } from "vitest";
 import { CHUNK_SIZE, encodeFrame, fileListHash } from "../chunk";
 import { zip } from "../zip";
+import { agreeOnNumber } from "./check-number";
 import { WINDOW } from "./chunk-sender";
 import { ControlStream } from "./link";
 import type { Control, Offer, ReconnectKey } from "./messages";
@@ -56,6 +57,21 @@ const reaches = (session: Session, status: string) =>
 const makeSending = async (files: { path: string; file: File }[]) =>
   new Sending("s", peer, files, "a".repeat(64), DEVICE, store, () => {});
 
+const receive = (offer: Offer, key: ReconnectKey | null = null) =>
+  new Receiving(
+    `${offer.device}-${offer.transfer}`,
+    peer,
+    // A page that makes the key itself doesn't know that the sender told one.
+    key ? { ...offer, reconnect: undefined } : offer,
+    store,
+    (content, name) => {
+      downloads.push({ content, name });
+      return () => {};
+    },
+    key,
+    () => {},
+  );
+
 /** Connects a sender to a receiver, as the manager does. */
 async function connect(
   sending: Sending,
@@ -71,23 +87,12 @@ async function connect(
     control.send({ type: "known", proof });
   }
   const offer = (await control.next()) as Offer;
+  control.checkNumber = await agreeOnNumber(control, offer);
   if (receiving) {
     receiving.continue(control);
     return { receiving, links };
   }
-  const fresh = new Receiving(
-    `${offer.device}-${offer.transfer}`,
-    peer,
-    // A page that makes the key itself doesn't know that the sender told one.
-    key ? { ...offer, reconnect: undefined } : offer,
-    store,
-    (content, name) => {
-      downloads.push({ content, name });
-      return () => {};
-    },
-    key,
-    () => {},
-  );
+  const fresh = receive(offer, key);
   fresh.ask(control);
   return { receiving: fresh, links };
 }
@@ -315,6 +320,80 @@ test.each<[Control]>([
   await connect(sending, receiving);
   await reaches(sending, "done");
   await reaches(receiving, "done");
+});
+
+test.each([false, true])("one offer gives one number, accepted: %s", async (accepted) => {
+  const sending = await makeSending([file("a", "hello")]);
+  let key: ReconnectKey | undefined;
+  const numbers = new Set<string | null>();
+  const connectAgain = async () => {
+    const [link, other] = FakeLink.pair();
+    const control = new ControlStream(other);
+    sending.attach(new ControlStream(link));
+    if (key) {
+      await control.next();
+      control.send({ type: "known", proof: await prove(key.secret, "receiver", control) });
+    }
+    const offer = (await control.next()) as Offer;
+    key ??= offer.reconnect;
+    if (offer.commitment) control.send({ type: "random", part: "1".repeat(32) });
+    if (offer.commitment) expect((await control.next())?.type).toBe("random");
+    await until(() => sending.snapshot.checkNumber !== null);
+    numbers.add(sending.snapshot.checkNumber);
+    return { control, other };
+  };
+  for (let i = 0; i < 8; i++) {
+    const { control, other } = await connectAgain();
+    if (accepted && key) control.send({ type: "accept", missing: [[0, [0]]], reconnect: key });
+    if (accepted) await reaches(sending, "active");
+    other.cut();
+    await reaches(sending, "reconnecting");
+  }
+  const { control } = await connectAgain();
+  control.send({ type: "random", part: "2".repeat(32) });
+  await reaches(sending, "failed");
+  numbers.add(sending.snapshot.checkNumber);
+  expect(numbers.size).toBe(1);
+  expect(sending.snapshot.numberMissing).toBe(false);
+});
+
+test("both sides say when there is no check number", async () => {
+  const [link, other] = FakeLink.pair();
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  sending.attach(new ControlStream(link));
+  const control = new ControlStream(other);
+  const offer = (await control.next()) as Offer;
+  expect(sending.snapshot.numberMissing).toBe(false);
+  // Accepting without telling a part.
+  control.send({ type: "accept", missing: [], reconnect: strangeKey });
+  await reaches(sending, "active");
+  expect(sending.snapshot).toMatchObject({ checkNumber: null, numberMissing: true });
+
+  const { receiving } = await connect(await makeSending([file("a", "hello")]));
+  expect(receiving.snapshot.numberMissing).toBe(false);
+  const without = receive({ ...offer, commitment: undefined });
+  without.ask(new ControlStream(FakeLink.pair()[0]));
+  expect(without.snapshot).toMatchObject({ checkNumber: null, numberMissing: true });
+});
+
+test("a new try with a number takes back that there is none", async () => {
+  const { receiving } = await connect(await makeSending([file("a", noise(3 * CHUNK_SIZE))]));
+  receiving.checkNumber = null;
+  await receiving.accept();
+  const control = new ControlStream(FakeLink.pair()[0]);
+  control.checkNumber = "654321";
+  receiving.continue(control, strangeKey);
+  expect(receiving.snapshot).toMatchObject({ checkNumber: "654321", numberMissing: false });
+});
+
+test("a sender that waits without a number says so", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const [link, other] = FakeLink.pair();
+  const sending = await makeSending([file("a", "hello")]);
+  sending.attach(new ControlStream(link));
+  await new ControlStream(other).next();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(sending.snapshot).toMatchObject({ status: "waiting", numberMissing: true });
 });
 
 test("what was never accepted cannot be done", async () => {
@@ -798,6 +877,7 @@ test.each<[string, () => Promise<Uint8Array[]>]>([
 test.each([
   ["confirms more than was sent", { type: "stored", bytes: 1e9 }],
   ["asks for a chunk that does not exist", { type: "resend", file: 9, chunk: 0 }],
+  ["tries a second check number", { type: "random", part: "2".repeat(32) }],
 ] as const)("a hostile receiver: %s", async (_, message) => {
   const [link, strange] = FakeLink.pair();
   const stranger = new ControlStream(strange);
@@ -807,6 +887,7 @@ test.each([
   const reconnect = { tag: "0".repeat(32), secret: "0".repeat(32) };
   stranger.send({ type: "accept", missing: [[0, [0]]], reconnect });
   await reaches(sending, "active");
+  stranger.send({ type: "random", part: "1".repeat(32) });
   stranger.send(message);
   await reaches(sending, "failed");
 });

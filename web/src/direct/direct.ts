@@ -1,5 +1,6 @@
 import { fileListHash } from "../chunk";
 import { Observable } from "../observable";
+import { agreeOnNumber } from "./check-number";
 import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
@@ -15,6 +16,7 @@ import { Sending } from "./sending";
 import { prove } from "./session";
 import { StorageError, Store } from "./store";
 import { Tabs } from "./tabs";
+import { FORGET_AFTER, REFUSE_AFTER, type Try, TryGuard } from "./try-guard";
 import { WakeLock } from "./wake-lock";
 import { within } from "./within";
 
@@ -29,8 +31,14 @@ type Signal =
 interface Known {
   id: string;
   key: ReconnectKey;
+  /** From the connection on which the key was told. */
+  checkNumber: string | null;
 }
 
+const VANISHING =
+  "Several offers disappeared before you could answer. The connection may be bad, or someone may be trying to get between your devices. Compare the check number before you accept.";
+const TOO_MANY =
+  "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don’t expect. Sending through a computer still works.";
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 /** Time for a device to say that it knows a key. */
@@ -70,6 +78,7 @@ export class DirectMode extends Observable implements Direct {
   /** Devices that lately said they were the receiver, but did not connect or prove it. */
   private readonly unproven = new Set<string>();
   private readonly pinGuard = new PinGuard();
+  private readonly tryGuard = new TryGuard();
   private readonly wakeLock = new WakeLock();
   private rooms: string[] = [];
   /** Only tabs of this browser know it, so whoever is in it is this device. */
@@ -97,6 +106,7 @@ export class DirectMode extends Observable implements Direct {
         paired: rooms.some((room) => this.rooms.includes(room)),
       })),
       transfers: this.transfers.map((transfer) => transfer.snapshot),
+      warning: this.takesNoMore ? TOO_MANY : this.tryGuard.isSuspicious ? VANISHING : null,
     };
   }
 
@@ -418,8 +428,21 @@ export class DirectMode extends Observable implements Direct {
       control.close();
       return;
     }
+    const cameBack = known !== null && !offer.reconnect;
     const earlier = known && this.receiving(known.id);
-    if (earlier?.accepted && (!offer.reconnect || !earlier.ended || earlier.status === "done")) {
+    const goesOn = earlier?.accepted && (cameBack || !earlier.ended || earlier.status === "done");
+    // Others can't keep an accepted transfer from going on: it counts its own new tries.
+    if (!cameBack && (goesOn ? earlier.tries.isFull : this.takesNoMore)) {
+      control.send({ type: "cancel", reason: "tries" });
+      control.close();
+      return;
+    }
+    let attempt: Try | null = null;
+    if (!cameBack) attempt = goesOn ? earlier.tries.count() : this.countTry();
+    control.checkNumber = cameBack
+      ? known.checkNumber
+      : await within(OFFER_TIMEOUT, agreeOnNumber(control, offer));
+    if (goesOn) {
       earlier.peer = { id: peer.id, name: peer.name };
       earlier.continue(control, offer.reconnect).catch((error) => earlier.fail(error));
       return;
@@ -447,7 +470,10 @@ export class DirectMode extends Observable implements Direct {
       () => this.transferChanged(),
     );
     this.show(receiving);
-    receiving.ask(control);
+    if (attempt) this.tryGuard.forgive(attempt);
+    receiving.ask(control).then(() => {
+      if (!cameBack && !receiving.accepted && receiving.status !== "declined") this.countTry();
+    });
   }
 
   /**
@@ -469,13 +495,30 @@ export class DirectMode extends Observable implements Direct {
   private async provenTransfer(control: ControlStream, proof: string): Promise<Known | null> {
     const open = this.transfers.filter((t) => t instanceof Receiving);
     const candidates = [
-      ...open.map(({ id, reconnectKey }) => ({ id, key: reconnectKey })),
-      ...(await this.store.transfers()).map(({ id, reconnect }) => ({ id, key: reconnect })),
+      ...open.map(({ id, reconnectKey, checkNumber }) => ({ id, key: reconnectKey, checkNumber })),
+      ...(await this.store.transfers()).map(({ id, reconnect, checkNumber = null }) => ({
+        id,
+        key: reconnect,
+        checkNumber,
+      })),
     ];
-    for (const { id, key } of candidates) {
-      if (isSameSecret(proof, await prove(key.secret, "sender", control))) return { id, key };
+    for (const known of candidates) {
+      if (isSameSecret(proof, await prove(known.key.secret, "sender", control))) return known;
     }
     return null;
+  }
+
+  /** Offers that wait each have a number of their own, so they count too. */
+  private get takesNoMore(): boolean {
+    const waiting = this.transfers.filter((t) => t instanceof Receiving && t.status === "waiting");
+    return this.tryGuard.recent + waiting.length >= REFUSE_AFTER;
+  }
+
+  private countTry() {
+    setTimeout(() => this.changed(), FORGET_AFTER); // the warning may be over then
+    const one = this.tryGuard.count();
+    this.changed();
+    return one;
   }
 
   private async checkPin(names: string[], control: ControlStream): Promise<boolean> {
