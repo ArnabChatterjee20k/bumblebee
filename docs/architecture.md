@@ -13,6 +13,10 @@
 **One binary that contains the page.** Nothing to install on the phone, no second process, no setup. The page and the server
 always have the same version, so they can't disagree about the protocol.
 
+**The released Linux program has its own memory allocator.** It is built with musl, so that it runs on every Linux, but musl's
+allocator is slow with pieces of 8 MiB: downloads ran at about half the speed. With mimalloc they are as fast as in a build from source. It
+costs memory, about 150 MB instead of 45 at most. Its settings that save memory lose the speed again.
+
 **Two ways, because each does what the other can't.** Through the server, sender and receiver don't have to be there at the
 same time, big files go straight to disk, and the phone can use its normal downloads. Directly, no computer has to hold the
 files, and two phones are enough. Browsers can't find each other by themselves, so someone has to introduce them. That
