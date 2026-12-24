@@ -647,6 +647,7 @@ label {
 .actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 8px;
   margin-top: 10px;
 }
@@ -655,6 +656,12 @@ label {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* As wide as the buttons above, so they stay where they were tapped. */
+.confirm > .hint {
+  width: 0;
+  min-width: 100%;
 }
 
 .actions .confirm:not(:first-child) {
@@ -859,6 +866,11 @@ summary {
 
 .rows li > :first-child {
   flex: 1 1 7rem;
+}
+
+/* The explanation is long. */
+.rows .confirm:has(.hint) {
+  flex-basis: 100%;
 }
 
 .rows li + li {
