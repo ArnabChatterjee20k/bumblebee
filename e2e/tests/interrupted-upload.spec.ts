@@ -76,38 +76,7 @@ test("the computer says when a transfer stands still, and why", async ({ pc, pho
   await expect(card).toContainText(`${phone.name} is not here right now.`, { timeout: 40_000 });
 });
 
-test("who was receiving reads that it was stopped, by a cancel or by a removed device", async ({
-  pc,
-  phone,
-  otherPhone,
-  scratch,
-}) => {
-  test.slow();
-  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
-  await phone.slowDown(SLOW);
-  await phone.sendTo(otherPhone.name, "Through a computer");
-  await phone.chooseFiles(film);
-  const card = otherPhone.transfer("film.mp4");
-  await expect(card).toContainText("On its way…");
-  await phone.transfer("film.mp4").getByRole("button", { name: "Cancel" }).click();
-  await phone.page.getByRole("button", { name: "Stop sending?" }).click();
-  await expect(card).toContainText(
-    `Stopped before all of it arrived. If you still want it, ask ${phone.name} to send it again.`,
-  );
-
-  // The old entry makes room when the same is sent again.
-  await phone.chooseFiles(film);
-  await expect(card).toContainText("On its way…");
-  await expect(card).toHaveCount(1);
-  const row = (await pc.openSettings()).getByRole("listitem", { name: phone.name });
-  await row.getByRole("button", { name: "Forget" }).click();
-  await row.getByRole("button", { name: "Forget it?" }).click();
-  await expect(card).toContainText(`Stopped. ${phone.name} is no longer connected to ${COMPUTER}.`);
-  await card.getByRole("button", { name: "Remove from list" }).click();
-  await expect(card).toHaveCount(0);
-});
-
-test("a page that was offline does not call a file stopped that arrived meanwhile", async ({
+test("who was receiving reads what to do when a file is gone before the page saw it arrive", async ({
   pc,
   phone,
   otherPhone,
@@ -116,31 +85,44 @@ test("a page that was offline does not call a file stopped that arrived meanwhil
 }) => {
   test.slow();
   const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
-  for (const [receiver, how, text] of [
-    [pc, "Save it there", `look for it in ${saveDir}`],
-    [otherPhone, "Through a computer", `If you still need it, ask ${phone.name} to send it again.`],
-  ] as const) {
-    await phone.slowDown(SLOW);
-    await phone.sendTo(receiver === pc ? COMPUTER : receiver.name, how);
-    await phone.chooseFiles(film);
-    const card = receiver.transfer("film.mp4");
-    await expect(card).toContainText("On its way…");
-    await receiver.goOffline();
-    await phone.goOnline();
-    const sent = phone.transfer("film.mp4");
-    if (receiver === pc) {
-      await expect(sent).toContainText("Saved");
-      await sent.getByRole("button", { name: "Remove from list" }).click();
-    } else {
-      await expect(sent).toContainText("can download it now");
-      await sent.getByRole("button", { name: "Remove" }).click();
-      await phone.page.getByRole("button", { name: "Delete for everyone?" }).click();
-    }
-    await expect(sent).toHaveCount(0);
-    await receiver.goOnline();
-    await expect(card).toContainText(text);
-    await expect(card).not.toContainText("Stopped");
-  }
+  await phone.slowDown(SLOW);
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(film);
+  const card = otherPhone.transfer("film.mp4");
+  const text = `No longer on its way. If you still need it, ask ${phone.name} to send it again.`;
+  await expect(card).toContainText("On its way…");
+  await phone.transfer("film.mp4").getByRole("button", { name: "Cancel" }).click();
+  await phone.page.getByRole("button", { name: "Stop sending?" }).click();
+  await expect(card).toContainText(text);
+
+  // The old entry makes room when the same is sent again.
+  await phone.chooseFiles(film);
+  await expect(card).toContainText("On its way…");
+  await expect(card).toHaveCount(1);
+  // The sender is removed.
+  const row = (await pc.openSettings()).getByRole("listitem", { name: phone.name });
+  await row.getByRole("button", { name: "Forget" }).click();
+  await row.getByRole("button", { name: "Forget it?" }).click();
+  await expect(card).toContainText(text);
+  await card.getByRole("button", { name: "Remove from list" }).click();
+  await expect(card).toHaveCount(0);
+  await pc.page.keyboard.press("Escape");
+
+  await otherPhone.slowDown(SLOW);
+  await otherPhone.sendTo(COMPUTER, "Save it there");
+  // All of it arrives, and the sender tidies its list before the computer's page looks again.
+  await otherPhone.chooseFiles(film);
+  const onPc = pc.transfer("film.mp4");
+  await expect(onPc).toContainText("On its way…");
+  await pc.goOffline();
+  const sent = otherPhone.transfer("film.mp4");
+  await expect(sent).toContainText("Saved");
+  await sent.getByRole("button", { name: "Remove from list" }).click();
+  await expect(sent).toHaveCount(0);
+  await pc.goOnline();
+  await expect(onPc).toContainText(
+    `No longer on its way. If all of it arrived, look for it in ${saveDir}.`,
+  );
   expect(await hashFile(join(saveDir, "film.mp4"))).toBe(await hashFile(film));
 });
 

@@ -4,6 +4,7 @@ import { AddDevice } from "./add-device";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
 import type { Direct } from "./direct";
 import { DirectCard, directActive, directStatus, UnfinishedSendCard } from "./direct-transfers";
+import { goneText } from "./gone";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
 import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
@@ -13,16 +14,15 @@ import { useChanges } from "./observable";
 import { SendPanel } from "./send-panel";
 import {
   arrivingStatus,
+  GoneCard,
   ReadyCard,
   ServerTransferCard,
-  StoppedCard,
   UploadCard,
   uploadStatus,
 } from "./server-transfers";
 import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
-import { stoppedText } from "./stopped";
 import { listTargets, ownName, type Target } from "./targets";
 import { errorText } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
@@ -250,9 +250,9 @@ function Transfers(props: {
       const label = upload.transfer?.label ?? "";
       spoken.set(upload.key, `${label}: ${uploadStatus(upload, state, saveDir)}`);
     }
-    for (const stopped of session?.stopped ?? []) {
-      const { id, label } = stopped.transfer;
-      spoken.set(id, `${label}: ${stoppedText(stopped, state.computer, saveDir)}`);
+    for (const gone of session?.gone ?? []) {
+      const { id, label } = gone.transfer;
+      spoken.set(id, `${label}: ${goneText(gone, state.computer, saveDir)}`);
     }
     for (const transfer of others) {
       const { id, label, complete } = transfer;
@@ -300,16 +300,16 @@ function Transfers(props: {
             ),
           })),
           // With the same key, so that it stays where it was.
-          ...session.stopped.map((stopped) => ({
-            key: stopped.transfer.id,
-            created: stopped.transfer.created,
+          ...session.gone.map((gone) => ({
+            key: gone.transfer.id,
+            created: gone.transfer.created,
             card: (
-              <StoppedCard
-                key={stopped.transfer.id}
-                stopped={stopped}
+              <GoneCard
+                key={gone.transfer.id}
+                gone={gone}
                 computer={state.computer}
                 saveDir={saveDir}
-                onRemove={() => session.dismissStopped(stopped.transfer.id)}
+                onRemove={() => session.dismissGone(gone.transfer.id)}
               />
             ),
           })),

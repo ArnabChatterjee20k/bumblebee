@@ -13,9 +13,9 @@ import { downloadsPlace } from "./device-name";
 import type { OutgoingFile } from "./direct";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
+import { type Gone, goneText } from "./gone";
 import { Icon } from "./icons";
 import type { Session } from "./session";
-import { type Stopped, stoppedText } from "./stopped";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
 import { latest, RemoveFromList, UnsavedFiles, unsavedText } from "./unsaved-files";
@@ -422,21 +422,20 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
   );
 }
 
-export function StoppedCard(props: {
-  stopped: Stopped;
+export function GoneCard(props: {
+  gone: Gone;
   computer: string;
   saveDir: string | null;
   onRemove: () => void;
 }) {
-  const { transfer, sender, isCertain } = props.stopped;
+  const { transfer, sender } = props.gone;
   return (
     <TransferCard
       label={transfer.label}
       who={`From ${sender}`}
       files={transfer.files}
       size={transfer.size}
-      status={stoppedText(props.stopped, props.computer, props.saveDir)}
-      problem={isCertain}
+      status={goneText(props.gone, props.computer, props.saveDir)}
       progress={null}
     >
       <div class="actions">
