@@ -47,6 +47,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  FakePeerConnection.startsToFail = 0;
   for (const device of started) device.stop();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -1138,7 +1139,8 @@ test("a browser that cannot start a connection gets another chance, then plain w
   FakePeerConnection.startsToFail = 2;
   await phone.device.send(tabletId(), [file("a", 5)]);
   await eventually(() => tablet.is("waiting"));
-  FakePeerConnection.startsToFail = 3;
+  // All of them, because devices of earlier tests may still be trying too.
+  FakePeerConnection.startsToFail = Number.POSITIVE_INFINITY;
   await phone.device.send(tabletId(), [file("b", 5)]);
   await eventually(() => phone.is("failed"));
   expect(phone.first().message).toMatch(/could not start a direct connection/);

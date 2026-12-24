@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ChooseComputer } from "./choose-computer";
 import { onComputer } from "./device-name";
 import type { OutgoingFile, Peer } from "./direct";
@@ -13,6 +13,7 @@ import {
   defaultTarget,
   earlierChoice,
   findEarlier,
+  foldAway,
   goesDirectly,
   listTargets,
   rememberChoice,
@@ -53,6 +54,8 @@ export function SendPanel(props: {
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [showsAway, setShowsAway] = useState(false);
+  const [pickedInFold, setPickedInFold] = useState<string | null>(null);
   const [choosingComputer, setChoosingComputer] = useState(false);
   const id = useId();
 
@@ -156,6 +159,44 @@ export function SendPanel(props: {
     };
   });
 
+  // One that was picked in the open fold keeps its place there until the fold is closed.
+  const folded = foldAway(targets, target?.key === pickedInFold ? undefined : target?.key);
+  // Its row is another one when it moves into the fold or out of it, and the keyboard was on it.
+  const list = useRef<HTMLDivElement>(null);
+  const hadFocus = list.current?.querySelector("input:focus")?.id;
+  useLayoutEffect(() => {
+    if (hadFocus && document.activeElement === document.body) {
+      document.getElementById(hadFocus)?.focus({ preventScroll: true });
+    }
+  });
+  const row = (option: Target) => (
+    <label class="target" key={option.key}>
+      <input
+        type="radio"
+        id={`${id}-${option.key}-choice`}
+        name={`${id}-target`}
+        checked={option.key === target?.key}
+        aria-labelledby={`${id}-${option.key}`}
+        aria-describedby={`${id}-${option.key}-about`}
+        onChange={() => {
+          setPickedInFold(folded.includes(option) ? option.key : null);
+          pick(choose(option));
+        }}
+      />
+      <span class={option.online ? "cell" : "cell offline"}>
+        <Icon name={option.kind} />
+      </span>
+      <span class="target-text">
+        <span class="target-name" id={`${id}-${option.key}`}>
+          {option.name}
+        </span>
+        <span class="target-about" id={`${id}-${option.key}-about`}>
+          {about(option)}
+        </span>
+      </span>
+    </label>
+  );
+
   return (
     <section class="send-panel" aria-labelledby={`${id}-title`}>
       <h1 id={`${id}-title`}>Send to</h1>
@@ -166,30 +207,23 @@ export function SendPanel(props: {
             : "Open this page on your other device too. If it doesn’t show up here, tap “Add device”."}
         </p>
       ) : (
-        <div class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
-          {targets.map((option) => (
-            <label class="target" key={option.key}>
-              <input
-                type="radio"
-                name={`${id}-target`}
-                checked={option.key === target?.key}
-                aria-labelledby={`${id}-${option.key}`}
-                aria-describedby={`${id}-${option.key}-about`}
-                onChange={() => pick(choose(option))}
-              />
-              <span class={option.online ? "cell" : "cell offline"}>
-                <Icon name={option.kind} />
-              </span>
-              <span class="target-text">
-                <span class="target-name" id={`${id}-${option.key}`}>
-                  {option.name}
-                </span>
-                <span class="target-about" id={`${id}-${option.key}-about`}>
-                  {about(option)}
-                </span>
-              </span>
-            </label>
-          ))}
+        <div ref={list} class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
+          {targets.filter((option) => !folded.includes(option)).map(row)}
+          {folded.length > 0 && (
+            <button
+              type="button"
+              class="fold"
+              aria-expanded={showsAway}
+              onClick={() => {
+                setShowsAway(!showsAway);
+                setPickedInFold(null);
+              }}
+            >
+              Not here right now ({folded.length})
+              <Icon name="more" />
+            </button>
+          )}
+          {showsAway && folded.map(row)}
         </div>
       )}
       {choice && target && showsWays && (
