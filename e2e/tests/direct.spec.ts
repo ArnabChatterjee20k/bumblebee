@@ -139,10 +139,13 @@ test("a reload while saving into a folder leaves no empty file there", async ({
   scratch,
 }) => {
   const film = await makeFile(scratch, "film.mp4", CHUNK);
-  await pc.page.addInitScript(() => {
+  const chooseFolder = () => {
     Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
-  });
-  await pc.page.reload();
+  };
+  // Now, and after the reload below. Not with a reload before sending: until the phone has heard of
+  // it, it sends to the page that is gone, and then asks to choose the device again.
+  await pc.page.evaluate(chooseFolder);
+  await pc.page.addInitScript(chooseFolder);
   // Saving stands still after the browser has made the file, and before there is anything in it.
   await pc.page.evaluate(() => {
     FileSystemWritableFileStream.prototype.write = () => new Promise(() => {});
