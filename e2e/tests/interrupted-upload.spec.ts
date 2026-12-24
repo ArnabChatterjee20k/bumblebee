@@ -3,7 +3,8 @@ import { rename } from "node:fs/promises";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { networkAddress } from "../support/bumblebee";
-import type { Device } from "../support/device";
+import { countStored } from "../support/device";
+
 import {
   CHUNK,
   contentsOf,
@@ -19,15 +20,6 @@ test.use({ connectionLossExpected: true });
 
 const PIECES = 10;
 const SLOW = 12_000_000;
-
-/** Counts the pieces the computer has confirmed. */
-function countStored(device: Device): () => number {
-  let stored = 0;
-  device.page.on("response", (response) => {
-    if (response.url().endsWith("/chunks") && response.status() === 204) stored++;
-  });
-  return () => stored;
-}
 
 /** Waits until the computer has some pieces while others are still on their way. */
 async function isHalfWay(stored: () => number): Promise<number> {
@@ -63,6 +55,120 @@ test("pause stops sending and resume goes on", async ({ phone, saveDir, scratch 
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
   expect(stored() - before).toBe(left);
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
+});
+
+test("the computer says when a transfer stands still, and why", async ({ pc, phone, scratch }) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const card = pc.transfer("film.mp4");
+  await expect(card).toContainText("On its way…");
+  await isHalfWay(stored);
+  const sent = phone.transfer("film.mp4");
+  await sent.getByRole("button", { name: "Pause" }).click();
+  await expect(card).toContainText(`Paused. To go on, continue it on ${phone.name}.`);
+  await sent.getByRole("button", { name: "Resume" }).click();
+  await expect(card).toContainText("On its way…");
+  await sent.getByRole("button", { name: "Pause" }).click();
+  await phone.leave();
+  await expect(card).toContainText(`${phone.name} is not here right now.`, { timeout: 40_000 });
+});
+
+test("who was receiving reads what to do when a file is gone before the page saw it arrive", async ({
+  pc,
+  phone,
+  otherPhone,
+  saveDir,
+  scratch,
+}) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  await phone.slowDown(SLOW);
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(film);
+  const card = otherPhone.transfer("film.mp4");
+  const text = `No longer on its way. If you still need it, ask ${phone.name} to send it again.`;
+  await expect(card).toContainText("On its way…");
+  await phone.transfer("film.mp4").getByRole("button", { name: "Cancel" }).click();
+  await phone.page.getByRole("button", { name: "Stop sending?" }).click();
+  await expect(card).toContainText(text);
+
+  // The old entry makes room when the same is sent again.
+  await phone.chooseFiles(film);
+  await expect(card).toContainText("On its way…");
+  await expect(card).toHaveCount(1);
+  // The sender is removed.
+  const row = (await pc.openSettings()).getByRole("listitem", { name: phone.name });
+  await row.getByRole("button", { name: "Forget" }).click();
+  await row.getByRole("button", { name: "Forget it?" }).click();
+  await expect(card).toContainText(text);
+  await card.getByRole("button", { name: "Remove from list" }).click();
+  await expect(card).toHaveCount(0);
+  await pc.page.keyboard.press("Escape");
+
+  await otherPhone.slowDown(SLOW);
+  await otherPhone.sendTo(COMPUTER, "Save it there");
+  await otherPhone.chooseFiles(film);
+  const onPc = pc.transfer("film.mp4");
+  await expect(onPc).toContainText("On its way…");
+  const sent = otherPhone.transfer("film.mp4");
+  await sent.getByRole("button", { name: "Cancel" }).click();
+  await sent.getByRole("button", { name: "Stop sending?" }).click();
+  await expect(onPc).toContainText(
+    `No longer on its way. If anything was saved, it’s in ${saveDir}. If something is missing, ask ${otherPhone.name} to send it again.`,
+  );
+
+  // All of it arrives, and the sender tidies its list before the computer's page looks again.
+  await otherPhone.chooseFiles(film);
+  await expect(onPc).toContainText("On its way…");
+  await pc.goOffline();
+  await expect(sent).toContainText("Saved");
+  await sent.getByRole("button", { name: "Remove from list" }).click();
+  await expect(sent).toHaveCount(0);
+  await pc.goOnline();
+  await expect(onPc).toContainText(`Saved in ${saveDir}`);
+  expect(await hashFile(join(saveDir, "film.mp4"))).toBe(await hashFile(film));
+});
+
+test("nothing is called gone while bumblebee runs with another save folder", async ({
+  server,
+  start,
+  phone,
+  otherPhone,
+  saveDir,
+  scratch,
+}) => {
+  test.slow();
+  await phone.slowDown(SLOW);
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
+  const card = otherPhone.transfer("film.mp4");
+  await expect(card).toContainText("Paused.");
+  const { port } = server;
+  await server.kill();
+  const other = await start("serve", ...serveArgs(join(scratch, "other"), port));
+  await expect(otherPhone.page.getByText("Nothing here yet.")).toBeVisible();
+  await other.kill();
+  await start("serve", ...serveArgs(saveDir, port));
+  await expect(card).toContainText("Paused.");
+});
+
+test("who stops receiving is not told about it", async ({ phone, otherPhone, scratch }) => {
+  await phone.slowDown(SLOW);
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
+  // Otherwise the next part is refused, and the browser reports that.
+  await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
+  const card = otherPhone.transfer("film.mp4");
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await otherPhone.page.getByRole("button", { name: "Stop receiving?" }).click();
+  await expect(card).toHaveCount(0);
+  // Long enough for the page to ask the computer again.
+  await otherPhone.page.waitForTimeout(3000);
+  await expect(card).toHaveCount(0);
 });
 
 test("after a reload, choosing the same files sends only the rest", async ({
@@ -171,6 +277,7 @@ test("sending goes on by itself after the computer lost power", async ({
 });
 
 test("a folder is saved once the drive with the save folder is back", async ({
+  pc,
   phone,
   saveDir,
   scratch,
@@ -182,23 +289,25 @@ test("a folder is saved once the drive with the save folder is back", async ({
     if (/\/api\/transfers(\/[^/]+)?$/.test(request.url())) asked++;
   });
   const elsewhere = `${saveDir}-elsewhere`;
-  await phone.page.route(
-    "**/chunks",
-    async (route) => {
-      await rename(saveDir, elsewhere);
-      await route.continue();
-    },
-    { times: 1 },
-  );
+  let driveIsThere = true;
+  // Not `times: 1`: a request of the page got lost once while Playwright stopped intercepting.
+  await phone.page.route("**/chunks", async (route) => {
+    if (driveIsThere) await rename(saveDir, elsewhere);
+    driveIsThere = false;
+    await route.continue();
+  });
   await phone.chooseFolder(folder);
   const card = phone.transfer("docs");
   await expect(card).toContainText("can’t be reached. If it is on a drive, connect it again.");
   await expect(card).toContainText("Sending goes on by itself");
+  const told = pc.page.getByText(`Can’t reach the save folder ${saveDir}`);
+  await expect(told).toBeVisible();
   for (let i = 0; i < 2; i++) await phone.page.waitForResponse(/\/api\/state$/);
   expect(asked).toBeLessThan(15);
 
   await rename(elsewhere, saveDir);
   await expect(card).toContainText(`Saved on ${COMPUTER}`);
+  await expect(told).toHaveCount(0);
   expect(await contentsOf(saveDir)).toEqual(inFolder("docs", await contentsOf(folder)));
 });
 
@@ -328,6 +437,126 @@ test("stopping a file that is still arriving asks first", async ({ pc, phone, sc
   await card.getByRole("button", { name: "Cancel" }).click();
   await card.getByRole("button", { name: "Stop receiving?" }).click();
   await expect(card).toHaveCount(0);
+});
+
+test("a phone that was disconnected learns that its files wait", async ({ pc, phone, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  await pc.forgetOther();
+  const why = `You were disconnected from ${COMPUTER}. Connect again and “film.mp4” goes on.`;
+  await expect(phone.page.getByText(why)).toBeVisible();
+  await phone.goOnline();
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+});
+
+test("a phone that is sending goes on after it entered the PIN that is new", async ({
+  start,
+  saveDir,
+  scratch,
+  newDevice,
+}) => {
+  const args = ["--dir", saveDir, "--port", "0", "--name", COMPUTER, "--no-pin"];
+  const server = await start("serve", ...args, "--no-qr", "--no-discovery");
+  const pc = await newDevice("computer", COMPUTER);
+  await pc.page.goto(server.ownerLink);
+  await pc.isReady();
+  const phone = await newDevice("phone", "Anna’s phone");
+  await phone.page.goto(server.address);
+  await phone.isReady();
+
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  const setPin = async (pin: string) => {
+    const headers = { "content-type": "application/json" };
+    const answer = await fetch("/api/settings", {
+      ...{ method: "PUT", headers },
+      body: JSON.stringify({ pin }),
+    });
+    return answer.ok;
+  };
+  expect(await pc.page.evaluate(setPin, PIN)).toBe(true);
+  const why = `${COMPUTER} asks for a PIN now. Enter it once and “film.mp4” goes on.`;
+  await expect(phone.page.getByText(why)).toBeVisible();
+  await phone.goOnline();
+  await phone.page.getByLabel("PIN").fill(PIN);
+  await phone.page.getByRole("button", { name: "Connect" }).click();
+  await expect(phone.transfer("film.mp4")).toContainText(`Saved on ${COMPUTER}`);
+  // It went on, instead of starting again.
+  expect(stored()).toBeLessThan(PIECES + 3);
+});
+
+test("a phone is told to stay on, and that sending stood still while it was away", async ({
+  phone,
+  scratch,
+}) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText("Keep the screen on and this page in front.");
+  // It keeps the screen of an Android phone on. Over http nothing else can.
+  const plays = () =>
+    phone.page.evaluate(() => {
+      const video = document.querySelector("video");
+      return video !== null && !video.paused && video.currentTime > 0;
+    });
+  await expect.poll(plays).toBe(true);
+  await isHalfWay(stored);
+
+  const setHidden = (hidden: boolean) =>
+    phone.page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  // Android cuts the network of a page that is out of sight.
+  await setHidden(true);
+  await phone.goOffline();
+  await phone.page.waitForTimeout(8000);
+  await phone.slowDown(SLOW);
+  await setHidden(false);
+  await expect(card).toContainText(
+    "It stood still while the screen was off or another app was open. It goes on now.",
+  );
+  await phone.goOnline();
+  await expect(card).toContainText("Saved on", { timeout: 60_000 });
+  await expect(phone.page.locator("video")).toHaveCount(0);
+});
+
+test("the screen of a phone may turn off when nothing has moved for two minutes", async ({
+  phone,
+  scratch,
+}) => {
+  test.slow();
+  const { page } = phone;
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
+  await isHalfWay(stored);
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  await phone.goOffline();
+  await page.clock.install();
+  await page.clock.fastForward(60_000);
+  await page.waitForTimeout(2000);
+  await expect(video).toHaveCount(1);
+  // More than another minute, because the page's own clock starts anew here.
+  await page.clock.fastForward(120_000);
+  await expect(video).toHaveCount(0);
+  await expect(phone.transfer("film.mp4").getByRole("button", { name: "Cancel" })).toBeVisible();
+
+  await phone.slowDown(SLOW);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Try again" }).click();
+  await expect(video).toHaveCount(1);
 });
 
 test.describe("on a phone that falls asleep", () => {

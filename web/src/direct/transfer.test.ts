@@ -2,14 +2,16 @@ import "fake-indexeddb/auto";
 import { beforeEach, expect, test, vi } from "vitest";
 import { CHUNK_SIZE, encodeFrame, fileListHash } from "../chunk";
 import { zip } from "../zip";
+import { agreeOnNumber } from "./check-number";
 import { WINDOW } from "./chunk-sender";
 import { ControlStream } from "./link";
-import type { Offer, ReconnectKey } from "./messages";
+import type { Control, Offer, ReconnectKey } from "./messages";
 import { Receiving } from "./receiving";
+import { FolderSaver, removeUnfinished, whileSaving } from "./save";
 import { Sending } from "./sending";
-import type { Session } from "./session";
+import { prove, type Session } from "./session";
 import { Store, type TransferRecord } from "./store";
-import { FakeFolder, FakeLink, pause } from "./testing";
+import { FakeFolder, FakeLink, FakeLocks, pause } from "./testing";
 
 const DEVICE = "d".repeat(32);
 const peer = { id: "p", name: "Pixel" };
@@ -22,8 +24,11 @@ let downloads: { content: Blob; name: string }[];
 let databases = 0;
 
 beforeEach(() => {
+  vi.useRealTimers();
   store = new Store(`test${++databases}`);
   downloads = [];
+  vi.restoreAllMocks();
+  vi.stubGlobal("navigator", { locks: new FakeLocks() });
 });
 
 const file = (path: string, content: BlobPart) => ({
@@ -50,7 +55,22 @@ const reaches = (session: Session, status: string) =>
   vi.waitFor(() => expect(session.status).toBe(status), WAIT);
 
 const makeSending = async (files: { path: string; file: File }[]) =>
-  new Sending("s", peer, files, "a".repeat(64), DEVICE, () => {});
+  new Sending("s", peer, files, "a".repeat(64), DEVICE, store, () => {});
+
+const receive = (offer: Offer, key: ReconnectKey | null = null) =>
+  new Receiving(
+    `${offer.device}-${offer.transfer}`,
+    peer,
+    // A page that makes the key itself doesn't know that the sender told one.
+    key ? { ...offer, reconnect: undefined } : offer,
+    store,
+    (content, name) => {
+      downloads.push({ content, name });
+      return () => {};
+    },
+    key,
+    () => {},
+  );
 
 /** Connects a sender to a receiver, as the manager does. */
 async function connect(
@@ -61,23 +81,18 @@ async function connect(
   const links = FakeLink.pair();
   const control = new ControlStream(links[1]);
   sending.attach(new ControlStream(links[0]));
+  if (receiving) {
+    await control.next(); // the sender's proof
+    const proof = await prove(receiving.reconnectKey.secret, "receiver", control);
+    control.send({ type: "known", proof });
+  }
   const offer = (await control.next()) as Offer;
+  control.checkNumber = await agreeOnNumber(control, offer);
   if (receiving) {
     receiving.continue(control);
     return { receiving, links };
   }
-  const fresh = new Receiving(
-    `${offer.device}-${offer.transfer}`,
-    peer,
-    offer,
-    store,
-    (content, name) => {
-      downloads.push({ content, name });
-      return () => {};
-    },
-    key,
-    () => {},
-  );
+  const fresh = receive(offer, key);
   fresh.ask(control);
   return { receiving: fresh, links };
 }
@@ -96,10 +111,13 @@ test("a file arrives, and its chunks go when the transfer is dismissed", async (
   expect(sending.snapshot.savedTo).toBe(null);
   expect(downloads[0]?.name).toBe("film.mp4");
   expect(await same(downloads[0]?.content, content)).toBe(true);
+  receiving.downloadAgain();
+  expect(downloads[1]?.name).toBe("film.mp4");
+  expect(await same(downloads[1]?.content, content)).toBe(true);
   expect(sending.snapshot.transferred).toBe(content.length);
   expect(receiving.snapshot.transferred).toBe(content.length);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
-  await receiving.dismiss();
+  await receiving.dismiss(async () => false);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(0);
   expect(await store.transfers()).toEqual([]);
 });
@@ -154,6 +172,27 @@ test("a connection that damages everything ends the transfer", async () => {
   await receiving.accept();
   await reaches(receiving, "failed");
   await reaches(sending, "cancelled");
+});
+
+test("a device that got full without a connection says so when it is back", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving, links } = await connect(sending);
+  let fill = () => {};
+  store.putChunks = () =>
+    new Promise((_, reject) => {
+      fill = () => reject(new DOMException("", "QuotaExceededError"));
+    });
+  await receiving.accept();
+  await reaches(sending, "active");
+  await until(() => links[0].dataSent > 3 * CHUNK_SIZE);
+  links[0].cut();
+  await reaches(sending, "reconnecting");
+  await reaches(receiving, "reconnecting");
+  fill();
+  await reaches(receiving, "failed");
+  await connect(sending, receiving);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/out of space/);
 });
 
 test.each([0, 1, 100, 129, 300])("continues after a drop at message %i", async (cutAt) => {
@@ -211,7 +250,54 @@ test("both pages can reload and still continue from what is stored", async () =>
   expect(await same(downloads[0]?.content, content)).toBe(true);
 });
 
-test("a stranger cannot take the receiver's place after a drop", async () => {
+test("a drop before the sender heard the yes", async () => {
+  const sending = await makeSending([file("a", "hello")]);
+  const { receiving, links } = await connect(sending);
+  const send = links[1].sendControl.bind(links[1]);
+  links[1].sendControl = (text) => (text.includes('"accept"') ? links[1].cut() : send(text));
+  await receiving.accept();
+  await reaches(receiving, "reconnecting");
+  await reaches(sending, "reconnecting");
+  expect(sending.searchTag).toBe(receiving.reconnectKey.tag);
+  await connect(sending, receiving);
+  await reaches(sending, "done");
+  await reaches(receiving, "done");
+});
+
+test("a device that never accepted and is gone is given up", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const sending = await makeSending([file("a", "hello")]);
+  const { links } = await connect(sending);
+  links[1].cut();
+  await vi.waitFor(() => expect(sending.status).toBe("reconnecting"));
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(sending.status).toBe("failed");
+});
+
+test("goes on with a receiver whose page makes the key itself", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const own = { tag: "1".repeat(32), secret: "2".repeat(32) };
+  const { receiving, links } = await connect(sending, undefined, own);
+  links[0].stopAfter = 1.5 * CHUNK_SIZE;
+  await receiving.accept();
+  await until(() => receiving.snapshot.transferred > 0);
+  links[0].cut();
+  await reaches(sending, "reconnecting");
+  expect(sending.searchTag).toBe(own.tag);
+  await connect(sending, receiving);
+  await reaches(sending, "done");
+});
+
+const strangeKey = { tag: "1".repeat(32), secret: "0".repeat(32) };
+
+test.each<[Control]>([
+  [{ type: "known", proof: "0".repeat(64) }],
+  [{ type: "accept", missing: [[0, [0, 1]]], reconnect: strangeKey }],
+  [{ type: "done" }],
+  [{ type: "cancel" }],
+  [{ type: "decline" }],
+  [{ type: "pinNeeded", wrong: false }],
+])("after a drop a stranger is not believed: %j", async (lie) => {
   const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
   const { receiving, links } = await connect(sending);
   links[0].stopAfter = 2.5 * CHUNK_SIZE;
@@ -222,12 +308,114 @@ test("a stranger cannot take the receiver's place after a drop", async () => {
 
   const [link, strange] = FakeLink.pair();
   const stranger = new ControlStream(strange);
-  sending.attach(new ControlStream(link));
+  const attached = sending.attach(new ControlStream(link), { id: "x", name: "Stranger" });
   await stranger.next();
-  const reconnect = { tag: receiving.reconnectKey.tag, secret: "0".repeat(32) };
-  stranger.send({ type: "accept", missing: [[0, [0, 1]]], reconnect, proof: "0".repeat(64) });
-  await reaches(sending, "reconnecting");
+  stranger.send(lie);
+  stranger.send({ type: "done" });
+  await attached;
+  expect(sending.snapshot).toMatchObject({ status: "reconnecting", peer });
+  expect(link.controlSent.map((text) => JSON.parse(text).type)).toEqual(["known"]);
   expect(link.dataSent).toBe(0);
+
+  await connect(sending, receiving);
+  await reaches(sending, "done");
+  await reaches(receiving, "done");
+});
+
+test.each([false, true])("one offer gives one number, accepted: %s", async (accepted) => {
+  const sending = await makeSending([file("a", "hello")]);
+  let key: ReconnectKey | undefined;
+  const numbers = new Set<string | null>();
+  const connectAgain = async () => {
+    const [link, other] = FakeLink.pair();
+    const control = new ControlStream(other);
+    sending.attach(new ControlStream(link));
+    if (key) {
+      await control.next();
+      control.send({ type: "known", proof: await prove(key.secret, "receiver", control) });
+    }
+    const offer = (await control.next()) as Offer;
+    key ??= offer.reconnect;
+    if (offer.commitment) control.send({ type: "random", part: "1".repeat(32) });
+    if (offer.commitment) expect((await control.next())?.type).toBe("random");
+    await until(() => sending.snapshot.checkNumber !== null);
+    numbers.add(sending.snapshot.checkNumber);
+    return { control, other };
+  };
+  for (let i = 0; i < 8; i++) {
+    const { control, other } = await connectAgain();
+    if (accepted && key) control.send({ type: "accept", missing: [[0, [0]]], reconnect: key });
+    if (accepted) await reaches(sending, "active");
+    other.cut();
+    await reaches(sending, "reconnecting");
+  }
+  const { control } = await connectAgain();
+  control.send({ type: "random", part: "2".repeat(32) });
+  await reaches(sending, "failed");
+  numbers.add(sending.snapshot.checkNumber);
+  expect(numbers.size).toBe(1);
+  expect(sending.snapshot.numberMissing).toBe(false);
+});
+
+test("both sides say when there is no check number", async () => {
+  const [link, other] = FakeLink.pair();
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  sending.attach(new ControlStream(link));
+  const control = new ControlStream(other);
+  const offer = (await control.next()) as Offer;
+  expect(sending.snapshot.numberMissing).toBe(false);
+  // Accepting without telling a part.
+  control.send({ type: "accept", missing: [], reconnect: strangeKey });
+  await reaches(sending, "active");
+  expect(sending.snapshot).toMatchObject({ checkNumber: null, numberMissing: true });
+
+  const { receiving } = await connect(await makeSending([file("a", "hello")]));
+  expect(receiving.snapshot.numberMissing).toBe(false);
+  const without = receive({ ...offer, commitment: undefined });
+  without.ask(new ControlStream(FakeLink.pair()[0]));
+  expect(without.snapshot).toMatchObject({ checkNumber: null, numberMissing: true });
+});
+
+test("a new try with a number takes back that there is none", async () => {
+  const { receiving } = await connect(await makeSending([file("a", noise(3 * CHUNK_SIZE))]));
+  receiving.checkNumber = null;
+  await receiving.accept();
+  const control = new ControlStream(FakeLink.pair()[0]);
+  control.checkNumber = "654321";
+  receiving.continue(control, strangeKey);
+  expect(receiving.snapshot).toMatchObject({ checkNumber: "654321", numberMissing: false });
+});
+
+test("a sender that waits without a number says so", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const [link, other] = FakeLink.pair();
+  const sending = await makeSending([file("a", "hello")]);
+  sending.attach(new ControlStream(link));
+  await new ControlStream(other).next();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(sending.snapshot).toMatchObject({ status: "waiting", numberMissing: true });
+});
+
+test("what was never accepted cannot be done", async () => {
+  const [link, other] = FakeLink.pair();
+  const sending = await makeSending([file("a", "hello")]);
+  sending.attach(new ControlStream(link));
+  new ControlStream(other).send({ type: "done" });
+  await until(() => sending.ended);
+  expect(sending.status).toBe("failed");
+});
+
+test("the sender hears that it was cancelled while the connection was lost", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving, links } = await connect(sending);
+  links[0].stopAfter = 1.5 * CHUNK_SIZE;
+  await receiving.accept();
+  await until(() => receiving.snapshot.transferred > 0);
+  links[0].cut();
+  await reaches(sending, "reconnecting");
+  receiving.cancel();
+  await connect(sending, receiving);
+  await reaches(sending, "cancelled");
 });
 
 test.each(["send", "receive"] as const)(
@@ -273,6 +461,40 @@ test("a sender that leaves before the answer", async () => {
   links[0].cut();
   await reaches(receiving, "failed");
   await reaches(sending, "failed");
+});
+
+const TB = 1024 ** 4;
+const claims = (count: number, size: number): Offer => ({
+  type: "offer",
+  device: DEVICE,
+  transfer: "a".repeat(64),
+  label: "claims",
+  files: Array.from({ length: count }, (_, i) => ({ path: `${i}`, size, modified: 1 })),
+});
+
+test("an offer with invented sizes costs nothing and can't be accepted", async () => {
+  const receiving = receive(claims(100, 10 * TB));
+  const [link] = FakeLink.pair();
+  const before = process.memoryUsage().heapUsed;
+  receiving.ask(new ControlStream(link));
+  await store.transfer(receiving.id);
+  await pause(50);
+  expect(process.memoryUsage().heapUsed - before).toBeLessThan(500_000_000);
+  expect(receiving.snapshot).toMatchObject({ status: "waiting", transferred: 0 });
+  await receiving.accept();
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/too much to send at once/);
+  expect(link.controlSent.join()).toMatch(/cancel/);
+});
+
+test("a file of 100 GB can be accepted", async () => {
+  const receiving = receive(claims(1, 100e9));
+  const [link, other] = FakeLink.pair();
+  const sender = new ControlStream(other);
+  receiving.ask(new ControlStream(link));
+  await receiving.accept();
+  const accept = await sender.next();
+  expect(accept?.type === "accept" && accept.missing[0]?.[1].length).toBe(11_921);
 });
 
 test("at most 64 MiB are on their way without being stored", async () => {
@@ -436,6 +658,46 @@ test("two tabs that save into different folders both end up with everything", as
   expect(folders[0].files.get("big")?.size).toBe(3 * CHUNK_SIZE);
 });
 
+test("a page closed while saving leaves no empty file once the folder is chosen again", async () => {
+  const files = [file("one", "1"), file("two", "22")];
+  const folder = new FakeFolder();
+  folder.closeWhileWriting = "two";
+  const old = await connect(await makeSending(files));
+  await old.receiving.accept(folder.handle);
+  await until(() => folder.files.has("two"));
+  await vi.waitFor(
+    async () => expect((await store.arrived(old.receiving.id)).saved).toHaveLength(1),
+    WAIT,
+  );
+  expect(await folder.contents()).toEqual({ one: "1", two: "" });
+  old.links[0].cut();
+
+  vi.stubGlobal("navigator", { locks: new FakeLocks() });
+  folder.closeWhileWriting = null;
+  const again = await connect(await makeSending(files));
+  await again.receiving.accept(folder.handle);
+  await reaches(again.receiving, "done");
+  expect(await folder.contents()).toEqual({ one: "1", two: "22" });
+});
+
+test("only a file left empty by a closed page is taken for unfinished", async () => {
+  const folder = new FakeFolder();
+  const saver = new FolderSaver(folder.handle);
+  const record = { reconnect: { tag: "", secret: "" }, updated: 0, downloaded: false };
+  await store.putTransfer({ ...record, id: "t", owner: "me" });
+  for (const [number, path] of ["left", "written", "empty, but not ours"].entries()) {
+    const { lastModified } = await (await folder.getFileHandle(path, { create: true })).getFile();
+    const modified = path === "empty, but not ours" ? 0 : lastModified;
+    await store.markUnfinished("t", { file: number, path, size: 0, modified }, "me");
+  }
+  folder.files.set("written", new File(["text"], "written"));
+
+  await whileSaving("t", () => removeUnfinished(store, "t", saver));
+  expect([...folder.files.keys()]).toEqual(["left", "written", "empty, but not ours"]);
+  await removeUnfinished(store, "t", saver);
+  expect([...folder.files.keys()]).toEqual(["written", "empty, but not ours"]);
+});
+
 // As in two tabs: the page of the first try does not know of the second.
 test.each(["cancelled", "still going"])(
   "a first try that is %s never deletes what a second one counts on",
@@ -481,7 +743,7 @@ test("the sender hears that all is well only after saving", async () => {
   const { receiving } = await connect(sending);
   await receiving.accept(folder.handle);
   await reaches(receiving, "failed");
-  await reaches(sending, "cancelled");
+  await reaches(sending, "failed");
 });
 
 test("a transfer never ends well when stored chunks are gone", async () => {
@@ -498,9 +760,45 @@ test("a transfer never ends well when stored chunks are gone", async () => {
   await receiving.accept();
   await reaches(receiving, "failed");
   expect(receiving.snapshot.message).toMatch(/Send the same files again/);
-  await reaches(sending, "cancelled");
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/Pixel can’t store/);
   expect(downloads).toEqual([]);
 });
+
+test("when the browser deleted what was stored, the transfer ends at once and leaves nothing", async () => {
+  const sending = await makeSending([file("a", noise(20 * CHUNK_SIZE))]);
+  const { receiving } = await connect(sending);
+  const put = store.putChunks.bind(store);
+  let writes = 0;
+  store.putChunks = async (...args) => {
+    await put(...args);
+    const record = await store.transfer(receiving.id);
+    if (writes++ === 0 && record) await store.forget(receiving.id, record.owner);
+  };
+  await receiving.accept();
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/This device can’t store/);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/Pixel can’t store/);
+  expect(writes).toBe(1);
+  expect((await store.arrived(receiving.id)).chunks.size).toBe(0);
+});
+
+async function acceptWithBrokenDisk(errorName: string) {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving } = await connect(sending);
+  const put = IDBObjectStore.prototype.put;
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    ...args
+  ) {
+    if (args[0] instanceof Blob)
+      throw new DOMException("Failed to write blobs (IOError)", errorName);
+    return put.apply(this, args);
+  });
+  await receiving.accept();
+  return { sending, receiving };
+}
 
 test("full storage gives a clear message and keeps what arrived", async () => {
   const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
@@ -513,9 +811,39 @@ test("full storage gives a clear message and keeps what arrived", async () => {
   };
   await receiving.accept();
   await reaches(receiving, "failed");
-  expect(receiving.snapshot.message).toMatch(/out of space/);
-  await reaches(sending, "cancelled");
+  expect(receiving.snapshot.message).toMatch(/This device is out of space/);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/ is out of space. Free some up there/);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
+});
+
+test("a write that fails for another reason is told in plain words on both sides", async () => {
+  const { receiving, sending } = await acceptWithBrokenDisk("DataError");
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/This device can’t store.*disk may be full/);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/Pixel can’t store.*disk may be full/);
+});
+
+test("pieces the browser deleted while saving are told on both sides", async () => {
+  const folder = new FakeFolder();
+  folder.writeError = new DOMException("could not be read", "NotReadableError");
+  const sending = await makeSending([file("a", "x")]);
+  const { receiving } = await connect(sending);
+  await receiving.accept(folder.handle);
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/This device can’t store/);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/Pixel can’t store/);
+});
+
+test("the browser's own words are never shown", async () => {
+  const folder = new FakeFolder();
+  folder.writeError = new DOMException("An operation that depends on state", "InvalidStateError");
+  const { receiving } = await connect(await makeSending([file("a", "x")]));
+  await receiving.accept(folder.handle);
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/The browser could not finish/);
 });
 
 test("a folder that can no longer be written to", async () => {
@@ -583,6 +911,7 @@ test.each<[string, () => Promise<Uint8Array[]>]>([
 test.each([
   ["confirms more than was sent", { type: "stored", bytes: 1e9 }],
   ["asks for a chunk that does not exist", { type: "resend", file: 9, chunk: 0 }],
+  ["tries a second check number", { type: "random", part: "2".repeat(32) }],
 ] as const)("a hostile receiver: %s", async (_, message) => {
   const [link, strange] = FakeLink.pair();
   const stranger = new ControlStream(strange);
@@ -592,6 +921,7 @@ test.each([
   const reconnect = { tag: "0".repeat(32), secret: "0".repeat(32) };
   stranger.send({ type: "accept", missing: [[0, [0]]], reconnect });
   await reaches(sending, "active");
+  stranger.send({ type: "random", part: "1".repeat(32) });
   stranger.send(message);
   await reaches(sending, "failed");
 });

@@ -23,12 +23,12 @@ test("the Back button closes a window and stays on the page", async ({ phone, se
 test("another computer opens next to this page, and gets this device's name", async ({
   phone,
   server,
-  start,
+  startOnAnotherComputer,
   scratch,
 }) => {
   const { page } = phone;
   const args = ["--dir", join(scratch, "other"), "--port", "0", "--pin", PIN, "--name", "other-pc"];
-  const other = await start("serve", ...args, "--no-qr", "--no-discovery");
+  const other = await startOnAnotherComputer("serve", ...args, "--no-qr", "--no-discovery");
   const openOther = async () => {
     await page.getByRole("button", { name: "Change computer" }).click();
     await page.getByLabel("Or type its address").fill("banana");

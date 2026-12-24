@@ -56,6 +56,10 @@ export function* batches(missing: Missing, sizes: number[]): Generator<Piece[]> 
   if (batch.length > 0) yield batch;
 }
 
+/** It has a reason of its own not to take files, which only shows when it is sent some. */
+const isRefused = (error: unknown) =>
+  error instanceof ApiError && error.status >= 500 && error.code !== "too_slow";
+
 /** All data has arrived, but saving a file under its name failed. */
 const isUnsaved = (missing: Missing) =>
   missing.length > 0 && missing.every(([, chunks]) => chunks.length === 0);
@@ -115,8 +119,14 @@ export class Upload extends Observable {
     this.size = this.sizes.reduce((sum, size) => sum + size, 0);
   }
 
+  get label(): string {
+    return this.transfer?.label ?? this.files[0]?.path.split("/")[0] ?? "";
+  }
+
   get transferred(): number {
     let bytes = this.stored;
+    // While the computer refuses everything, what is on its way does not get anywhere.
+    if (this.status === "waiting") return bytes;
     for (const sent of this.inFlight.values()) bytes += sent;
     return bytes;
   }
@@ -139,6 +149,7 @@ export class Upload extends Observable {
     const { signal } = stopper;
     this.set("preparing");
     let failures = 0;
+    let refused = false;
     while (!signal.aborted) {
       const storedBefore = this.stored;
       try {
@@ -160,7 +171,8 @@ export class Upload extends Observable {
           this.finishedAt = Date.now();
           return this.set("done");
         }
-        this.set("sending");
+        // Its reason stays on the screen until something is stored again.
+        if (!refused) this.set("sending");
         // Nothing missing: the last file is being finished right now. Beginning again at that moment
         // could send everything a second time.
         if (missing.length === 0) await sleep(500, signal);
@@ -168,6 +180,7 @@ export class Upload extends Observable {
       } catch (error) {
         if (signal.aborted) return;
         if (!this.canRetry(error)) return;
+        refused = isRefused(error);
         failures = this.stored > storedBefore ? 0 : failures + 1;
         this.set("waiting", (error as Error).message);
         await sleep(RETRY_MS[Math.min(failures, RETRY_MS.length - 1)] ?? 0, signal);
@@ -292,6 +305,7 @@ export class Upload extends Observable {
     } finally {
       this.inFlight.delete(batch);
     }
+    if (!signal.aborted && this.status === "waiting") this.set("sending");
     this.progressed();
   }
 

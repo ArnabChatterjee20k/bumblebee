@@ -9,12 +9,17 @@ import {
   type Transfer,
   zipUrl,
 } from "./api";
+import { afterDownload, keepHint, rightAnswer } from "./device-name";
 import type { OutgoingFile } from "./direct";
+import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
+import { type Gone, goneText } from "./gone";
 import { Icon } from "./icons";
 import type { Session } from "./session";
+import { stayHint } from "./standstill";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText } from "./ui";
+import { latest, RemoveFromList, UnsavedFiles, unsavedText } from "./unsaved-files";
 import type { Upload } from "./upload";
 
 function recipientName(recipient: Recipient, state: ServerState): string {
@@ -23,7 +28,7 @@ function recipientName(recipient: Recipient, state: ServerState): string {
   return state.devices.find(({ id }) => id === recipient.id)?.name ?? "a removed device";
 }
 
-const senderName = ({ sender }: Transfer, state: ServerState) =>
+export const senderName = ({ sender }: Transfer, state: ServerState) =>
   sender === null
     ? state.computer
     : (state.devices.find(({ id }) => id === sender)?.name ?? "a removed device");
@@ -42,13 +47,16 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
     case "preparing":
       return "Getting ready…";
     case "sending":
-      return "Sending. Keep this page open.";
+      return `Sending. ${stayHint()}`;
     case "waiting":
       return `${upload.message} Sending goes on by itself.`;
     case "paused":
       return "Paused";
     case "done":
-      return sentText(upload.recipient, state, saveDir);
+      return (
+        (upload.transfer && unsavedText(latest(upload.transfer, state), state, saveDir)) ??
+        sentText(upload.recipient, state, saveDir)
+      );
     case "cancelled":
       return upload.message ?? "Cancelled";
     case "failed":
@@ -63,7 +71,9 @@ export function UploadCard(props: {
   saveDir: string | null;
 }) {
   const { upload, session, state } = props;
-  const { status, transfer } = upload;
+  const { status } = upload;
+  const transfer = upload.transfer && latest(upload.transfer, state);
+  const unsaved = status === "done" && transfer !== null && transfer.problems > 0;
   const [problem, setProblem] = useState<string | null>(null);
   const remove = async () => {
     await upload.cancel().catch(() => {});
@@ -75,13 +85,13 @@ export function UploadCard(props: {
   const files = upload.files;
   return (
     <TransferCard
-      label={transfer?.label ?? files[0]?.path.split("/")[0] ?? ""}
+      label={upload.label}
       who={`To ${recipientName(upload.recipient, state)}`}
       files={files.length}
       size={upload.size}
       reveal
       status={problem ?? uploadStatus(upload, state, props.saveDir)}
-      problem={problem !== null || status === "failed" || status === "waiting"}
+      problem={problem !== null || unsaved || status === "failed" || status === "waiting"}
       progress={
         ended
           ? null
@@ -93,6 +103,7 @@ export function UploadCard(props: {
             }
       }
     >
+      {unsaved && <UnsavedFiles transfer={transfer} session={session} />}
       <div class="actions">
         {(status === "preparing" || status === "sending") && (
           <button type="button" class="button" onClick={() => upload.pause()}>
@@ -110,11 +121,16 @@ export function UploadCard(props: {
           </button>
         )}
         {status === "done" && transfer && (
-          <SentRemoveButton transfer={transfer} session={session} onProblem={setProblem} />
+          <SentRemoveButton
+            transfer={transfer}
+            session={session}
+            state={state}
+            onProblem={setProblem}
+          />
         )}
         {status === "cancelled" && (
           <button type="button" class="button quiet" onClick={() => session.dismiss(upload)}>
-            Remove
+            Remove from list
           </button>
         )}
         {!ended && <ConfirmButton label="Cancel" question="Stop sending?" onConfirm={remove} />}
@@ -128,6 +144,9 @@ interface CardProps {
   session: Session;
   state: ServerState;
   saveDir: string | null;
+  /** The person already downloaded these files with this browser. */
+  downloaded: boolean;
+  onDownload: () => void;
 }
 
 /** A transfer this page is not sending itself. */
@@ -141,18 +160,25 @@ export function ServerTransferCard(props: CardProps) {
 
 function SentCard({ transfer, session, state, saveDir }: CardProps) {
   const [problem, setProblem] = useState<string | null>(null);
+  const unsaved = unsavedText(transfer, state, saveDir);
   return (
     <TransferCard
       label={transfer.label}
       who={`To ${recipientName(transfer.recipient, state)}`}
       files={transfer.files}
       size={transfer.size}
-      status={problem ?? sentText(transfer.recipient, state, saveDir)}
-      problem={problem !== null}
+      status={problem ?? unsaved ?? sentText(transfer.recipient, state, saveDir)}
+      problem={(problem ?? unsaved) !== null}
       progress={null}
     >
+      <UnsavedFiles transfer={transfer} session={session} />
       <div class="actions">
-        <SentRemoveButton transfer={transfer} session={session} onProblem={setProblem} />
+        <SentRemoveButton
+          transfer={transfer}
+          session={session}
+          state={state}
+          onProblem={setProblem}
+        />
       </div>
     </TransferCard>
   );
@@ -162,21 +188,35 @@ function SentCard({ transfer, session, state, saveDir }: CardProps) {
 function SentRemoveButton(props: {
   transfer: Transfer;
   session: Session;
+  state: ServerState;
   onProblem: (message: string) => void;
 }) {
-  const { transfer, session, onProblem } = props;
+  const { transfer, session, state, onProblem } = props;
   const remove = () =>
     deleteTransfer(transfer.id)
       .then(() => session.refresh())
       .catch((error) => onProblem(errorText(error)));
   if (transfer.recipient.kind === "computer") {
-    return (
-      <button type="button" class="button quiet" onClick={remove}>
-        Remove from list
-      </button>
-    );
+    return <RemoveFromList transfer={transfer} onRemove={remove} />;
   }
-  return <ConfirmButton label="Remove" question="Delete for everyone?" onConfirm={remove} />;
+  return <ConfirmButton {...aboutRemoving(transfer, state)} onConfirm={remove} />;
+}
+
+/** Says what removing files for other devices deletes, and what it leaves alone. */
+export function aboutRemoving({ sender }: Transfer, { me, computer }: ServerState) {
+  if (sender === null) {
+    return {
+      label: "Stop offering",
+      question: "Stop offering?",
+      explanation: `Nothing is deleted. The files stay on ${computer}.`,
+    };
+  }
+  const stays = sender === me.id ? "The files on this device stay." : "What was downloaded stays.";
+  return {
+    label: "Remove",
+    question: sender === me.id ? "Delete for everyone?" : "Delete these files?",
+    explanation: `Deletes the copy on ${computer}. ${stays}`,
+  };
 }
 
 /** The page was closed or reloaded while sending, so the browser no longer has the files. */
@@ -271,12 +311,6 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
   );
 }
 
-/** The buttons give files or one folder. Anything else was dropped on the page. */
-export function howChosen(files: { path: string }[]): "files" | "folder" | "mixed" {
-  if (!files.some(({ path }) => path.includes("/"))) return "files";
-  return new Set(files.map(({ path }) => path.split("/")[0])).size === 1 ? "folder" : "mixed";
-}
-
 /** The computer may have replaced characters it can’t use in names, so sizes decide. */
 export function sameFiles(chosen: OutgoingFile[], stored: StoredFile[]): boolean {
   return (
@@ -299,20 +333,85 @@ export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean
   return names(chosen) === names(stored);
 }
 
-function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
+const isSending = ({ sending, complete }: Transfer) => !complete && sending !== false;
+
+/** What people see of a file that someone else is sending. */
+export function arrivingStatus(transfer: Transfer, state: ServerState): string {
+  const sender = state.devices.find(({ id }) => id === transfer.sender);
+  // When all of it is here, the computer is putting it together.
+  if (!sender || isSending(transfer) || transfer.received === transfer.size) return "On its way…";
+  const { id, name, online } = sender;
+  if (!online)
+    return `${name} is not here right now. It can go on where it stopped when it’s back.`;
+  // Browsers only send a few parts at once, so the next transfer may wait for a long time.
+  if (state.transfers.some((other) => other.sender === id && isSending(other))) {
+    return `Waiting. ${name} is sending something else right now. If this doesn’t go on after that, continue it there.`;
+  }
+  return `Paused. To go on, continue it on ${name}.`;
+}
+
+/** Taps on a link must reach the browser before the link moves elsewhere on the page. */
+const afterTap = (act: () => void) => () => void setTimeout(act);
+
+function DownloadLink(props: { transfer: Transfer; again?: boolean; onDownload: () => void }) {
+  const { id, files } = props.transfer;
+  const label = files === 1 ? "Download" : "Download all (.zip)";
+  return (
+    <a
+      class={props.again ? "button" : "button primary"}
+      href={files === 1 ? fileUrl(id, 0) : zipUrl(id)}
+      download
+      onClick={afterTap(props.onDownload)}
+    >
+      <Icon name="down" />
+      {props.again ? "Download again" : label}
+    </a>
+  );
+}
+
+/** Files from someone else, ready for this device. */
+export function ReadyCard(props: {
+  transfer: Transfer;
+  state: ServerState;
+  onDownload: () => void;
+  onLater: () => void;
+}) {
+  const { transfer } = props;
+  return (
+    <TransferCard
+      intro={`${senderName(transfer, props.state)} sent you`}
+      label={transfer.label}
+      files={transfer.files}
+      size={transfer.size}
+      status={keepHint(transfer)}
+      progress={null}
+    >
+      <div class="actions">
+        <DownloadLink transfer={transfer} onDownload={props.onDownload} />
+        <button type="button" class="button" onClick={props.onLater}>
+          Not now
+        </button>
+      </div>
+      {transfer.files > 1 && <FileList transfer={transfer} />}
+    </TransferCard>
+  );
+}
+
+function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownload }: CardProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const { me } = state;
   const forComputer = transfer.recipient.kind === "computer";
   const mayRemove =
     me.owner || (transfer.recipient.kind === "device" && transfer.recipient.id === me.id);
   const remove = () =>
-    deleteTransfer(transfer.id)
-      .then(() => session.refresh())
-      .catch((error) => setProblem(errorText(error)));
+    session.removeReceived(transfer.id).catch((error) => setProblem(errorText(error)));
+  const unsaved = unsavedText(transfer, state, saveDir);
   const status = () => {
-    if (!transfer.complete) return "On its way…";
+    if (!transfer.complete) return arrivingStatus(transfer, state);
+    if (unsaved) return unsaved;
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
-    return "Ready to download";
+    if (!downloaded) return "Ready to download";
+    return afterDownload(transfer);
   };
   return (
     <TransferCard
@@ -321,37 +420,54 @@ function ReceivedCard({ transfer, session, state, saveDir }: CardProps) {
       files={transfer.files}
       size={transfer.size}
       status={problem ?? status()}
-      problem={problem !== null}
+      problem={problem !== null || (transfer.complete && unsaved !== null)}
       progress={
         transfer.complete
           ? null
-          : { done: transfer.received, size: transfer.size, speed: 0, moving: true }
+          : { done: transfer.received, size: transfer.size, speed: 0, moving: isSending(transfer) }
       }
     >
+      {transfer.complete && <UnsavedFiles transfer={transfer} session={session} />}
       <div class="actions">
         {transfer.complete && !forComputer && (
-          <a
-            class="button primary"
-            href={transfer.files === 1 ? fileUrl(transfer.id, 0) : zipUrl(transfer.id)}
-            download
-          >
-            <Icon name="down" />
-            {transfer.files === 1 ? "Download" : "Download all (.zip)"}
-          </a>
+          <DownloadLink transfer={transfer} again={downloaded} onDownload={onDownload} />
         )}
         {mayRemove && !transfer.complete && (
           <ConfirmButton label="Cancel" question="Stop receiving?" onConfirm={remove} />
         )}
         {mayRemove && transfer.complete && forComputer && (
-          <button type="button" class="button quiet" onClick={remove}>
-            Remove from list
-          </button>
+          <RemoveFromList transfer={transfer} onRemove={remove} />
         )}
         {mayRemove && transfer.complete && !forComputer && (
-          <ConfirmButton label="Remove" question="Delete these files?" onConfirm={remove} />
+          <ConfirmButton {...aboutRemoving(transfer, state)} onConfirm={remove} />
         )}
       </div>
       {!forComputer && transfer.files > 1 && <FileList transfer={transfer} />}
+    </TransferCard>
+  );
+}
+
+export function GoneCard(props: {
+  gone: Gone;
+  computer: string;
+  saveDir: string | null;
+  onRemove: () => void;
+}) {
+  const { transfer, sender } = props.gone;
+  return (
+    <TransferCard
+      label={transfer.label}
+      who={`From ${sender}`}
+      files={transfer.files}
+      size={transfer.size}
+      status={goneText(props.gone, props.computer, props.saveDir)}
+      progress={null}
+    >
+      <div class="actions">
+        <button type="button" class="button quiet" onClick={props.onRemove}>
+          Remove from list
+        </button>
+      </div>
     </TransferCard>
   );
 }
@@ -389,10 +505,12 @@ function FileList({ transfer }: { transfer: Transfer }) {
       (error) => setProblem(errorText(error)),
     );
   }, [open, transfer.id, received, transfer.complete]);
+  const answer = files && rightAnswer(files.map(({ path }) => path));
   return (
     <details class="files" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show {formatFiles(transfer.files)}</summary>
       {problem && <p class="error">{problem}</p>}
+      {answer && <p>If the browser asks about one of these files, choose {answer}.</p>}
       <ul>
         {files?.slice(0, shown).map(({ index, path, size, complete }) => (
           <li key={index}>

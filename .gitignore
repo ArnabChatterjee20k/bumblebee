@@ -4,3 +4,5 @@ dist
 test-results
 playwright-report
 .bumblebee
+e2e/wifi*-results
+e2e/wifi*-report
