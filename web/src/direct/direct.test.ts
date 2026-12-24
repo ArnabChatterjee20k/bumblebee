@@ -400,6 +400,96 @@ test("choosing the same files again replaces the row", async () => {
   expect(tablet.device.state.transfers).toHaveLength(1);
 });
 
+test("the same files to another device of the same name leave the interrupted ones alone", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  const other = start("Tablet");
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(1));
+  await phone.device.send(tabletId(), files);
+  await eventually(() => other.is("waiting"));
+  expect(phone.device.state.transfers.map(({ status }) => status)).toEqual([
+    "waiting",
+    "reconnecting",
+  ]);
+  other.device.stop();
+
+  const back = start("Tablet", tablet.store);
+  await eventually(() => back.is("waiting"));
+  await back.device.accept(back.first().id);
+  await eventually(() => expect(phone.device.state.transfers[1]?.status).toBe("done"));
+});
+
+test("the same files to the same device continue the interrupted row, also under a new id", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  start("Tablet", tablet.store);
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(1));
+  await phone.device.send(tabletId(), files);
+  await eventually(() => expect(phone.device.state.transfers).toHaveLength(1));
+});
+
+test("the same files to the same device continue the interrupted row, also when it just came back by itself", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  tablet.device.stop();
+  await eventually(() => phone.is("reconnecting"));
+  // Nobody hears that it is back before the second row is there.
+  const twoRows = () => expect(phone.device.state.transfers).toHaveLength(2);
+  const readTransfers = tablet.store.transfers.bind(tablet.store);
+  vi.spyOn(tablet.store, "transfers").mockImplementation(async () => {
+    if (phone.device.state.peers.length > 0) await eventually(twoRows);
+    return readTransfers();
+  });
+  start("Tablet", tablet.store);
+  await eventually(() => expect(phone.device.state.peers).toHaveLength(1));
+  const readKeys = phone.store.sendingKeys.bind(phone.store);
+  vi.spyOn(phone.store, "sendingKeys").mockImplementationOnce(async (transfer) => {
+    await eventually(() => expect(phone.device.state.transfers[1]?.status).toBe("waiting"));
+    return readKeys(transfer);
+  });
+  await phone.device.send(tabletId(), files);
+  await eventually(() => expect(phone.device.state.transfers).toHaveLength(1));
+});
+
+test("of the same files sent twice in a row, the second try stays", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  const readKeys = phone.store.sendingKeys.bind(phone.store);
+  let answerFirst = () => {};
+  const held = new Promise<void>((resolve) => {
+    answerFirst = resolve;
+  });
+  vi.spyOn(phone.store, "sendingKeys").mockImplementationOnce(async (transfer) => {
+    await held;
+    return readKeys(transfer);
+  });
+  await phone.device.send(tabletId(), files);
+  await phone.device.send(tabletId(), files);
+  const second = phone.first().id;
+  await eventually(() => phone.is("waiting"));
+  answerFirst();
+  await pause(300);
+  expect(phone.device.state.transfers).toMatchObject([{ id: second, status: "waiting" }]);
+});
+
 /** What Chrome 153 does when the disk is full: it closes the database and deletes what is in it. */
 async function wipe(opened: IDBOpenDBRequest[], name: string) {
   for (const { result } of opened) {
