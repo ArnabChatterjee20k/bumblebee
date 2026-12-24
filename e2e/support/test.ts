@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test as base, devices, expect } from "@playwright/test";
-import { Bumblebee } from "./bumblebee";
+import { type Browser, test as base, devices, expect } from "@playwright/test";
+import { Bumblebee, type Host, thisComputer } from "./bumblebee";
 import { Device } from "./device";
 import { watchPage } from "./page-checks";
 
@@ -13,6 +13,7 @@ export const COMPUTER = "office-pc";
 interface Options {
   /** Set it where a test cuts the connection, because browsers then write errors themselves. */
   connectionLossExpected: boolean;
+  phoneScreen: { width: number; height: number };
   /** Environment variables for the computer. */
   serverSettings: Record<string, string>;
 }
@@ -22,11 +23,15 @@ interface Fixtures {
   scratch: string;
   /** Where the computer puts what it receives. */
   saveDir: string;
+  /** Where bumblebee runs. */
+  host: Host;
   start: (...args: string[]) => Promise<Bumblebee>;
   /** Like `start`, on a computer that knows nothing of the first one's PIN and devices. */
   startOnAnotherComputer: (...args: string[]) => Promise<Bumblebee>;
   /** The computer running `bumblebee serve`. */
   server: Bumblebee;
+  /** The browser program a device uses. Here all of them share one. */
+  browserOf: (name: string) => Promise<Browser>;
   /** A new browser that knows nothing yet. */
   newDevice: (kind: "phone" | "computer", name: string) => Promise<Device>;
   /** The page on the computer itself, opened with the link from the terminal. */
@@ -35,8 +40,9 @@ interface Fixtures {
   otherPhone: Device;
 }
 
-/** The narrowest phones people still use. */
-const PHONE = { ...devices["Pixel 7"], viewport: { width: 360, height: 740 } };
+/** Firefox can't pretend to be a phone, but can have the size of one. */
+const phoneIn = (browser: Browser) =>
+  browser.browserType().name() === "firefox" ? {} : devices["Pixel 7"];
 
 export const serveArgs = (saveDir: string, port = 0) => [
   ...["--dir", saveDir, "--port", String(port), "--pin", PIN, "--name", COMPUTER],
@@ -45,6 +51,8 @@ export const serveArgs = (saveDir: string, port = 0) => [
 
 export const test = base.extend<Options & Fixtures>({
   connectionLossExpected: [false, { option: true }],
+  // The narrowest phones people still use.
+  phoneScreen: [{ width: 360, height: 740 }, { option: true }],
   serverSettings: [{}, { option: true }],
 
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names of the fixtures here.
@@ -60,10 +68,13 @@ export const test = base.extend<Options & Fixtures>({
     await use(folder);
   },
 
-  start: async ({ scratch, serverSettings }, use) => {
+  // biome-ignore lint/correctness/noEmptyPattern: as above.
+  host: async ({}, use) => use(thisComputer()),
+
+  start: async ({ scratch, host, serverSettings }, use) => {
     const running: Bumblebee[] = [];
     await use(async (...args) => {
-      const bumblebee = await Bumblebee.start(args, join(scratch, "config"), serverSettings);
+      const bumblebee = await Bumblebee.start(host, args, join(scratch, "config"), serverSettings);
       running.push(bumblebee);
       return bumblebee;
     });
@@ -85,11 +96,16 @@ export const test = base.extend<Options & Fixtures>({
     await use(await start("serve", ...serveArgs(saveDir)));
   },
 
-  newDevice: async ({ browser, connectionLossExpected }, use) => {
+  browserOf: async ({ browser }, use) => use(async () => browser),
+
+  newDevice: async ({ browserOf, connectionLossExpected, phoneScreen }, use) => {
     const problems: string[] = [];
     const contexts: { close: () => Promise<void> }[] = [];
     await use(async (kind, name) => {
-      const context = await browser.newContext(kind === "phone" ? PHONE : {});
+      const browser = await browserOf(name);
+      const context = await browser.newContext(
+        kind === "phone" ? { ...phoneIn(browser), viewport: phoneScreen } : {},
+      );
       contexts.push(context);
       const page = await context.newPage();
       await watchPage(page, connectionLossExpected, problems);
