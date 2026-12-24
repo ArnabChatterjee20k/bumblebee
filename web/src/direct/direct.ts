@@ -210,6 +210,12 @@ export class DirectMode extends Observable implements Direct {
     this.transfer(id)?.cancel();
   }
 
+  /** For a finished one that went to the browser's downloads. */
+  downloadAgain(id: string): void {
+    const transfer = this.transfer(id);
+    if (transfer instanceof Receiving) transfer.downloadAgain();
+  }
+
   async dismiss(id: string): Promise<void> {
     const transfer = this.transfer(id);
     if (!transfer) return;
