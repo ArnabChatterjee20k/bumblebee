@@ -3,6 +3,8 @@ import { CHUNK, hashFile, makeFile } from "../support/files";
 import { expect, PIN, test } from "../support/test";
 
 test.use({ connectionLossExpected: true });
+// Browsers encrypt what they send directly, which takes a busy machine long with this much.
+test.describe.configure({ timeout: 120_000 });
 
 /** More than the sender may have on its way before it is stored. */
 const PIECES = 16;
@@ -19,7 +21,7 @@ async function sendPart(from: Device, to: Device, film: string): Promise<void> {
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
   const percent = Math.floor((ARRIVED / SIZE) * 100);
-  await expect.poll(() => to.progress(FILM)).toBe(percent);
+  await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(percent);
 }
 
 test("either side can pause a direct transfer", async ({ phone, otherPhone, scratch }) => {
