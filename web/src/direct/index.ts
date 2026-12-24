@@ -66,6 +66,8 @@ export interface DirectState {
   transfers: DirectTransfer[];
   /** Something the person should know, whatever they are doing. */
   warning: string | null;
+  /** The browser deleted what was stored here. Says what the person has to set up again. */
+  lost: string | null;
 }
 
 export interface PairingCode {
@@ -85,6 +87,8 @@ export interface Direct {
   /** Ask senders for this PIN. Remembered on this device; null turns it off. */
   setReceivePin(pin: string | null): Promise<void>;
   getReceivePin(): Promise<string | null>;
+  /** The person has read `lost`. */
+  confirmLost(): void;
   /** A code to type, and a link (for a QR code) that pairs the other device. */
   createCode(): Promise<PairingCode>;
   /** Throws an Error with a message for people when the code is wrong. */

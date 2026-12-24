@@ -55,6 +55,8 @@ function PinSetting(props: {
   label: string;
   hint: string;
   offHint: string;
+  /** In place of the hints. */
+  state?: string;
   pin: string | null;
   onChange: (pin: string | null) => Promise<void>;
 }) {
@@ -68,7 +70,7 @@ function PinSetting(props: {
       <FieldForm
         key={props.pin}
         label={props.label}
-        hint={props.pin ? props.hint : `Off. ${props.offHint}`}
+        hint={props.state ?? (props.pin ? props.hint : `Off. ${props.offHint}`)}
         value={props.pin ?? ""}
         action={props.pin ? "Change" : "Turn on"}
         maxLength={MAX_PIN}
@@ -91,18 +93,32 @@ function PinSetting(props: {
 
 function ReceivePin({ direct }: { direct: Direct }) {
   const [pin, setPin] = useState<string | null>(null);
+  const [isUnreadable, setUnreadable] = useState(false);
+  const { warning, lost } = direct.state;
   useEffect(() => {
-    void direct.getReceivePin().then(setPin);
-  }, [direct]);
+    direct.getReceivePin().then(
+      (stored) => {
+        setPin(stored);
+        setUnreadable(false);
+      },
+      () => setUnreadable(true),
+    );
+  }, [direct, warning, lost]); // what is stored may be gone, or readable again
   return (
     <PinSetting
       label="PIN to send to this device directly"
       hint="You are still asked before anything is saved."
       offHint="You are asked before anything is saved."
+      state={
+        isUnreadable
+          ? "It can’t be read right now. Until then, nobody can send to this device directly."
+          : undefined
+      }
       pin={pin}
       onChange={async (changed) => {
         await direct.setReceivePin(changed);
         setPin(changed);
+        setUnreadable(false);
       }}
     />
   );

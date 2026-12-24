@@ -235,6 +235,37 @@ test("a file that could not be saved is tried again with pauses, until it works"
   }
 });
 
+test("why the computer refuses files stays on the screen until one arrives again", async () => {
+  vi.useFakeTimers();
+  try {
+    const { server, upload } = setup([file("a", 10)]);
+    const gone = () => new ApiError(503, "save_folder_missing", "no folder");
+    server.errors = [gone(), gone(), gone()];
+    const seen: string[] = [];
+    upload.subscribe(() => {
+      const now = `${upload.status} ${upload.message} ${upload.transferred}`;
+      if (seen.at(-1) !== now) seen.push(now);
+    });
+    const running = upload.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await running;
+    const first = seen.indexOf("waiting no folder 0");
+    expect(seen.slice(first)).toEqual(["waiting no folder 0", "sending null 10", "done null 10"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("after a lost connection it says at once that it is sending again", async () => {
+  const { server, upload } = setup([file("a", 10)]);
+  server.errors = [lost()];
+  const seen = new Set<string>();
+  upload.subscribe(() => seen.add(`${upload.status} ${upload.transferred}`));
+  await upload.start();
+  expect(seen).toContain("waiting 0");
+  expect(seen).toContain("sending 5");
+});
+
 test("a transfer that is just being finished is not begun a second time", async () => {
   const { server, upload } = setup([file("a", 10)]);
   const { getTransfer } = server.calls;

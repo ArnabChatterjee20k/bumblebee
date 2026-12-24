@@ -73,7 +73,7 @@ export const COMPUTER = "computer";
 const PEER = "peer:";
 
 const directTarget = (peer: Peer): Target => ({
-  key: peer.device ? `device:${peer.device}` : `${PEER}${peer.id}`,
+  key: `${PEER}${peer.id}`,
   kind: "device",
   name: peer.name,
   recipient: null,
