@@ -5,28 +5,54 @@ export interface Kept {
   paired: boolean;
 }
 
+/** The longest that Chrome keeps a cookie. Every start of the page begins it anew. */
+const COOKIE_SECONDS = 400 * 24 * 60 * 60;
+
 /**
  * Remembers outside the database that something was stored, but not what. When the disk is full,
- * Chrome 153 deletes the database and leaves this.
+ * Chrome 153 deletes the database, and when it starts then, localStorage too. Safari keeps cookies
+ * for 7 days only. So it is in both places.
  */
 export class KeptMark {
   constructor(private readonly key: string) {}
 
   get(): Kept {
-    const nothing = { pin: false, paired: false };
-    try {
-      return { ...nothing, ...JSON.parse(localStorage.getItem(this.key) ?? "{}") };
-    } catch {
-      return nothing;
-    }
+    const kept = [this.inStorage, this.inCookie].map(read);
+    return {
+      pin: kept.some(({ pin }) => pin === true),
+      paired: kept.some(({ paired }) => paired === true),
+    };
   }
 
   set(changes: Partial<Kept>): void {
+    const text = JSON.stringify({ ...this.get(), ...changes });
+    // biome-ignore lint/suspicious/noDocumentCookie: the other way does not exist on plain http.
+    document.cookie = `${this.cookie}=${encodeURIComponent(text)}; path=/; max-age=${COOKIE_SECONDS}; samesite=strict`;
     try {
-      localStorage.setItem(this.key, JSON.stringify({ ...this.get(), ...changes }));
+      localStorage.setItem(this.key, text);
     } catch {
-      // Without it nothing can be noticed, but everything else works.
+      // The cookie is enough.
     }
+  }
+
+  private readonly inStorage = () => localStorage.getItem(this.key);
+
+  private readonly inCookie = () => {
+    const pairs = document.cookie.split("; ").map((pair) => pair.split("="));
+    return decodeURIComponent(pairs.find(([name]) => name === this.cookie)?.[1] ?? "");
+  };
+
+  /** Pages on other ports of the same computer share the cookies. */
+  private get cookie(): string {
+    return `${this.key}.${location.port}`;
+  }
+}
+
+function read(from: () => string | null): Partial<Kept> {
+  try {
+    return JSON.parse(from() || "{}");
+  } catch {
+    return {}; // Without it nothing can be noticed, but everything else works.
   }
 }
 
