@@ -47,7 +47,7 @@ test("either side can pause a direct transfer", async ({ phone, otherPhone, scra
 
   const download = await otherPhone.download(received.getByRole("button", { name: "Resume" }));
   expect(await hashFile(download.path)).toBe(await hashFile(film));
-  await expect(sent).toContainText("Ravi’s phone has it");
+  await expect(sent).toContainText("Everything arrived at Ravi’s phone");
 });
 
 test("a direct transfer goes on by itself after the receiver was offline", async ({
@@ -69,7 +69,7 @@ test("a direct transfer goes on by itself after the receiver was offline", async
   await otherPhone.goOnline();
 
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
-  await expect(phone.transfer(FILM)).toContainText("Ravi’s phone has it");
+  await expect(phone.transfer(FILM)).toContainText("Everything arrived at Ravi’s phone");
   // What is stored on the phone is not sent again.
   expect((await phone.sentDirectly()) - before).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
 });
@@ -123,7 +123,7 @@ test("a sender who reloaded the page is told how to go on", async ({
   await phone.chooseFiles(film, "Choose the same files"); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
-  await expect(sent).toContainText("Ravi’s phone has it");
+  await expect(sent).toContainText("Everything arrived at Ravi’s phone");
   expect(await phone.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
 
   await phone.page.reload();
@@ -228,7 +228,7 @@ test("a device that comes back while the computer is away can be chosen by hand"
   await phone.chooseFiles(film);
   await maria.accept(FILM);
   await expect(sent).toHaveCount(1);
-  await expect(sent).toContainText("Maria has it");
+  await expect(sent).toContainText("Everything arrived at Maria");
   await phone.page.unroute("**/api/state");
   await expect(phone.page.getByText(/Can’t reach/)).toHaveCount(0);
   await expect(sent).toHaveCount(1);
@@ -268,7 +268,7 @@ test("without a computer that knows the devices, the person says who goes on rec
   await from.chooseFiles(film); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
-  await expect(sent).toContainText("Ravi’s phone has it");
+  await expect(sent).toContainText("Everything arrived at Ravi’s phone");
   expect(await from.sentDirectly()).toBeLessThan(SIZE - ARRIVED + OVERHEAD);
 });
 
@@ -292,6 +292,6 @@ test("a direct transfer goes on in the list after the sender connected again", a
   await expect(sent).toHaveCount(1);
   await expect(sent.getByRole("button", { name: "Cancel" })).toBeVisible();
   await phone.letDirectGoOn();
-  await expect(sent).toContainText("Ravi’s phone has it", { timeout: 60_000 });
+  await expect(sent).toContainText("Everything arrived at Ravi’s phone", { timeout: 60_000 });
   await expect(sent).toHaveCount(1);
 });
