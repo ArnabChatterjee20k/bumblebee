@@ -61,12 +61,14 @@ interface SavedFolder {
   place: string;
 }
 
+/** A file is made right after it was noted. Leaves room for a clock or disk that is a bit off. */
+const MADE_WITHIN = 10_000;
+
 /** Saves files into a folder the user chose, under names that were free. */
 export class FolderSaver {
   private readonly names = new FreeNames();
   /** By the wished path. The place is the real one, with a slash at the end. */
   private readonly folders = new Map<string, SavedFolder>();
-  private last: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly root: FileSystemDirectoryHandle) {}
 
@@ -75,52 +77,76 @@ export class FolderSaver {
    * it from a file of the same name and size in another folder.
    */
   async has({ path, size, modified }: SavedPlace): Promise<boolean> {
-    try {
-      const { folder, name } = await this.find(path);
-      const handle = await folder.getFileHandle(name);
-      const file = await handle.getFile();
-      return file.size === size && file.lastModified === modified;
-    } catch {
-      return false;
+    const file = await this.read(path);
+    return file?.size === size && file.lastModified === modified;
+  }
+
+  /** Where the file is, if it has exactly this content. */
+  async whole(path: string, pieces: Blob[]): Promise<SavedPlace | null> {
+    const file = await this.read(path);
+    if (file?.size !== sizeOf(pieces)) return null;
+    let start = 0;
+    for (const piece of pieces) {
+      const part = file.slice(start, start + piece.size);
+      // It can't be read when someone changes it now.
+      if (!(await sameBytes(part, piece).catch(() => false))) return null;
+      start += piece.size;
     }
+    return { path, size: file.size, modified: file.lastModified };
   }
 
-  /** Deletes the file if it is still as empty as it was when its name was taken. */
-  async removeEmpty(place: SavedPlace): Promise<void> {
-    if (place.size > 0 || !(await this.has(place))) return;
-    const { folder, name } = await this.find(place.path);
-    await folder.removeEntry(name);
+  /** Deletes the file if it is empty and was made when its name was noted. */
+  removeEmpty({ path, modified }: SavedPlace): Promise<void> {
+    return oneAtATime(async () => {
+      const file = await this.read(path);
+      if (file?.size !== 0 || Math.abs(file.lastModified - modified) > MADE_WITHIN) return;
+      const { folder, name } = await this.find(path);
+      await folder.removeEntry(name).catch(() => {}); // refused while another page writes it
+    });
   }
 
-  /** The file has its name before it has its content. `onEmpty` is called in between. */
+  /** The file has its name before it has its content. `note` is called before it is there. */
   async save(
     path: string,
     pieces: Blob[],
-    onEmpty: (place: SavedPlace) => Promise<void>,
+    note: (place: SavedPlace) => Promise<void>,
   ): Promise<SavedPlace> {
     const cleaned = cleanPath(path);
     const slash = cleaned.lastIndexOf("/");
-    // One at a time, so two files cannot find the same name free.
-    const created = this.last.then(async () => {
+    const { place, folder, file } = await oneAtATime(async () => {
       const parent = await this.folder(cleaned.slice(0, Math.max(0, slash)));
-      return { place: parent.place, ...(await this.createFile(parent.handle, cleaned)) };
+      let name: string;
+      let place: string;
+      do {
+        name = await this.freeName(parent.handle, cleaned);
+        place = parent.place + name;
+        await note({ path: place, size: 0, modified: Date.now() });
+        // Another program may have taken it while it was noted.
+      } while (await exists(parent.handle, name));
+      const file = await parent.handle.getFileHandle(name, { create: true });
+      return { place, folder: parent.handle, file };
     });
-    this.last = created.catch(() => {});
-    const { place, folder, file } = await created;
     let writable: FileSystemWritableFileStream | undefined;
     try {
-      const { lastModified: taken } = await file.getFile();
-      await onEmpty({ path: place + file.name, size: 0, modified: taken });
       writable = await file.createWritable();
       for (const piece of pieces) await writable.write(piece);
       await writable.close();
       const { size, lastModified } = await file.getFile();
       if (size !== sizeOf(pieces)) throw new Error(`“${path}” could not be saved completely.`);
-      return { path: place + file.name, size, modified: lastModified };
+      return { path: place, size, modified: lastModified };
     } catch (error) {
       await writable?.abort().catch(() => {}); // or the browser keeps the file locked
       await folder.removeEntry(file.name).catch(() => {});
       throw error;
+    }
+  }
+
+  private async read(path: string): Promise<File | null> {
+    try {
+      const { folder, name } = await this.find(path);
+      return await (await folder.getFileHandle(name)).getFile();
+    } catch {
+      return null;
     }
   }
 
@@ -132,7 +158,7 @@ export class FolderSaver {
     return { folder, name };
   }
 
-  private async createFile(folder: FileSystemDirectoryHandle, path: string) {
+  private async freeName(folder: FileSystemDirectoryHandle, path: string): Promise<string> {
     while (true) {
       const free = this.names.take(path);
       let name = free.slice(free.lastIndexOf("/") + 1);
@@ -142,7 +168,7 @@ export class FolderSaver {
         name = `${name}_`;
         taken = await exists(folder, name);
       }
-      if (!taken) return { folder, file: await folder.getFileHandle(name, { create: true }) };
+      if (!taken) return name;
     }
   }
 
@@ -168,6 +194,12 @@ export class FolderSaver {
   }
 }
 
+async function sameBytes(one: Blob, other: Blob): Promise<boolean> {
+  const [left, right] = await Promise.all([one.arrayBuffer(), other.arrayBuffer()]);
+  const bytes = new Uint8Array(right);
+  return new Uint8Array(left).every((byte, at) => byte === bytes[at]);
+}
+
 async function exists(
   folder: FileSystemDirectoryHandle,
   name: string,
@@ -184,6 +216,24 @@ async function exists(
   }
 }
 
+/** Only for a page that hangs: a closed one gives its lock back. */
+const LONGEST_WAIT = 60_000;
+let last: Promise<unknown> = Promise.resolve();
+
+/**
+ * For all transfers in all tabs, so two files never find the same name free: the browser would hand
+ * out the same file twice, and one would replace the other.
+ */
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) {
+    const done = last.then(work);
+    last = done.catch(() => {});
+    return done;
+  }
+  const signal = AbortSignal.timeout?.(LONGEST_WAIT); // Chrome has it since version 103
+  return navigator.locks.request("bumblebee-naming", { signal }, work);
+}
+
 /** Every page that can choose a folder has locks. They end when the page is closed. */
 const lockOf = (transfer: string) => `bumblebee-saving-${transfer}`;
 
@@ -194,17 +244,25 @@ export function whileSaving(transfer: string, save: () => Promise<void>): Promis
 }
 
 /**
- * Deletes empty files that a page left in this folder when it was closed while saving. Does nothing
- * while any page still saves this transfer, because its file could be finished in this moment.
+ * Looks after the files that a page was saving in this folder when it was closed: whole ones count
+ * as saved, empty ones are deleted, and anything else is not ours any more. Does nothing while any
+ * page still saves this transfer, because its file could be finished in this moment.
  */
-export async function removeUnfinished(
+export async function settleUnfinished(
   store: Store,
   id: string,
+  owner: string,
   folder: FolderSaver,
 ): Promise<void> {
   await navigator.locks?.request(lockOf(id), { ifAvailable: true }, async (lock) => {
     if (!lock) return;
-    for (const place of await store.unfinished(id)) await folder.removeEmpty(place);
+    for (const { file, ...noted } of await store.unfinished(id)) {
+      const pieces = await store.pieces(id, file);
+      // Without pieces there is nothing to compare with.
+      const place = pieces.length > 0 && (await folder.whole(noted.path, pieces));
+      if (place) await store.markSaved(id, { file, ...place }, owner);
+      else await folder.removeEmpty(noted);
+    }
   });
 }
 

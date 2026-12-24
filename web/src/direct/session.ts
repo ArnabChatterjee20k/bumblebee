@@ -167,6 +167,8 @@ function explain(error: unknown): string {
       return "This device is out of space. Free some up and send the same files again.";
     case "NotAllowedError":
       return "The browser no longer allows saving to that folder. Send the same files again to continue.";
+    case "TimeoutError":
+      return "Another bumblebee tab hangs while it saves files. Close it and send the same files again.";
     case "NotReadableError":
       return new StorageError().message;
     default:
