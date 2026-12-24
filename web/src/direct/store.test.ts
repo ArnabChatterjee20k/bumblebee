@@ -5,7 +5,10 @@ import { StorageError, Store } from "./store";
 let databases = 0;
 const newStore = () => new Store(`store${++databases}`);
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 test("one failed start of the storage is not for ever, and is told in plain words", async () => {
   const store = newStore();
@@ -16,6 +19,8 @@ test("one failed start of the storage is not for ever, and is told in plain word
     queueMicrotask(() => request.onerror?.(new Event("error")));
     return request;
   });
+  const createElement = () => ({ contentWindow: { indexedDB } });
+  vi.stubGlobal("document", { createElement, body: { append: () => {} } });
   await expect(store.rooms()).rejects.toThrow(/can’t store anything/);
   expect(await store.rooms()).toEqual([]);
 });

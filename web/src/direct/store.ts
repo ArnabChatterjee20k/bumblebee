@@ -64,7 +64,8 @@ export class StorageError extends Error {
   }
 }
 
-const isFull = (error: unknown) => error instanceof Error && error.name === "QuotaExceededError";
+/** Errors from a frame are not of this page's `Error`. */
+const isFull = (error: unknown) => (error as Error | null)?.name === "QuotaExceededError";
 
 /**
  * What direct mode remembers in IndexedDB. A chunk's presence is the record that it arrived, so
@@ -72,8 +73,13 @@ const isFull = (error: unknown) => error instanceof Error && error.name === "Quo
  */
 export class Store {
   private database: Promise<IDBDatabase> | null = null;
+  private isCutOff = false;
+  private frame: HTMLIFrameElement | null = null;
 
-  constructor(private readonly name = "bumblebee-direct") {}
+  /** The browser closed the database by itself, and may have deleted it. */
+  onClosed = () => {};
+
+  constructor(readonly name = "bumblebee-direct") {}
 
   async setting(key: string): Promise<string | null> {
     return (await this.read<string | undefined>("settings", (s) => s.get(key))) ?? null;
@@ -234,7 +240,7 @@ export class Store {
 
   private open(): Promise<IDBDatabase> {
     this.database ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open(this.name, 1);
+      const request = this.factory().open(this.name, 1);
       request.onupgradeneeded = () => {
         const database = request.result;
         database.createObjectStore("settings");
@@ -244,12 +250,36 @@ export class Store {
         database.createObjectStore("chunks"); // [transfer, file, chunk]
       };
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onerror = () => {
+        this.isCutOff = request.error?.name === "UnknownError";
+        reject(request.error);
+      };
     });
     const opening = this.database;
-    // So the next one tries again.
-    opening.catch(() => this.forgetDatabase(opening));
+    opening.then(
+      (database) => {
+        database.onclose = () => {
+          this.forgetDatabase(opening);
+          this.onClosed();
+        };
+      },
+      () => this.forgetDatabase(opening), // so the next one tries again
+    );
     return opening;
+  }
+
+  /**
+   * After the disk was full, Chrome 159 refuses this page the storage until it is reloaded, even
+   * when there is room again. A new frame in the page is let in, unless the disk is still full.
+   */
+  private factory(): IDBFactory {
+    if (this.isCutOff) {
+      this.frame?.remove();
+      this.frame = document.createElement("iframe");
+      this.frame.hidden = true;
+      document.body.append(this.frame);
+    }
+    return this.frame?.contentWindow?.indexedDB ?? indexedDB;
   }
 
   private forgetDatabase(opened: Promise<IDBDatabase>): void {
@@ -307,7 +337,8 @@ export class Store {
         change((name) => transaction.objectStore(name));
       });
     } catch (error) {
-      throw isFull(error) ? error : new StorageError(error);
+      if (!isFull(error)) throw new StorageError(error);
+      throw new DOMException("The disk is full.", "QuotaExceededError");
     }
   }
 }
