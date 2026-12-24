@@ -587,11 +587,10 @@ test("what is gone is told, and what is left still works, while nothing can be w
 });
 
 /** As with a disk that has no byte free after the browser deleted the database. */
-const openNothing = () =>
+const openNothing = (error = "QuotaExceededError") =>
   vi.spyOn(indexedDB, "open").mockImplementation(() => {
-    const message = "Encountered full disk while opening backing store for indexedDB.open.";
     const request = {
-      error: new DOMException(message, "QuotaExceededError"),
+      error: new DOMException("Encountered full disk while opening backing store", error),
     } as unknown as IDBOpenDBRequest;
     queueMicrotask(() => request.onerror?.(new Event("error")));
     return request;
@@ -618,6 +617,37 @@ test("says at once that nothing can be read, takes no files meanwhile, and recov
   expect(reloaded.device.state.lost).toBeNull();
   await phone.device.send(tabletId(), [file("b", 5)]);
   await eventually(() => phone.is("pinNeeded"));
+});
+
+test("reads again without a reload when only new frames are let in", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  tablet.device.stop();
+  let isFull = true;
+  const real = indexedDB;
+  const frames: { indexedDB: IDBFactory }[] = [];
+  Object.assign(document, {
+    body: { append: () => {} },
+    createElement: () => {
+      // One that was made while the disk was full stays cut off too.
+      const contentWindow = { indexedDB: isFull ? indexedDB : real };
+      frames.push(contentWindow);
+      return { contentWindow, remove: () => {} };
+    },
+  });
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  openNothing("UnknownError");
+
+  const cutOff = start("Tablet", new Store(tablet.store.name));
+  await eventually(() => expect(cutOff.device.state.warning).toMatch(/can’t read/));
+  isFull = false;
+  document.dispatchEvent(new Event("visibilitychange")); // the person comes back to the page
+  await vi.waitFor(() => expect(cutOff.device.state.warning).toBeNull(), 900);
+  await eventually(() => expect(phone.device.state.peers[0]?.name).toBe("Tablet"));
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => cutOff.is("waiting"));
+  await cutOff.device.accept(cutOff.first().id);
+  await eventually(() => phone.is("done"));
+  expect(frames.at(-1)?.indexedDB).toBe(real);
 });
 
 test("says what is gone when only the cookie is left", async () => {
