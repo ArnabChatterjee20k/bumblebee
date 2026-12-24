@@ -45,10 +45,12 @@ another; see [below](#handing-files-to-a-running-server).
 
 `Device` = `{"id", "name", "owner": bool, "online": bool}`. Online: seen in the last 10 seconds, or sending something.
 `Recipient` = `{"kind": "computer"}` | `{"kind": "everyone"}` | `{"kind": "device", "id": "..."}`.
-`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created", "sending": bool}`.
+`Transfer` = `{"id", "sender": deviceId|null, "recipient", "label", "files", "size", "received", "complete": bool, "problems", "savedAs": string|null, "created", "sending": bool, "downloadedBy"?: [deviceId]}`.
 `savedAs` is the name in the save folder of the one file or folder sent to the computer, once it is there: "holiday (1)" when that name
 was taken. Null when several files or folders were sent at once; then see the list of files.
 `sending`: something of it arrived in the last 5 seconds. Otherwise an unfinished transfer is paused, or its sender is gone.
+`downloadedBy`: the other devices that have all files, from the zip or one by one. Only the sender gets it. The server keeps this
+in memory, so after a restart the list is empty again; a page must not read an empty list as "nobody has it".
 `sender: null` means this computer offered it.
 `complete` means there is nothing more to send. `problems` counts the files that arrived but could not be saved in the save folder;
 `GET …/files` says which and why. The other files are saved.

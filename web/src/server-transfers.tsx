@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { afterDownload, keepHint, rightAnswer } from "./device-name";
 import type { OutgoingFile } from "./direct";
+import { downloadedText } from "./downloaded-by";
 import { howChosen } from "./files";
 import { formatFiles, formatSize } from "./format";
 import { type Gone, goneText } from "./gone";
@@ -52,11 +53,13 @@ export function uploadStatus(upload: Upload, state: ServerState, saveDir: string
       return `${upload.message} Sending goes on by itself.`;
     case "paused":
       return "Paused";
-    case "done":
+    case "done": {
+      const transfer = upload.transfer && latest(upload.transfer, state);
       return (
-        (upload.transfer && unsavedText(latest(upload.transfer, state), state, saveDir)) ??
+        (transfer && (unsavedText(transfer, state, saveDir) ?? downloadedText(transfer, state))) ??
         sentText(upload.recipient, state, saveDir)
       );
+    }
     case "cancelled":
       return upload.message ?? "Cancelled";
     case "failed":
@@ -167,7 +170,12 @@ function SentCard({ transfer, session, state, saveDir }: CardProps) {
       who={`To ${recipientName(transfer.recipient, state)}`}
       files={transfer.files}
       size={transfer.size}
-      status={problem ?? unsaved ?? sentText(transfer.recipient, state, saveDir)}
+      status={
+        problem ??
+        unsaved ??
+        downloadedText(transfer, state) ??
+        sentText(transfer.recipient, state, saveDir)
+      }
       problem={(problem ?? unsaved) !== null}
       progress={null}
     >

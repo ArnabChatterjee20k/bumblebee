@@ -62,6 +62,46 @@ async fn it_says_what_devices_send_and_download() {
     assert_eq!(server.next_line(), "tablet downloaded film and 1 more");
 }
 
+#[tokio::test]
+async fn a_sender_learns_who_has_the_files() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let tablet = server.device("tablet").await;
+    let laptop = server.device("laptop").await;
+    for name in ["phone", "tablet", "laptop"] {
+        assert_eq!(server.next_line(), format!("{name} connected"));
+    }
+    let files: &[(&str, &[u8])] = &[("a", b"one"), ("b", b"two")];
+    let id = phone.send(everyone(), files).await;
+    server.next_line();
+    let has_it =
+        async |device: &Device| device.state().await["transfers"][0]["downloadedBy"].take();
+    assert_eq!(has_it(&phone).await, json!([]));
+
+    // One file after the other is as good as all in one, but only once all are there.
+    download(&tablet, &format!("/api/transfers/{id}/files/0"), None).await;
+    assert_eq!(server.next_line(), "tablet downloaded a");
+    download(&tablet, &format!("/api/transfers/{id}/files/0"), None).await;
+    assert_eq!(server.next_line(), "tablet downloaded a");
+    assert_eq!(has_it(&phone).await, json!([]));
+    download(&tablet, &format!("/api/transfers/{id}/files/1"), None).await;
+    assert_eq!(server.next_line(), "tablet downloaded b");
+    assert_eq!(has_it(&phone).await, json!([tablet.id]));
+
+    download(&laptop, &format!("/api/transfers/{id}/zip"), None).await;
+    assert_eq!(server.next_line(), "laptop downloaded a and 1 more");
+    let mut both = [&tablet.id, &laptop.id];
+    both.sort();
+    assert_eq!(has_it(&phone).await, json!(both));
+    // It is nobody else's business.
+    assert_eq!(has_it(&laptop).await, json!(null));
+
+    let owner = server.owner().await;
+    owner.delete(&format!("/api/devices/{}", tablet.id)).await;
+    assert_eq!(has_it(&phone).await, json!([laptop.id]));
+}
+
 /// A device, and its cookie for requests written by hand.
 async fn tablet(server: &Server) -> (Device, String) {
     let tablet = server.stranger();

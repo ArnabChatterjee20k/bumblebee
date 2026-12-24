@@ -103,6 +103,23 @@ test("the computer sends one file and a folder to a phone", async ({ pc, phone, 
   expect(await hashFile(one.path)).toBe(await hashFile(join(trip, "day 1/sunrise.jpg")));
 });
 
+test("the sender reads that the other phone has the files", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, { "beach.jpg": 1000, "day 2/boat.mp4": 1000 });
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFolder(trip);
+  const sent = phone.transfer("Goa trip");
+  await expect(sent).toContainText(`${otherPhone.name} can download it now, or later.`);
+  await otherPhone.download(otherPhone.page.getByRole("link", { name: "Download all (.zip)" }));
+  await expect(sent).toContainText(`Sent. ${otherPhone.name} has downloaded it.`);
+  await phone.page.reload();
+  await expect(sent).toContainText(`${otherPhone.name} has downloaded it.`);
+});
+
 test("sender and owner see which file could not be saved, and when it worked later", async ({
   pc,
   phone,
