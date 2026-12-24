@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Direct, OutgoingFile } from "./direct";
 import { directActive } from "./direct-transfers";
 import { howChosen } from "./files";
-import type { Target } from "./targets";
+import { lastingKey, type Target } from "./targets";
 
 /** What this tab was sending directly, so that it can say how to go on after a reload. */
 export interface UnfinishedSend {
@@ -64,7 +64,7 @@ export function useDirectSends(direct: Direct, targets: Target[]) {
     const { id, peer, label, size } = transfer;
     const unfinished: UnfinishedSend = {
       ...{ id, to: peer.name, label, size },
-      key: target?.recipient ? target.key : undefined,
+      key: target && lastingKey(target),
       files: files.length,
       chosenAs: howChosen(files),
     };

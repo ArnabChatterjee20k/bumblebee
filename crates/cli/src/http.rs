@@ -19,6 +19,7 @@ use axum::extract::{
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
@@ -32,10 +33,11 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 
+use crate::arriving::{Arriving, LastPiece};
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
 use crate::download::{Coverage, Download};
-use crate::error::ApiError;
+use crate::error::{ApiError, Trouble};
 use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
 use crate::zip::{Zip, ZipReader};
@@ -44,9 +46,13 @@ use crate::{network, reachable, web};
 const ONLINE: Duration = Duration::from_secs(10);
 /// How often to look for what another bumblebee on this computer changed.
 const LOOK_AT_OTHERS: Duration = Duration::from_secs(5);
+/// How often to look whether the save folder is still there.
+const LOOK_FOR_FOLDER: Duration = Duration::from_secs(3);
 /// An upload that got nothing for this long is not waited for. A locked phone may still go on.
 const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
+/// For everything else. The longest that a page sends is a name, a PIN and the secret of a link.
+const MAX_SMALL_BODY: usize = 16 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
 /// How long to wait before trying to save files again that could not be saved. It doubles each
@@ -146,6 +152,7 @@ pub struct Server {
     wrong_pins: Attempts,
     reachable_questions: Attempts,
     last_seen: Mutex<HashMap<String, Instant>>,
+    arriving: Arriving,
     /// When each upload began or last got something, in this run.
     last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
@@ -157,6 +164,8 @@ pub struct Server {
     /// Transfers that arrived during this run. Each is announced once.
     arrived: Mutex<HashSet<String>>,
     events: broadcast::Sender<Event>,
+    /// The last trouble that was announced.
+    told: Mutex<Option<(Instant, String)>>,
     introductions: Arc<Introductions>,
 }
 
@@ -172,6 +181,21 @@ type Result<T, E = ApiError> = std::result::Result<T, E>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Who asks. It comes from one look at the PIN, which may change at any moment.
+struct Caller {
+    pin: Option<String>,
+    join: String,
+    known: Option<Device>,
+    /// Otherwise it has to enter the PIN first, also when it is known.
+    connected: bool,
+}
+
+/// Whether a known device may do anything. One that connected without a PIN may not while there
+/// is one.
+fn counts(device: &Device, pin: Option<&str>) -> bool {
+    !device.without_pin || pin.is_none()
 }
 
 impl Server {
@@ -199,16 +223,21 @@ impl Server {
             wrong_pins: Attempts::new(5, 30),
             reachable_questions: Attempts::new(10, 30),
             last_seen: Mutex::default(),
+            arriving: Arriving::default(),
             last_received: Mutex::default(),
             zips: Mutex::default(),
             downloads: Mutex::default(),
             running: Arc::default(),
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
+            told: Mutex::default(),
             introductions: Introductions::new(true),
         });
         tokio::spawn(follow_others(Arc::downgrade(&server)));
         tokio::spawn(retry_problems(Arc::downgrade(&server)));
+        let watched = Arc::downgrade(&server);
+        // A drive on the network can keep whoever looks at it waiting.
+        std::thread::spawn(move || watch_save_folder(&watched));
         Ok(server)
     }
 
@@ -232,6 +261,17 @@ impl Server {
         for id in self.computer.removed(known)? {
             self.introductions.remove_device(&id);
             self.store.forget_device(&id)?;
+        }
+        self.leave_out_those_without_pin()
+    }
+
+    /// Ends the introductions that were open when the PIN was turned on.
+    fn leave_out_those_without_pin(&self) -> bumblebee_core::Result<()> {
+        let (pin, _) = self.access()?;
+        for device in self.computer.devices()? {
+            if !counts(&device, pin.as_deref()) {
+                self.introductions.remove_device(&device.id);
+            }
         }
         Ok(())
     }
@@ -270,6 +310,20 @@ impl Server {
     fn announce(&self, event: Event) {
         // Nobody may be listening.
         let _ = self.events.send(event);
+    }
+
+    /// Says in the terminal what has to be fixed here, but not again and again while devices keep
+    /// trying, or a drive comes and goes. False when it was said a moment ago.
+    fn tell(&self, trouble: &str) -> bool {
+        let mut told = lock(&self.told);
+        let known = told
+            .as_ref()
+            .is_some_and(|(at, known)| known == trouble && at.elapsed() < Duration::from_secs(60));
+        if !known {
+            self.announce(Event::Trouble(trouble.to_string()));
+            *told = Some((Instant::now(), trouble.to_string()));
+        }
+        !known
     }
 
     /// Offers files for another run of bumblebee.
@@ -341,9 +395,13 @@ impl Server {
 
     fn remove_transfer(&self, id: &str) -> bumblebee_core::Result<()> {
         self.store.remove_transfer(id)?;
+        self.forget_progress(id);
+        Ok(())
+    }
+
+    fn forget_progress(&self, id: &str) {
         lock(&self.zips).remove(id);
         lock(&self.last_received).remove(id);
-        Ok(())
     }
 
     /// Announces a transfer when all of it is there.
@@ -456,6 +514,8 @@ impl Server {
             .route("/api/devices/{id}", delete(remove_device))
             .route("/api/introduce", get(introduce_paired))
             .route("/api/reachable", post(reachable))
+            .layer(DefaultBodyLimit::max(MAX_SMALL_BODY))
+            .layer(middleware::from_fn_with_state(self.clone(), tell_trouble))
             .with_state(self);
         with_web_app(api.layer(host_check))
     }
@@ -466,34 +526,66 @@ impl Server {
         work: impl FnOnce(&Arc<Self>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let server = self.clone();
-        tokio::task::spawn_blocking(move || work(&server))
+        let work = move || {
+            server.store.reopen_if_replaced()?;
+            work(&server)
+        };
+        tokio::task::spawn_blocking(work)
             .await
             .unwrap_or_else(|panic| Err(std::io::Error::other(panic).into()))
     }
 
     async fn device(self: &Arc<Self>, headers: &HeaderMap) -> Result<Option<Device>> {
-        let sessions = auth::sessions_of(headers, &self.session_cookies, self.options.tls);
-        let device = self
-            .run(move |server| {
-                for session in sessions {
-                    if let Some(device) = server.computer.device_by_session(&session)? {
-                        return Ok(Some(device));
-                    }
-                }
-                Ok(None)
-            })
-            .await?;
+        let caller = self.caller(headers).await?;
+        let device = caller.known.filter(|_| caller.connected);
         if let Some(device) = &device {
             lock(&self.last_seen).insert(device.id.clone(), Instant::now());
         }
         Ok(device)
     }
 
+    async fn caller(self: &Arc<Self>, headers: &HeaderMap) -> Result<Caller> {
+        let sessions = auth::sessions_of(headers, &self.session_cookies, self.options.tls);
+        self.run(move |server| {
+            let (pin, join) = server.access()?;
+            let mut known = None;
+            for session in sessions {
+                let Some(device) = server.computer.device_by_session(&session)? else {
+                    continue;
+                };
+                if counts(&device, pin.as_deref()) {
+                    return Ok(Caller {
+                        pin,
+                        join,
+                        known: Some(device),
+                        connected: true,
+                    });
+                }
+                known.get_or_insert(device);
+            }
+            Ok(Caller {
+                pin,
+                join,
+                known,
+                connected: false,
+            })
+        })
+        .await
+    }
+
     fn describe(&self, device: Device) -> DeviceInfo {
         let online = lock(&self.last_seen)
             .get(&device.id)
-            .is_some_and(|at| at.elapsed() < ONLINE);
+            .is_some_and(|at| at.elapsed() < ONLINE)
+            || self.arriving.is_sending_anything(&device.id);
         DeviceInfo { device, online }
+    }
+
+    fn describe_transfer(&self, transfer: Transfer) -> TransferInfo {
+        let sender = transfer.sender.as_deref();
+        let sending = !transfer.complete
+            && sender.is_some_and(|sender| self.arriving.is_sending(sender, &transfer.id));
+        TransferInfo { transfer, sending }
     }
 
     /// Why nothing can be saved right now, for the owner, who may know the path and can fix it.
@@ -502,6 +594,9 @@ impl Server {
         match self.store.save_problem()? {
             Error::SaveFolderMissing(_) => Some(format!(
                 "Can’t reach the save folder {folder}. If it is on a drive, connect it again."
+            )),
+            Error::DiskFull => Some(format!(
+                "The disk with the save folder {folder} is full. Free some space."
             )),
             _ => Some(format!(
                 "Can’t save into {folder}. Allow bumblebee to write to it."
@@ -516,6 +611,22 @@ impl Server {
             return Err(ApiError::NOT_FOUND);
         }
         Ok(transfer)
+    }
+
+    /// Stores a part of a transfer.
+    fn receive(&self, me: &Device, id: &str, body: &Body) -> Result<()> {
+        let transfer = self.visible(me, id)?;
+        if !is_sender(me, &transfer) {
+            return Err(ApiError::Forbidden("Only the sender can add to this."));
+        }
+        let _running = self.running.clone();
+        self.store.receive(id, &chunk::decode(&body.0)?)?;
+        lock(&self.last_received).insert(id.to_string(), Instant::now());
+        if !transfer.complete {
+            // It has been stored, whatever goes wrong with telling about it.
+            let _ = self.announce_arrival(me, id);
+        }
+        Ok(())
     }
 
     /// The transfer, if this device may read its files. What was sent to this computer is in the
@@ -557,6 +668,21 @@ async fn follow_others(server: Weak<Server>) {
     }
 }
 
+/// Notices also while nobody sends that the save folder is gone, say with its drive.
+fn watch_save_folder(server: &Weak<Server>) {
+    let mut said = false;
+    loop {
+        std::thread::sleep(LOOK_FOR_FOLDER);
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        said = match server.store.look_for_folder() {
+            Some(problem) => said || server.tell(&problem.to_string()),
+            None => false,
+        };
+    }
+}
+
 /// The reason why a file could not be saved may be gone after a moment.
 async fn retry_problems(server: Weak<Server>) {
     let (mut wait, mut before) = (FIRST_RETRY, 0);
@@ -593,7 +719,7 @@ pub fn introducer_routes(trust_proxy: bool) -> Router {
         };
         introductions.connect(upgrade, address, None)
     };
-    let info = async || Json(info("introducer", "bumblebee", false));
+    let info = async || Json(info("introducer", "bumblebee", false, None));
     with_web_app(
         Router::new()
             .route("/api/info", get(info))
@@ -611,6 +737,15 @@ fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     bare.parse().ok().or_else(with_port)
 }
 
+/// As an event, because a terminal may keep whoever writes to it waiting.
+async fn tell_trouble(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    if let Some(Trouble(trouble)) = response.extensions().get() {
+        server.tell(trouble);
+    }
+    response
+}
+
 fn with_web_app(api: Router) -> Router {
     api.route("/api/{*path}", get(async || ApiError::NOT_FOUND))
         .fallback(get(web::app))
@@ -618,12 +753,13 @@ fn with_web_app(api: Router) -> Router {
         .layer(middleware::from_fn(web::add_security_headers))
 }
 
-fn info(mode: &str, name: &str, pin_required: bool) -> Value {
+fn info(mode: &str, name: &str, pin_required: bool, known_as: Option<String>) -> Value {
     json!({
         "mode": mode,
         "name": name,
         "version": env!("CARGO_PKG_VERSION"),
         "pinRequired": pin_required,
+        "knownAs": known_as,
     })
 }
 
@@ -634,11 +770,22 @@ struct DeviceInfo {
     online: bool,
 }
 
-fn may_see(device: &Device, transfer: &Transfer) -> bool {
+#[derive(Serialize)]
+struct TransferInfo {
+    #[serde(flatten)]
+    transfer: Transfer,
+    sending: bool,
+}
+
+fn is_sender(device: &Device, transfer: &Transfer) -> bool {
     transfer.sender.as_deref() == Some(&device.id)
+}
+
+fn may_see(device: &Device, transfer: &Transfer) -> bool {
+    (is_sender(device, transfer) && !transfer.off_sender_list)
         || match &transfer.recipient {
             Recipient::Everyone => true,
-            Recipient::Computer => device.owner,
+            Recipient::Computer => device.owner && !transfer.off_owner_list,
             Recipient::Device(id) => *id == device.id,
         }
 }
@@ -652,6 +799,29 @@ impl FromRequestParts<Arc<Server>> for Paired {
     async fn from_request_parts(parts: &mut Parts, server: &Arc<Server>) -> Result<Self> {
         let device = server.device(&parts.headers).await?;
         device.map(Paired).ok_or(ApiError::Unauthorized)
+    }
+}
+
+/// A device that sends a part of a transfer. `Body` notes every piece of it, because a part can
+/// take minutes on slow Wi-Fi.
+struct SendingPart {
+    me: Device,
+    id: String,
+}
+
+impl FromRequestParts<Arc<Server>> for SendingPart {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        server: &Arc<Server>,
+    ) -> std::result::Result<Self, Response> {
+        let paired = Paired::from_request_parts(parts, server).await;
+        let Paired(me) = paired.map_err(IntoResponse::into_response)?;
+        let path = Path::<String>::from_request_parts(parts, server).await;
+        let Path(id) = path.map_err(IntoResponse::into_response)?;
+        parts.extensions.insert(server.arriving.begin(&me.id, &id));
+        Ok(Self { me, id })
     }
 }
 
@@ -681,10 +851,14 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     async fn from_request(request: Request, state: &S) -> Result<Self> {
         // On a time limit per piece, so a slow connection may take as long as it needs.
         let stopped = Arc::new(AtomicBool::new(false));
+        let last_piece = request.extensions().get::<LastPiece>().cloned();
         let request = request.map(|body| {
             let stopped = stopped.clone();
             let pieces = body.into_data_stream().timeout(*MAX_PAUSE);
             axum::body::Body::from_stream(pieces.map(move |piece| {
+                if let (Ok(_), Some(last_piece)) = (&piece, &last_piece) {
+                    last_piece.note();
+                }
                 piece.unwrap_or_else(|too_long| {
                     stopped.store(true, Ordering::Relaxed);
                     Err(axum::Error::new(too_long))
@@ -695,6 +869,9 @@ impl<S: Send + Sync> FromRequest<S> for Body {
             Ok(body) => Ok(Body(body)),
             // A phone that was asleep goes on by itself after this.
             Err(_) if stopped.load(Ordering::Relaxed) => Err(ApiError::TooSlow),
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::Invalid(
+                "That is too much for one request. Send less at once.".into(),
+            )),
             Err(e) => Err(ApiError::Invalid(format!(
                 "The request cannot be read: {}.",
                 e.body_text()
@@ -710,9 +887,12 @@ impl Body {
     }
 }
 
-async fn server_info(State(server): State<Arc<Server>>) -> Result<Json<Value>> {
-    let (pin, _) = server.run(|s| Ok(s.access()?)).await?;
-    Ok(Json(info("server", &server.options.name, pin.is_some())))
+async fn server_info(State(server): State<Arc<Server>>, headers: HeaderMap) -> Result<Json<Value>> {
+    let caller = server.caller(&headers).await?;
+    let waiting = caller.known.filter(|_| !caller.connected);
+    let known_as = waiting.map(|device| device.name);
+    let name = &server.options.name;
+    Ok(Json(info("server", name, caller.pin.is_some(), known_as)))
 }
 
 #[derive(Deserialize)]
@@ -729,7 +909,17 @@ async fn pair(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    let request: PairRequest = body.json()?;
+    let request = body.json()?;
+    let caller = server.caller(&headers).await?;
+    let_in(&server, caller, request, from.ip()).await
+}
+
+async fn let_in(
+    server: &Arc<Server>,
+    caller: Caller,
+    request: PairRequest,
+    from: IpAddr,
+) -> Result<Response> {
     let given = |given: &Option<String>, secret: &str| {
         given
             .as_deref()
@@ -737,18 +927,22 @@ async fn pair(
     };
     let owner = given(&request.owner, &server.owner_token);
 
-    if let Some(mut device) = server.device(&headers).await? {
+    if caller.connected
+        && let Some(mut device) = caller.known
+    {
         if owner && !device.owner {
             device.owner = true;
             let id = device.id.clone();
             server.run(move |s| Ok(s.computer.make_owner(&id)?)).await?;
         }
+        lock(&server.last_seen).insert(device.id.clone(), Instant::now());
         return Ok(Json(json!({"device": server.describe(device)})).into_response());
     }
 
-    let (pin, join) = server.run(|s| Ok(s.access()?)).await?;
+    let (pin, join) = (caller.pin, caller.join);
     // Links hold far too much randomness to guess, so only guesses at the PIN are counted, and
     // someone else's guessing never locks out a scanned QR code.
+    let without_pin = pin.is_none() && !owner;
     if let Some(pin) = pin
         && !owner
         && !given(&request.join, &join)
@@ -757,15 +951,38 @@ async fn pair(
             return Err(ApiError::WrongPin);
         }
         let right = || given(&request.pin, &pin).then_some(());
-        match server.wrong_pins.limit(from.ip(), right) {
+        match server.wrong_pins.limit(from, right) {
             Ok(Some(())) => {}
             Ok(None) => return Err(ApiError::WrongPin),
             Err(retry_after) => return Err(ApiError::TooManyAttempts { retry_after }),
         }
     }
 
+    // It connected when there was no PIN, and goes on as the device it was.
+    if let Some(mut device) = caller.known {
+        device.owner |= owner;
+        let id = device.id.clone();
+        device.name = server
+            .run(move |s| {
+                match owner {
+                    true => s.computer.make_owner(&id)?,
+                    false => s.computer.pin_entered(&id)?,
+                }
+                Ok(s.computer.rename_device(&id, &request.name)?)
+            })
+            .await?;
+        lock(&server.last_seen).insert(device.id.clone(), Instant::now());
+        server.announce(Event::Connected {
+            device: device.name.clone(),
+        });
+        return Ok(Json(json!({"device": server.describe(device)})).into_response());
+    }
+
     let (device, session) = server
-        .run(move |s| Ok(s.computer.add_device(&request.name, owner)?))
+        .run(move |s| {
+            let added = s.computer.add_device(&request.name, owner, without_pin)?;
+            Ok(added)
+        })
         .await?;
     lock(&server.last_seen).insert(device.id.clone(), Instant::now());
     server.announce(Event::Connected {
@@ -806,6 +1023,8 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 .collect();
             let mut transfers = s.store.transfers()?;
             transfers.retain(|transfer| may_see(&me, transfer));
+            let transfers = transfers.into_iter().map(|t| s.describe_transfer(t));
+            let transfers: Vec<_> = transfers.collect();
             let save_problem = match me.owner {
                 true => s.save_problem(),
                 false => None,
@@ -846,12 +1065,14 @@ async fn begin(
             let _running = s.running.clone();
             let transfer = s.store.begin(&me.id, &request.recipient, &request.files)?;
             let missing = s.store.missing(&transfer.id)?;
+            // The first part follows in a moment.
+            s.arriving.begin(&me.id, &transfer.id);
             lock(&s.last_received).insert(transfer.id.clone(), Instant::now());
             if transfer.complete {
                 let _ = s.announce_arrival(&me, &transfer.id);
             }
             Ok(Json(json!({
-                "transfer": transfer,
+                "transfer": s.describe_transfer(transfer),
                 "chunkSize": CHUNK_SIZE,
                 "missing": missing,
             })))
@@ -868,6 +1089,7 @@ async fn progress(
         .run(move |s| {
             let transfer = s.visible(&me, &id)?;
             let missing = s.store.missing(&id)?;
+            let transfer = s.describe_transfer(transfer);
             Ok(Json(json!({"transfer": transfer, "missing": missing})))
         })
         .await
@@ -875,23 +1097,24 @@ async fn progress(
 
 async fn receive(
     State(server): State<Arc<Server>>,
-    Paired(me): Paired,
-    Path(id): Path<String>,
+    part: SendingPart,
     body: Body,
 ) -> Result<StatusCode> {
     server
         .run(move |s| {
-            let transfer = s.visible(&me, &id)?;
-            if transfer.sender.as_deref() != Some(&me.id) {
-                return Err(ApiError::Forbidden("Only the sender can add to this."));
-            }
-            let _running = s.running.clone();
-            s.store.receive(&id, &chunk::decode(&body.0)?)?;
-            lock(&s.last_received).insert(id.clone(), Instant::now());
-            if !transfer.complete {
-                // It has been stored, whatever goes wrong with telling about it.
-                let _ = s.announce_arrival(&me, &id);
-            }
+            let SendingPart { me, id } = part;
+            s.receive(&me, &id, &body).or_else(|error| {
+                // It was let in when it began, and may have been removed since, with its transfers.
+                match s
+                    .computer
+                    .devices()?
+                    .iter()
+                    .any(|device| device.id == me.id)
+                {
+                    true => Err(error),
+                    false => Err(ApiError::Unauthorized),
+                }
+            })?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -906,13 +1129,23 @@ async fn remove_transfer(
         .run(move |s| {
             let transfer = s.store.transfer(&id)?;
             let allowed = me.owner
-                || transfer.sender.as_deref() == Some(&me.id)
+                || is_sender(&me, &transfer)
                 || transfer.recipient == Recipient::Device(me.id.clone());
             if !allowed {
                 return Err(match may_see(&me, &transfer) {
                     true => ApiError::Forbidden("Only the sender can remove this."),
                     false => ApiError::NOT_FOUND,
                 });
+            }
+            let saved = transfer.recipient == Recipient::Computer
+                && transfer.complete
+                && transfer.problems == 0;
+            if saved {
+                // Nothing is left to stop or to delete, so each side only tidies its own list.
+                let sender = is_sender(&me, &transfer);
+                s.store.take_off_list(&id, sender, me.owner)?;
+                s.forget_progress(&id);
+                return Ok(StatusCode::NO_CONTENT);
             }
             s.remove_transfer(&id)?;
             if transfer.sender.is_none() {
@@ -1068,6 +1301,7 @@ async fn change_settings(
                     .set_setting(PIN_SETTING, pin.as_deref().unwrap_or(PIN_OFF))?;
                 *access = Access::new(PinChoice::Kept, pin);
             }
+            s.leave_out_those_without_pin()?;
             s.announce(Event::InvitationChanged);
             s.settings().map(Json)
         })
@@ -1128,7 +1362,7 @@ mod tests {
 
     /// A device and an upload of one small file from it.
     fn upload(server: &Server) -> (Device, String) {
-        let (tablet, _) = server.computer.add_device("tablet", false).unwrap();
+        let (tablet, _) = server.computer.add_device("tablet", false, false).unwrap();
         let film = FileMeta {
             path: "film.mp4".into(),
             size: 4,
@@ -1166,8 +1400,10 @@ mod tests {
         let hold = lock(&server.arrived);
         let answer = tokio::spawn(receive(
             State(server.clone()),
-            Paired(tablet),
-            Path(id.clone()),
+            SendingPart {
+                me: tablet,
+                id: id.clone(),
+            },
             Body(frames.into()),
         ));
         while !server.store.transfer(&id).unwrap().complete {
@@ -1198,5 +1434,27 @@ mod tests {
         hold.remove(&id);
         drop(hold);
         assert!(!looking.join().unwrap());
+    }
+
+    #[tokio::test]
+    async fn turning_the_pin_off_and_on_does_not_count_as_entering_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = server(folder.path());
+        let (device, session) = server.computer.add_device("phone", false, true).unwrap();
+        let cookie = format!("{}={session}", server.session_cookies[0]);
+        let headers = HeaderMap::from_iter([(header::COOKIE, cookie.parse().unwrap())]);
+
+        let caller = server.caller(&headers).await.unwrap();
+        server.computer.set_setting(PIN_SETTING, PIN_OFF).unwrap();
+        let request = PairRequest {
+            name: "phone".into(),
+            pin: None,
+            join: None,
+            owner: None,
+        };
+        let answer = let_in(&server, caller, request, [127, 0, 0, 1].into()).await;
+        assert!(matches!(answer, Err(ApiError::WrongPin)));
+        let devices = server.computer.devices().unwrap();
+        assert!(devices[0].id == device.id && devices[0].without_pin);
     }
 }

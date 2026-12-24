@@ -1,29 +1,45 @@
+import { CheckNumber } from "./check-number";
 import { ChunkSender } from "./chunk-sender";
 import type { OutgoingFile } from "./index";
-import { forgetKey, keepKey } from "./kept-keys";
 import type { ControlStream } from "./link";
 import {
   type Accept,
   type Control,
   checkMissing,
   missingBytes,
+  ProtocolError,
+  type Reason,
   type ReconnectKey,
 } from "./messages";
 import { randomId } from "./random";
 import { isSameSecret } from "./secret";
 import { type End, prove, Session } from "./session";
+import type { Store } from "./store";
+import { within } from "./within";
 
 /** How long to look for a device that maybe never accepted. */
 const GIVE_UP_AFTER = 20_000;
+/** How long to look for a device that should hear of the end. */
+const TELL_FOR = 60 * 60 * 1000;
+/** The page answers this by itself, without the person. */
+const PROOF_TIMEOUT = 10_000;
+/** Time for the other page to tell its part of the check number. */
+const NUMBER_TIME = 3000;
 
 export class Sending extends Session {
   readonly direction = "send";
-  private reconnectKey = newKey();
+  private reconnectKey: ReconnectKey = { tag: randomId(), secret: randomId() };
   /** The connection on which the key itself is told. On later ones it is only proven. */
   private first: ControlStream | null = null;
-  /** The key is from before this page was reloaded. */
-  private continues = false;
+  /** From an earlier try. It proves that this is the same device. */
+  private earlierKey: ReconnectKey | null = null;
   private accepted = false;
+  /** One for all connections, or someone in between could go on until it suits. */
+  private number: CheckNumber | null = null;
+  private numberOverdue = false;
+  /** Ended on this side. The connection may have been lost by then, without anyone knowing yet. */
+  private untold = false;
+  private endedAt = 0;
   private givingUp: ReturnType<typeof setTimeout> | undefined;
   private chunks: ChunkSender | null = null;
   /** What the receiver already had when this connection opened. */
@@ -36,43 +52,63 @@ export class Sending extends Session {
     /** The hash of the file list. */
     readonly transfer: string,
     private readonly device: string,
+    private readonly store: Store,
     changed: () => void,
   ) {
     super(id, peer, describe(outgoing), outgoing.map(toMeta), changed);
   }
 
+  protected get numberMissing() {
+    return this.numberOverdue && this.checkNumber === null;
+  }
+
   /** Set while the other device should be looked for. */
   get searchTag(): string | null {
-    return this.stage === "reconnecting" ? this.reconnectKey.tag : null;
+    const tells = this.untold && Date.now() - this.endedAt < TELL_FOR;
+    return this.stage === "reconnecting" || tells ? this.reconnectKey.tag : null;
   }
 
-  /** The other device knows this key from before the reload. */
+  /** The other device knows this key from an earlier try at the same files. */
   continueWith(key: ReconnectKey): void {
-    this.reconnectKey = key;
-    this.continues = true;
+    this.earlierKey = key;
   }
 
-  /** The other device has ended what was before the reload, so it has to be asked anew. */
-  get asksAnew(): boolean {
-    return this.stage === "connecting";
-  }
-
-  async attach(control: ControlStream): Promise<void> {
-    if (this.ended) {
-      control.send({ type: "cancel" });
+  /** False when the device could not prove that it is the receiver. Otherwise ends with the talk. */
+  async attach(control: ControlStream, peer = this.peer): Promise<boolean> {
+    this.first ??= control;
+    const isFirst = control === this.first;
+    if (!isFirst && !(await this.isReceiver(control).catch(() => false))) {
       control.close();
-      return;
+      if (this.stage === "reconnecting") this.setStage("reconnecting", notKnown(this.peer.name));
+      return false;
     }
     clearTimeout(this.givingUp);
-    if (!this.continues) this.first ??= control;
-    const { device, transfer, label, files, reconnectKey } = this;
-    const introduction =
-      control === this.first
-        ? { reconnect: reconnectKey }
-        : { proof: await prove(reconnectKey.secret, "sender", control) };
-    control.send({ type: "offer", device, transfer, label, files, ...introduction });
+    this.peer = peer;
+    const { device, transfer, label, files } = this;
+    const known = isFirst ? this.earlierKey : null;
+    const proof = known ? await prove(known.secret, "sender", control) : undefined;
+    const reconnect = isFirst ? this.reconnectKey : undefined;
+    // Kept before it is told, so the other device never knows a key that is lost here.
+    if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
+    if (this.ended && !this.untold) {
+      control.close();
+      return true;
+    }
+    if (isFirst) this.number = new CheckNumber(control);
+    const commitment = isFirst ? await this.number?.commitment : undefined;
+    const offer = { type: "offer", device, transfer, label, files, reconnect, proof } as const;
+    if (this.ended) {
+      control.send(offer);
+      control.send({ type: "cancel" });
+      control.close();
+      this.untold = false;
+      return true;
+    }
+    control.send({ ...offer, commitment });
     this.setStage("waiting");
-    await this.converse(control);
+    const late = setTimeout(() => this.missNumber(control), NUMBER_TIME);
+    await this.converse(control).finally(() => clearTimeout(late));
+    return true;
   }
 
   submitPin(pin: string): void {
@@ -81,14 +117,36 @@ export class Sending extends Session {
     this.setStage("waiting");
   }
 
+  override cancel(): void {
+    this.tellLater();
+    super.cancel();
+  }
+
+  /** A new try goes on with it, so nobody should hear later that it was cancelled. */
+  replace(): void {
+    this.cancel();
+    this.untold = false;
+  }
+
+  override fail(error: unknown): void {
+    this.tellLater();
+    super.fail(error);
+  }
+
   protected handle(message: Control): void {
     switch (message.type) {
+      case "random":
+        if (!this.number || this.control !== this.first) throw new ProtocolError();
+        this.background(this.showNumber(this.number.finish(message.part)));
+        break;
       case "pinNeeded":
         this.setStage("pinNeeded", message.wrong ? "That PIN is not right. Try again." : null);
         break;
       case "accept":
-        if (this.control && this.stage === "waiting")
+        if (this.control && this.stage === "waiting") {
+          this.missNumber(this.control);
           this.background(this.start(this.control, message));
+        }
         break;
       case "stored":
         this.chunks?.confirm(message.bytes);
@@ -98,6 +156,7 @@ export class Sending extends Session {
         this.chunks?.resend(message.file, message.chunk);
         break;
       case "done":
+        if (this.stage !== "active") throw new ProtocolError();
         this.transferred = this.size;
         this.end("done");
         break;
@@ -105,7 +164,9 @@ export class Sending extends Session {
         this.end("declined");
         break;
       case "cancel":
-        if (this.continues && !this.accepted) this.startAnew();
+        // An earlier version of the page does this when it has ended the earlier try.
+        if (!this.accepted && !message.reason) this.forget(this.earlierKey);
+        if (message.reason) this.end("failed", explain[message.reason](this.peer.name));
         else this.end("cancelled");
         break;
       case "pause":
@@ -130,7 +191,8 @@ export class Sending extends Session {
   }
 
   protected override end(stage: End, message?: string): void {
-    forgetKey(this.reconnectKey);
+    // Otherwise it can go on later, from what the other device has.
+    if (stage === "done") this.forget(this.reconnectKey, this.earlierKey);
     super.end(stage, message);
   }
 
@@ -140,28 +202,42 @@ export class Sending extends Session {
     super.hangUp();
   }
 
-  private startAnew(): void {
-    forgetKey(this.reconnectKey);
-    this.reconnectKey = newKey();
-    this.continues = false;
-    this.hangUp();
-    this.setStage("connecting");
+  /** The other page answers without the person, so by now it should have told its part. */
+  private missNumber(control: ControlStream): void {
+    if (this.control !== control || this.number?.isTold) return;
+    this.numberOverdue = true;
+    this.changed();
+  }
+
+  private async showNumber(number: Promise<string>): Promise<void> {
+    this.checkNumber = await number;
+    this.changed();
+  }
+
+  private tellLater(): void {
+    if (this.ended || !this.accepted) return;
+    this.untold = true;
+    this.endedAt = Date.now();
+  }
+
+  private forget(...keys: (ReconnectKey | null)[]): void {
+    for (const key of keys) if (key) this.store.forgetSendingKey(key.tag).catch(() => {});
+  }
+
+  /** Any device can say that it knows the tag. Only the one that knows the secret is believed. */
+  private async isReceiver(control: ControlStream): Promise<boolean> {
+    const { secret } = this.reconnectKey;
+    const expected = await prove(secret, "receiver", control);
+    control.send({ type: "known", proof: await prove(secret, "sender", control) });
+    const answer = await within(PROOF_TIMEOUT, control.next());
+    return answer?.type === "known" && isSameSecret(answer.proof, expected);
   }
 
   private async start(control: ControlStream, accept: Accept): Promise<void> {
-    if (control !== this.first) {
-      const expected = await prove(this.reconnectKey.secret, "receiver", control);
-      if (this.control !== control) return;
-      if (!isSameSecret(accept.proof ?? "", expected)) {
-        this.hangUp();
-        this.lost();
-        return;
-      }
-    }
     checkMissing(accept.missing, this.files);
     this.accepted = true;
+    if (this.earlierKey?.tag !== accept.reconnect.tag) this.forget(this.earlierKey);
     this.reconnectKey = accept.reconnect; // an earlier version of the page has its own
-    keepKey(this.transfer, this.reconnectKey);
     this.before = this.size - missingBytes(accept.missing, this.files);
     this.transferred = this.before;
     this.setStage("active");
@@ -176,9 +252,16 @@ export class Sending extends Session {
   }
 }
 
-function newKey(): ReconnectKey {
-  return { tag: randomId(), secret: randomId() };
-}
+const explain: Record<Reason, (name: string) => string> = {
+  full: (name) => `${name} is out of space. Free some up there and send the same files again.`,
+  storage: (name) =>
+    `${name} can’t store anything right now. Its disk may be full: free some up there and send the same files again.`,
+  tries: (name) =>
+    `${name} takes no new files right now, because too many offers are waiting there or disappeared unanswered. The page there says more.`,
+};
+
+const notKnown = (name: string) =>
+  `Still looking for ${name}. If it doesn't come back, reload the page there.`;
 
 function toMeta({ path, file }: OutgoingFile) {
   return { path, size: file.size, modified: file.lastModified };

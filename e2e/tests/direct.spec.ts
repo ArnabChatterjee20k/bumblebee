@@ -35,11 +35,19 @@ test("a phone sends a file and a folder directly to another phone", async ({
   // Both people see the same number, so nobody sits in between.
   const number = /\d{3} \d{3}/.exec(await question.innerText())?.[0] ?? "no number";
   await expect(phone.transfer("video.mp4")).toContainText(number);
+  await expect(question).toContainText("compare them before you accept");
+  await expect(phone.transfer("video.mp4")).toContainText(
+    "compare them before Ravi’s phone accepts",
+  );
+  await expect(question).toContainText("If they differ, someone may be in between: press Decline");
+  await expect(phone.transfer("video.mp4")).toContainText("press Cancel");
   const download = await otherPhone.accept("video.mp4");
   expect(download.name).toBe("video.mp4");
   expect(await hashFile(download.path)).toBe(await hashFile(video));
   await expect(phone.transfer("video.mp4")).toContainText("Everything arrived at Ravi’s phone");
-  await expect(question).toContainText("Arrived. Look for it in this phone’s Downloads.");
+  await expect(question).toContainText(
+    "Arrived. If the browser asks about it, choose “Download”. Then look for it in this phone’s Downloads. There may be a number after its name.",
+  );
 
   await phone.chooseFolder(trip);
   const zip = await otherPhone.accept("Goa trip");
@@ -48,7 +56,7 @@ test("a phone sends a file and a folder directly to another phone", async ({
   // Over http, Chrome holds a zip back until the person agrees, and the page can't see the answer.
   const received = otherPhone.transfer("Goa trip");
   await expect(received).toContainText(
-    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”. Then look for it in this phone’s Downloads.",
+    "Arrived. If the browser asks about “Goa trip.zip”, choose “Keep”, “Download” or “Download anyway”. Then look for it in this phone’s Downloads.",
   );
   await expect(received).not.toContainText("Saved");
   await expect(phone.transfer("Goa trip")).toContainText("Everything arrived at Ravi’s phone");
@@ -107,7 +115,12 @@ const inChosenFolder = (device: Device): Promise<Record<string, string>> =>
     return files;
   });
 
-test("thousands of files go into a folder of choice", async ({ browser, server, phone, scratch }) => {
+test("thousands of files go into a folder of choice", async ({
+  browser,
+  server,
+  phone,
+  scratch,
+}) => {
   test.setTimeout(240_000);
   // With a profile on disk, as people have: only then Chrome ended the page in the middle.
   const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
@@ -162,10 +175,13 @@ test("a reload while saving into a folder leaves no empty file there", async ({
   scratch,
 }) => {
   const film = await makeFile(scratch, "film.mp4", CHUNK);
-  await pc.page.addInitScript(() => {
+  const chooseFolder = () => {
     Object.assign(window, { showDirectoryPicker: () => navigator.storage.getDirectory() });
-  });
-  await pc.page.reload();
+  };
+  // Now, and after the reload below. Not with a reload before sending: until the phone has heard of
+  // it, it sends to the page that is gone, and then asks to choose the device again.
+  await pc.page.evaluate(chooseFolder);
+  await pc.page.addInitScript(chooseFolder);
   // Saving stands still after the browser has made the file, and before there is anything in it.
   await pc.page.evaluate(() => {
     FileSystemWritableFileStream.prototype.write = () => new Promise(() => {});
@@ -213,4 +229,22 @@ test("a device with its own PIN asks for it", async ({ phone, otherPhone, scratc
   await sent.getByRole("button", { name: "Send PIN" }).click();
   const download = await otherPhone.accept("note.txt");
   expect(await hashFile(download.path)).toBe(await hashFile(note));
+});
+
+test("a page whose stored data was deleted says that its PIN is gone", async ({ phone }) => {
+  const settings = await phone.openSettings();
+  await settings.getByLabel("PIN to send to this device directly").fill("7351");
+  await settings.getByRole("button", { name: "Turn on" }).click();
+  await expect(settings.getByRole("button", { name: "Turn off PIN" })).toBeVisible();
+  // Chrome does this by itself when the disk is full.
+  await phone.page.evaluate(() => void indexedDB.deleteDatabase("bumblebee-direct"));
+  await phone.page.reload();
+  const banner = phone.page.getByRole("alert").filter({ hasText: "deleted" });
+  await expect(banner).toContainText("The PIN to send to this device directly is gone");
+  await phone.page.reload();
+  await banner.getByRole("button", { name: "OK" }).click();
+  await expect(banner).toHaveCount(0);
+  await phone.page.reload();
+  await phone.isReady();
+  await expect(banner).toHaveCount(0);
 });

@@ -179,6 +179,49 @@ fn a_save_folder_that_went_away_is_named() {
     assert_eq!(fs::read(drive.join("a")).unwrap(), b"a");
 }
 
+/// Unlike moving it back, this makes other files of it, as a drive has when it is plugged in again.
+#[cfg(unix)]
+fn plug_in_again(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        match entry.file_type().unwrap().is_dir() {
+            true => plug_in_again(&entry.path(), &to.join(entry.file_name())),
+            false => drop(fs::copy(entry.path(), to.join(entry.file_name())).unwrap()),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_drive_that_was_plugged_in_again_is_used_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let (drive, out) = (dir.path().join("My drive"), dir.path().join("elsewhere"));
+    fs::write(dir.path().join("letter"), "dear").unwrap();
+    let store = open(&drive);
+    let id = begin(&store, &[meta("a", 1), meta("b", 1)]).id;
+    let (offer, _) = store.offer(&[dir.path().join("letter")]).unwrap();
+    send(&store, &id, &[(0, b"a")]).unwrap();
+    // Nothing happens as long as it is the same one.
+    store.reopen_if_replaced().unwrap();
+    for _ in 0..2 {
+        fs::rename(&drive, &out).unwrap();
+        store.reopen_if_replaced().unwrap();
+        assert!(!drive.exists());
+        plug_in_again(&out, &drive);
+        fs::remove_dir_all(&out).unwrap();
+        store.reopen_if_replaced().unwrap();
+        assert!(matches!(Store::open(&drive), Err(Error::AlreadyRunning(_))));
+        // What was written last is still there, and so is what this run offers.
+        assert_eq!(store.missing(&id).unwrap(), [(1, vec![0])]);
+        assert_eq!(store.transfer(&offer.id).unwrap().files, 1);
+    }
+    send(&store, &id, &[(1, b"b")]).unwrap();
+    assert_eq!(names(&drive), ["a", "b"]);
+    drop(store);
+    assert!(open(&drive).transfer(&id).unwrap().complete);
+}
+
 #[test]
 fn removing_during_an_upload_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -415,6 +458,12 @@ fn very_many_tiny_files_fit_in_one_request() {
 
 #[test]
 fn a_transfer_finished_at_the_start_is_not_sent_twice() {
+    for tidied in [false, true] {
+        finish_at_the_start(tidied);
+    }
+}
+
+fn finish_at_the_start(tidied: bool) {
     let dir = tempfile::tempdir().unwrap();
     let files = [meta("trip/a", 1)];
     // Everything arrived, and then the power went.
@@ -431,10 +480,58 @@ fn a_transfer_finished_at_the_start_is_not_sent_twice() {
 
     let store = open(dir.path());
     assert_eq!(fs::read(dir.path().join("trip/a")).unwrap(), b"a");
+    if tidied {
+        // The sender saw that it is there, so sending the same again is meant that way.
+        store.take_off_list(&id, true, false).unwrap();
+        assert_ne!(begin(&store, &files).id, id);
+        assert!(store.transfer(&id).is_ok(), "the owner still has it");
+        return;
+    }
     let again = begin(&store, &files);
     assert_eq!((&again.id, again.complete), (&id, true));
     // Now the sender knows, so one more time is meant that way.
     assert_ne!(begin(&store, &files).id, id);
+}
+
+/// Not every system can hold all of these dates.
+#[test]
+fn files_with_any_date_are_saved_at_once_and_at_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let year_30_000 = 884_541_340_800_000;
+    let dates = [i64::MIN, -1, 0, 1, year_30_000, 1 << 53, i64::MAX];
+    let files: Vec<_> = (0..)
+        .zip(dates)
+        .map(|(i, modified)| FileMeta {
+            modified,
+            ..meta(format!("{i}"), 1)
+        })
+        .collect();
+    let store = open(dir.path());
+    let id = begin(&store, &files).id;
+    let data: Vec<_> = (0..7).map(|i| (i, &b"a"[..])).collect();
+    send(&store, &id, &data).unwrap();
+    assert!(store.transfer(&id).unwrap().complete);
+
+    // Now everything arrives, and then the power goes.
+    let id = begin(&store, &files).id;
+    drop(store);
+    for i in 0..7 {
+        fs::write(
+            dir.path().join(format!(".bumblebee/incoming/{id}/{i}")),
+            "a",
+        )
+        .unwrap();
+    }
+    let db = rusqlite::Connection::open(dir.path().join(".bumblebee/state.db")).unwrap();
+    db.execute(
+        "UPDATE files SET received = x'01', received_bytes = 1 WHERE NOT complete",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let store = open(dir.path());
+    assert!(store.transfer(&id).unwrap().complete);
+    assert_eq!(names(dir.path()).len(), 14);
 }
 
 /// There may be no space left to write anything, and the page must still open to make some.

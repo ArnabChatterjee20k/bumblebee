@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ChooseComputer } from "./choose-computer";
 import { onComputer } from "./device-name";
 import type { OutgoingFile, Peer } from "./direct";
@@ -13,6 +13,7 @@ import {
   defaultTarget,
   earlierChoice,
   findEarlier,
+  foldAway,
   goesDirectly,
   listTargets,
   rememberChoice,
@@ -20,21 +21,26 @@ import {
 } from "./targets";
 import { ChooseButton, errorText } from "./ui";
 
-const about = (target: Target, inServerMode: boolean): string => {
+const about = (target: Target): string => {
   if (target.key === COMPUTER) return "Computer";
-  if (target.kind === "everyone") return "All connected devices";
-  if (!target.online) return "Not here right now";
-  return target.recipient || !inServerMode ? "Online" : "Online, direct";
+  if (target.kind === "everyone") return "All devices, also ones that connect later";
+  return target.online ? "Online" : "Not here right now";
 };
 
 /** Why nothing can be sent right now, and what to do. */
-function awayText({ target }: Choice, removed: boolean): string {
-  if (removed) return `${target.name} was removed from the list. Choose who to send to.`;
-  if (!target.recipient) {
-    return `${target.name} is not here right now. Wait until it’s back, or choose another device.`;
+function awayText({ target }: Choice, removed: boolean, targets: Target[]): string {
+  const { name } = target;
+  if (removed && target.recipient) {
+    return `${name} was removed from the list. Choose who to send to.`;
+  }
+  if (removed) {
+    const isHere = targets.some((t) => t.kind === "device" && t.online && t.name === name);
+    return isHere
+      ? `The connection to ${name} was interrupted. Tap ${name} again to send files there.`
+      : `${name} is no longer connected. Choose who to send to.`;
   }
   const otherWay = target.key === COMPUTER ? "Save it there" : "Through a computer";
-  return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
+  return `${name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
 
 export function SendPanel(props: {
@@ -48,6 +54,8 @@ export function SendPanel(props: {
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [showsAway, setShowsAway] = useState(false);
+  const [pickedInFold, setPickedInFold] = useState<string | null>(null);
   const [choosingComputer, setChoosingComputer] = useState(false);
   const id = useId();
 
@@ -61,31 +69,23 @@ export function SendPanel(props: {
     present,
     // Files meant for someone who can't be found again must not go to the computer instead.
     earlier ? undefined : defaultTarget(present),
-    session !== null,
   );
   const { choice = null, targets = present, ready = false, removed = false } = current ?? {};
   const target = removed ? undefined : choice?.target;
   // Keep the default too, so that it does not move when someone else arrives, and keep the newest
-  // name and id, to find the same device again when it comes back.
+  // name and id.
   useEffect(() => {
     // Not when something was tapped since this was drawn.
     setChosen((now) => (now === chosen ? choice : now));
-    // A device chosen before the computer listed it can only be remembered from now on.
+    // With its newest name.
     if (chosen && choice && !choice.isDefault && target) rememberChoice(choice);
-  }, [target?.key, target?.name, target?.peerId, choice?.position]);
+  }, [target?.key, target?.name, target?.peerId]);
 
   const isDirect = choice !== null && goesDirectly(choice);
 
   // Once used, the choice of way stays on the screen, also when only one is possible right now.
   const showsWays =
     target?.recipient && (target.peerId || choice?.direct || target.key === waysUsedFor);
-
-  /**
-   * "Online, direct" on the screen is a choice of the way too. While the computer can't be asked it
-   * only means that the device is not listed yet.
-   */
-  const isOnlyDirect = ({ recipient }: Target) =>
-    recipient === null && (session === null || session.reachable);
 
   const pick = (option: Choice) => {
     setChosen(option);
@@ -159,6 +159,44 @@ export function SendPanel(props: {
     };
   });
 
+  // One that was picked in the open fold keeps its place there until the fold is closed.
+  const folded = foldAway(targets, target?.key === pickedInFold ? undefined : target?.key);
+  // Its row is another one when it moves into the fold or out of it, and the keyboard was on it.
+  const list = useRef<HTMLDivElement>(null);
+  const hadFocus = list.current?.querySelector("input:focus")?.id;
+  useLayoutEffect(() => {
+    if (hadFocus && document.activeElement === document.body) {
+      document.getElementById(hadFocus)?.focus({ preventScroll: true });
+    }
+  });
+  const row = (option: Target) => (
+    <label class="target" key={option.key}>
+      <input
+        type="radio"
+        id={`${id}-${option.key}-choice`}
+        name={`${id}-target`}
+        checked={option.key === target?.key}
+        aria-labelledby={`${id}-${option.key}`}
+        aria-describedby={`${id}-${option.key}-about`}
+        onChange={() => {
+          setPickedInFold(folded.includes(option) ? option.key : null);
+          pick(choose(option));
+        }}
+      />
+      <span class={option.online ? "cell" : "cell offline"}>
+        <Icon name={option.kind} />
+      </span>
+      <span class="target-text">
+        <span class="target-name" id={`${id}-${option.key}`}>
+          {option.name}
+        </span>
+        <span class="target-about" id={`${id}-${option.key}-about`}>
+          {about(option)}
+        </span>
+      </span>
+    </label>
+  );
+
   return (
     <section class="send-panel" aria-labelledby={`${id}-title`}>
       <h1 id={`${id}-title`}>Send to</h1>
@@ -169,30 +207,23 @@ export function SendPanel(props: {
             : "Open this page on your other device too. If it doesn’t show up here, tap “Add device”."}
         </p>
       ) : (
-        <div class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
-          {targets.map((option, position) => (
-            <label class="target" key={option.key}>
-              <input
-                type="radio"
-                name={`${id}-target`}
-                checked={option.key === target?.key}
-                aria-labelledby={`${id}-${option.key}`}
-                aria-describedby={`${id}-${option.key}-about`}
-                onChange={() => pick({ ...choose(option, isOnlyDirect(option)), position })}
-              />
-              <span class={option.online ? "cell" : "cell offline"}>
-                <Icon name={option.kind} />
-              </span>
-              <span class="target-text">
-                <span class="target-name" id={`${id}-${option.key}`}>
-                  {option.name}
-                </span>
-                <span class="target-about" id={`${id}-${option.key}-about`}>
-                  {about(option, session !== null)}
-                </span>
-              </span>
-            </label>
-          ))}
+        <div ref={list} class="targets" role="radiogroup" aria-labelledby={`${id}-title`}>
+          {targets.filter((option) => !folded.includes(option)).map(row)}
+          {folded.length > 0 && (
+            <button
+              type="button"
+              class="fold"
+              aria-expanded={showsAway}
+              onClick={() => {
+                setShowsAway(!showsAway);
+                setPickedInFold(null);
+              }}
+            >
+              Not here right now ({folded.length})
+              <Icon name="more" />
+            </button>
+          )}
+          {showsAway && folded.map(row)}
         </div>
       )}
       {choice && target && showsWays && (
@@ -246,7 +277,7 @@ export function SendPanel(props: {
         />
       )}
       <p class="away" aria-live="polite">
-        {choice && !ready && awayText(choice, removed)}
+        {choice && !ready && awayText(choice, removed, targets)}
       </p>
       {targets.length > 0 && !removed && (
         <p class="recipient" id={`${id}-recipient`}>

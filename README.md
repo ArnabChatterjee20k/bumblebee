@@ -105,7 +105,8 @@ bumblebee introduce [--port <port>] [--bind <address>] [--trust-proxy]
   the first run. The PIN and the connected devices stay the same with another folder. A script or a service is never asked: it gets the remembered folder, or `Downloads/bumblebee` in your home folder.
 - `--pin`, `--no-pin`: your own PIN, or none, for this run. Without a PIN, anyone on your network can send, and see what is for
   everyone. The usual PIN is made up for you and stays the same; change it in the settings on the PC.
-  A device that connected stays connected on later starts, also with another folder, until you remove it in the settings.
+  A device that connected stays connected on later starts, also with another folder, until you remove it in the settings. One that
+  connected without a PIN has to enter it once as soon as you use one again.
 - `--name`: how this computer appears on other devices.
 - `--tls`: encrypt, with a certificate made on this computer.
 - `--no-discovery`: don't announce this computer on the network.
@@ -132,8 +133,12 @@ When the server was stopped, start it again with the same folder. Waiting device
   who know how can read what is sent, **including the PIN**. Fine at home; not in a café.
 - **With `--tls`** it is encrypted. The browser shows a warning about the certificate, because your computer made it itself. You
   have to accept it once on each device.
-- **Directly** it is always encrypted. Both devices show the same six-digit number; compare them if you want to be sure
-  nobody sits in between.
+- **Directly** it is always encrypted. Before any file is sent, both devices show the same six-digit number. If you compare them
+  before you accept, you notice others in between: then the numbers differ, and you decline. The sender is not asked, so a device
+  in between that accepts at once still gets the files.
+- **The computer whose page you open has to be one you trust**, and away from home use https: whoever can change the page can also
+  change the number it shows. The computer that introduces two devices sees their names, their addresses and who sends to whom,
+  but not the files.
 - The PIN limits who can join. Wrong tries are limited too. Change it, or remove a device, in the settings on the PC.
 - Direct transfers use no outside servers. Nothing is sent to us or anyone else.
 

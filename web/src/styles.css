@@ -292,12 +292,29 @@ label {
   color: var(--ink);
 }
 
+/* As large as the page, or it would not keep the screen on. */
+.screen-on {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .banner {
   padding: 10px 16px;
   background: var(--ink);
   color: var(--honey);
   font-weight: 600;
   text-align: center;
+}
+
+.banner .button {
+  display: block;
+  margin: 8px auto 0;
 }
 
 .home {
@@ -380,7 +397,29 @@ label {
   padding: 8px 12px;
 }
 
-.target + .target {
+.fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 16px;
+  border: 0;
+  background: transparent;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fold:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: -5px;
+}
+
+.target + .target,
+.fold + .target,
+.target + .fold {
   border-top: 1.5px solid var(--panel);
 }
 
@@ -419,6 +458,10 @@ label {
 .cell .icon {
   width: 20px;
   height: 20px;
+}
+
+.fold[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
 }
 
 .cell.offline {
@@ -621,6 +664,7 @@ label {
 .actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 8px;
   margin-top: 10px;
 }
@@ -629,6 +673,12 @@ label {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* As wide as the buttons above, so they stay where they were tapped. */
+.confirm > .hint {
+  width: 0;
+  min-width: 100%;
 }
 
 .actions .confirm:not(:first-child) {
@@ -701,16 +751,14 @@ label {
 }
 
 .check-number {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 12px;
   margin-top: 8px;
   font-size: 0.9rem;
 }
 
 .check-number strong {
+  margin-right: 8px;
   font-size: 1.35rem;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
@@ -833,6 +881,11 @@ summary {
 
 .rows li > :first-child {
   flex: 1 1 7rem;
+}
+
+/* The explanation is long. */
+.rows .confirm:has(.hint) {
+  flex-basis: 100%;
 }
 
 .rows li + li {

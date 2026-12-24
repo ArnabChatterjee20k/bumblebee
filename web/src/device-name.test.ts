@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { cleanName, downloadsPlace, freeName, mayAskToKeep } from "./device-name";
+import { cleanName, downloadsPlace, freeName, rightAnswer, shortKeepHint } from "./device-name";
 
 test.each([
   ["Mozilla/5.0 (Linux; Android 14) Mobile", "this phone’s Downloads"],
@@ -28,10 +28,27 @@ test("a name from a link is cut between characters", () => {
   expect(cleanName(" Riya\u0007’s phone\n")).toBe("Riya’s phone");
 });
 
-test("over http, Chrome may ask about everything that isn't a picture, a video or music", () => {
-  const chrome = "Mozilla/5.0 (Linux; Android 14) Chrome/149.0 Mobile Safari/537.36";
-  expect(mayAskToKeep("Goa trip.zip", chrome, false)).toBe(true);
-  expect(mayAskToKeep("film.MP4", chrome, false)).toBe(false);
-  expect(mayAskToKeep("Goa trip.zip", chrome, true)).toBe(false);
-  expect(mayAskToKeep("Goa trip.zip", "Mozilla/5.0 (Android 14) Firefox/140.0", false)).toBe(false);
+test("the page names the answers to what Chrome may ask, and only then", () => {
+  const phone = "Mozilla/5.0 (Linux; Android 14) Chrome/149.0 Mobile Safari/537.36";
+  const pc = "Mozilla/5.0 (Windows NT 10.0; Win64) Chrome/149.0 Safari/537.36";
+  const firefox = "Mozilla/5.0 (Android 14) Firefox/140.0";
+  // On Android it asks about any file whose name is there already.
+  expect(rightAnswer(["film.MP4"], phone, false)).toBe("“Download”");
+  expect(rightAnswer(["film.MP4", "game.apk"], phone, false)).toBe(
+    "“Keep”, “Download” or “Download anyway”",
+  );
+  expect(rightAnswer(["film.MP4"], pc, false)).toBe(null);
+  expect(rightAnswer(["Goa trip.zip"], pc, false)).toBe("“Keep”");
+  expect(rightAnswer(["Goa trip.zip"], pc, true)).toBe(null);
+  expect(rightAnswer(["Goa trip.zip"], firefox, false)).toBe(null);
+});
+
+test("a file on its way says in short what to choose", () => {
+  const phone = "Mozilla/5.0 (Linux; Android 14) Chrome/149.0 Mobile Safari/537.36";
+  const hint = (label: string, files = 1, isSecure = false) =>
+    shortKeepHint({ label, files }, phone, isSecure);
+  expect(hint("game.apk")).toBe("If the browser asks, choose “Keep” or “Download”.");
+  expect(hint("Goa trip", 3)).toBe("If the browser asks, choose “Keep” or “Download”.");
+  expect(hint("film.mp4")).toBe("If the browser asks, choose “Download”.");
+  expect(shortKeepHint({ label: "film.mp4", files: 1 }, "Firefox/140.0", false)).toBe(null);
 });
