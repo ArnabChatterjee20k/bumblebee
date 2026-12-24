@@ -158,6 +158,18 @@ export const lastingKey = ({ key }: Target): string | undefined =>
 export const defaultTarget = (targets: Target[]): Target | undefined =>
   targets.find(({ key }) => key === COMPUTER);
 
+/**
+ * Devices that are away share one row, or the list pushes everything else off a phone's screen.
+ * The chosen one stays out of it, because people have to see who gets the files.
+ */
+export function foldAway(targets: Target[], chosen: string | undefined): Target[] {
+  const away = targets.filter(({ online }) => !online);
+  const devices = targets.filter(({ key, kind }) => key !== COMPUTER && kind !== "everyone");
+  // The row would take as much room as the device.
+  if (away.length === 1 && devices.length === 1) return [];
+  return away.filter(({ key }) => key !== chosen);
+}
+
 const CHOICE_KEY = "bumblebee.recipient";
 
 /** Who was chosen in this tab before it was reloaded. */
