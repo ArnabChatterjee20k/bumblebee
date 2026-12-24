@@ -460,6 +460,36 @@ async fn transfers_can_be_removed_from_a_full_drive_that_was_plugged_in() {
     assert_eq!(fs::read(place.join("save/letter")).unwrap(), b"dear");
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "needs sudo to plug in a drive"]
+async fn the_owner_hears_that_a_drive_that_was_plugged_in_is_full() {
+    let dir = folder();
+    let place = dir.path().join("drive");
+    let drive = Drive::plug_in(place.clone());
+    let config = dir.path().join("config");
+    let server = Server::start_on(&config, &place.join("save"), &[]);
+    let (phone, owner) = (server.device("phone").await, server.owner().await);
+    let film = data(CHUNK_SIZE as usize);
+    let begun = phone.begin(computer(), &[("film", &film)]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    drive.fill();
+    assert_eq!(owner.state().await["saveProblem"], Value::Null);
+    assert_eq!(
+        error(phone.send_chunk(id, 0, 0, &film).await).await,
+        refused(507, "disk_full")
+    );
+    let told = owner.state().await["saveProblem"].clone();
+    let told = told.as_str().unwrap();
+    assert!(told.contains("full"), "{told}");
+    assert!(told.contains(place.to_str().unwrap()), "{told}");
+    assert_eq!(phone.state().await["saveProblem"], Value::Null);
+
+    fs::remove_file(place.join("other things")).unwrap();
+    assert_eq!(owner.state().await["saveProblem"], Value::Null);
+    assert_eq!(phone.send_chunk(id, 0, 0, &film).await.status(), 204);
+}
+
 #[tokio::test]
 async fn removing_from_the_list_only_changes_the_list_of_that_side() {
     let dir = folder();

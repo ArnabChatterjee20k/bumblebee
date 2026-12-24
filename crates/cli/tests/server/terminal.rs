@@ -148,6 +148,37 @@ async fn it_says_that_a_device_entered_the_pin_it_did_not_need_before() {
     assert_eq!(lines[4], "phone connected");
 }
 
+/// Whoever writes to a terminal that stands still, as after Ctrl-S, has to wait.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn it_says_what_has_to_be_fixed_but_no_device_waits_for_the_terminal() {
+    let dir = folder();
+    let place = dir.path().join("save");
+    let config = dir.path().join("config");
+    let (_terminal, mut full) = std::io::pipe().unwrap();
+    full.write_all(&[b' '; 65_536]).unwrap();
+    let server = Server::launch(&["serve", "--dir", place.to_str().unwrap()], |command| {
+        command.env("BUMBLEBEE_CONFIG_DIR", &config).stderr(full);
+    });
+    let phone = server.device("phone").await;
+    assert_eq!(server.next_line(), "phone connected");
+    let begun = phone.begin(computer(), &[("note", b"hi")]).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    fs::rename(&place, dir.path().join("moved")).unwrap();
+    for _ in 0..2 {
+        let sent = phone.send_chunk(id, 0, 0, b"hi");
+        let answer = tokio::time::timeout(Duration::from_secs(5), sent).await;
+        assert_eq!(answer.expect("no answer").status(), 503);
+    }
+    assert_eq!(
+        server.next_line(),
+        "The save folder “save” can’t be reached. If it is on a drive, connect it again."
+    );
+    // Not again for every try.
+    server.device("tablet").await;
+    assert_eq!(server.next_line(), "tablet connected");
+}
+
 #[tokio::test]
 async fn it_says_when_not_everything_could_be_saved() {
     let dir = folder();
