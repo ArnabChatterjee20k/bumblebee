@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import { afterDownload, keepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import { percent } from "./format";
+import { stayHint } from "./standstill";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText, FieldForm } from "./ui";
@@ -38,7 +39,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;
     case "active":
-      return `${sending ? "Sending" : "Receiving"}. Keep this page open on both devices. ${keepHintFor(transfer)}`.trim();
+      return `${sending ? "Sending" : "Receiving"}. ${stayHint(true)} ${keepHintFor(transfer)}`.trim();
     case "paused":
       return "Paused";
     case "reconnecting":
