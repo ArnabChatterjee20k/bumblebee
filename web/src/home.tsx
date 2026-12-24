@@ -117,6 +117,11 @@ export function Home(props: {
           Can’t reach {session.state?.computer}. Trying again…
         </p>
       )}
+      {direct.state.warning && (
+        <p class="banner" role="alert">
+          {direct.state.warning}
+        </p>
+      )}
       {session?.reachable && session.state?.saveProblem && (
         <p class="banner" role="alert">
           {session.state.saveProblem}

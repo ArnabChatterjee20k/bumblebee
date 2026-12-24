@@ -185,9 +185,20 @@ A page of an earlier version sends no `reconnect` in its offer. Then the receive
 
 A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and after the proofs sends its offer followed by `cancel`. A receiver that knew already answers with `cancel`.
 
-`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full). A page of an earlier version doesn't send it and ignores it.
+`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), or `"tries"`, see the check number below. A page of an earlier version doesn't send it and ignores it.
 
-Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
+Both sides show the same 6-digit check number, so people can see that nobody sits in between:
+
+1. The sender picks 32 random hex digits, its part, and puts `"commitment"` in the offer: blake3 hex of `part:<both DTLS fingerprints>`.
+2. The receiver answers at once with a part of its own: `{"type": "random", "part"}`.
+3. Only then the sender tells its part in the same way, once per connection. The receiver ends the connection when it doesn't fit the commitment.
+4. The number is made of blake3 of `<sender's part>:<receiver's part>:<both DTLS fingerprints>`: the first 12 hex digits, modulo 1,000,000.
+
+Because the sender's part is fixed before it sees the other one, someone in between has one guess, and can't try keys or parts until the numbers match. With a page of an earlier version, which has no commitment, there is no number.
+
+- Hanging up and trying again must not give more guesses. An offer has one number: on a connection that came back both sides prove the secret that was told on the first one, so that number still holds. There the offer has no `commitment`, and both pages keep showing the first number.
+- For new offers the receiver counts those that were gone before the person answered, from all devices together, because ids are easily made up. After 5 within 10 minutes its page warns. After 20, with those that are waiting, it answers new offers with `cancel` and `"reason": "tries"`, and its page says so. New tries at an accepted transfer are counted on that transfer alone, with the same limit of 20, so nobody else can keep it from going on.
+- Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.

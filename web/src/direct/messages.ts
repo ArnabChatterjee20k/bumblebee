@@ -17,6 +17,8 @@ export interface Offer {
   transfer: string;
   label: string;
   files: FileMeta[];
+  /** Fixes the sender's part of the check number. An earlier version doesn't send it. */
+  commitment?: string;
   /** Only in the first offer. An earlier version of the page doesn't send it. */
   reconnect?: ReconnectKey;
   /** Shows that the sender knows the secret of an earlier try. */
@@ -30,13 +32,14 @@ export interface Accept {
   proof?: string;
 }
 
-/** Why the receiver can't go on: it has no space left, or its storage fails for a reason it doesn't know. */
-const REASONS = ["full", "storage"] as const;
-export type Reason = (typeof REASONS)[number];
+const reasons = ["full", "storage", "tries"] as const;
+/** Why a transfer was cancelled: no space left, storage that fails, or too many offers that came to nothing. */
+export type Reason = (typeof reasons)[number];
 
 export type Control =
   | Offer
   | Accept
+  | { type: "random"; part: string }
   /** First on a connection that came back, from both sides, before anything about the files. */
   | { type: "known"; proof: string }
   | { type: "pinNeeded"; wrong: boolean }
@@ -133,6 +136,9 @@ function check(message: Fields): Control {
       insist(Array.isArray(missing) && (proof === undefined || isHex(proof, 64)));
       return { type, missing: missing as Missing, reconnect: checkKey(reconnect), proof };
     }
+    case "random":
+      insist(isHex(message.part, 32));
+      return { type, part: message.part };
     case "known":
       insist(isHex(message.proof, 64));
       return { type, proof: message.proof };
@@ -153,7 +159,7 @@ function check(message: Fields): Control {
     case "resume":
       return { type };
     case "cancel":
-      return { type, reason: REASONS.find((reason) => reason === message.reason) };
+      return { type, reason: reasons.find((reason) => reason === message.reason) };
     default:
       throw new ProtocolError();
   }
@@ -164,9 +170,18 @@ function checkKey(key: unknown): ReconnectKey {
   return { tag: key.tag, secret: key.secret };
 }
 
-function checkOffer({ device, transfer, label, files, reconnect, proof }: Fields): Offer {
+function checkOffer({
+  device,
+  transfer,
+  label,
+  files,
+  commitment,
+  reconnect,
+  proof,
+}: Fields): Offer {
   insist(isHex(device, 32) && isHex(transfer, 64) && typeof label === "string");
   insist(proof === undefined || isHex(proof, 64));
+  insist(commitment === undefined || isHex(commitment, 64));
   insist(Array.isArray(files) && files.length > 0 && files.length <= MAX_FILES);
   let total = 0;
   const checked = files.map((file: unknown) => {
@@ -185,6 +200,7 @@ function checkOffer({ device, transfer, label, files, reconnect, proof }: Fields
     transfer,
     label: label.slice(0, 200),
     files: checked,
+    commitment,
     reconnect: reconnect === undefined ? undefined : checkKey(reconnect),
     proof,
   };

@@ -1,3 +1,4 @@
+import { CheckNumber } from "./check-number";
 import { ChunkSender } from "./chunk-sender";
 import type { OutgoingFile } from "./index";
 import type { ControlStream } from "./link";
@@ -22,6 +23,8 @@ const GIVE_UP_AFTER = 20_000;
 const TELL_FOR = 60 * 60 * 1000;
 /** The page answers this by itself, without the person. */
 const PROOF_TIMEOUT = 10_000;
+/** Time for the other page to tell its part of the check number. */
+const NUMBER_TIME = 3000;
 
 export class Sending extends Session {
   readonly direction = "send";
@@ -31,6 +34,9 @@ export class Sending extends Session {
   /** From an earlier try. It proves that this is the same device. */
   private earlierKey: ReconnectKey | null = null;
   private accepted = false;
+  /** One for all connections, or someone in between could go on until it suits. */
+  private number: CheckNumber | null = null;
+  private numberOverdue = false;
   /** Ended on this side. The connection may have been lost by then, without anyone knowing yet. */
   private untold = false;
   private endedAt = 0;
@@ -52,6 +58,10 @@ export class Sending extends Session {
     super(id, peer, describe(outgoing), outgoing.map(toMeta), changed);
   }
 
+  protected get numberMissing() {
+    return this.numberOverdue && this.checkNumber === null;
+  }
+
   /** Set while the other device should be looked for. */
   get searchTag(): string | null {
     const tells = this.untold && Date.now() - this.endedAt < TELL_FOR;
@@ -66,7 +76,8 @@ export class Sending extends Session {
   /** False when the device could not prove that it is the receiver. Otherwise ends with the talk. */
   async attach(control: ControlStream, peer = this.peer): Promise<boolean> {
     this.first ??= control;
-    if (control !== this.first && !(await this.isReceiver(control).catch(() => false))) {
+    const isFirst = control === this.first;
+    if (!isFirst && !(await this.isReceiver(control).catch(() => false))) {
       control.close();
       if (this.stage === "reconnecting") this.setStage("reconnecting", notKnown(this.peer.name));
       return false;
@@ -74,24 +85,29 @@ export class Sending extends Session {
     clearTimeout(this.givingUp);
     this.peer = peer;
     const { device, transfer, label, files } = this;
-    const known = control === this.first ? this.earlierKey : null;
+    const known = isFirst ? this.earlierKey : null;
     const proof = known ? await prove(known.secret, "sender", control) : undefined;
-    const reconnect = control === this.first ? this.reconnectKey : undefined;
+    const reconnect = isFirst ? this.reconnectKey : undefined;
     // Kept before it is told, so the other device never knows a key that is lost here.
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
     if (this.ended && !this.untold) {
       control.close();
       return true;
     }
-    control.send({ type: "offer", device, transfer, label, files, reconnect, proof });
+    if (isFirst) this.number = new CheckNumber(control);
+    const commitment = isFirst ? await this.number?.commitment : undefined;
+    const offer = { type: "offer", device, transfer, label, files, reconnect, proof } as const;
     if (this.ended) {
+      control.send(offer);
       control.send({ type: "cancel" });
       control.close();
       this.untold = false;
       return true;
     }
+    control.send({ ...offer, commitment });
     this.setStage("waiting");
-    await this.converse(control);
+    const late = setTimeout(() => this.missNumber(control), NUMBER_TIME);
+    await this.converse(control).finally(() => clearTimeout(late));
     return true;
   }
 
@@ -119,12 +135,18 @@ export class Sending extends Session {
 
   protected handle(message: Control): void {
     switch (message.type) {
+      case "random":
+        if (!this.number || this.control !== this.first) throw new ProtocolError();
+        this.background(this.showNumber(this.number.finish(message.part)));
+        break;
       case "pinNeeded":
         this.setStage("pinNeeded", message.wrong ? "That PIN is not right. Try again." : null);
         break;
       case "accept":
-        if (this.control && this.stage === "waiting")
+        if (this.control && this.stage === "waiting") {
+          this.missNumber(this.control);
           this.background(this.start(this.control, message));
+        }
         break;
       case "stored":
         this.chunks?.confirm(message.bytes);
@@ -143,8 +165,8 @@ export class Sending extends Session {
         break;
       case "cancel":
         // An earlier version of the page does this when it has ended the earlier try.
-        if (!this.accepted) this.forget(this.earlierKey);
-        if (message.reason) this.end("failed", REASON_TEXT[message.reason](this.peer.name));
+        if (!this.accepted && !message.reason) this.forget(this.earlierKey);
+        if (message.reason) this.end("failed", explain[message.reason](this.peer.name));
         else this.end("cancelled");
         break;
       case "pause":
@@ -178,6 +200,18 @@ export class Sending extends Session {
     this.chunks?.stop();
     this.chunks = null;
     super.hangUp();
+  }
+
+  /** The other page answers without the person, so by now it should have told its part. */
+  private missNumber(control: ControlStream): void {
+    if (this.control !== control || this.number?.isTold) return;
+    this.numberOverdue = true;
+    this.changed();
+  }
+
+  private async showNumber(number: Promise<string>): Promise<void> {
+    this.checkNumber = await number;
+    this.changed();
   }
 
   private tellLater(): void {
@@ -218,10 +252,12 @@ export class Sending extends Session {
   }
 }
 
-const REASON_TEXT: Record<Reason, (name: string) => string> = {
+const explain: Record<Reason, (name: string) => string> = {
   full: (name) => `${name} is out of space. Free some up there and send the same files again.`,
   storage: (name) =>
     `${name} can’t store anything right now. Its disk may be full: free some up there and send the same files again.`,
+  tries: (name) =>
+    `${name} takes no new files right now, because too many offers are waiting there or disappeared unanswered. The page there says more.`,
 };
 
 const notKnown = (name: string) =>

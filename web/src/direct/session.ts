@@ -20,7 +20,7 @@ export abstract class Session {
   protected reason: Reason | undefined;
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
-  private checkNumber: string | null = null;
+  checkNumber: string | null = null;
   private readonly speed = new SpeedMeter();
 
   constructor(
@@ -41,6 +41,9 @@ export abstract class Session {
     return ["done", "declined", "cancelled", "failed"].includes(this.stage);
   }
 
+  /** The other page should have told its part of the number by now. */
+  protected abstract get numberMissing(): boolean;
+
   protected get savedTo(): DirectTransfer["savedTo"] {
     return null;
   }
@@ -57,6 +60,7 @@ export abstract class Session {
       speed: this.status === "active" ? this.speed.bytesPerSecond : 0,
       status: this.status,
       checkNumber: this.checkNumber,
+      numberMissing: this.numberMissing,
       message: this.message,
       savedTo: this.savedTo,
     };
@@ -126,7 +130,6 @@ export abstract class Session {
   protected async converse(control: ControlStream): Promise<void> {
     this.hangUp();
     this.control = control;
-    this.checkNumber = control.link.checkNumber;
     try {
       while (true) {
         const message = await control.next();

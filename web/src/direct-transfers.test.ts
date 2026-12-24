@@ -13,6 +13,7 @@ const lost: DirectTransfer = {
   speed: 0,
   status: "reconnecting",
   checkNumber: null,
+  numberMissing: false,
   message: null,
   savedTo: null,
 };
