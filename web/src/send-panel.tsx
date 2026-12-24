@@ -66,7 +66,9 @@ export function SendPanel(props: {
   const present = listTargets(state, peers).filter(
     (target) => !(onComputer() && target.key === COMPUTER),
   );
-  const again = chosen ?? (earlier && findEarlier(earlier, present)) ?? null;
+  const last = chosen ?? (earlier && findEarlier(earlier, present)) ?? null;
+  // Of devices that people connect themselves, another one never takes the place of one that left.
+  const again = last && props.chooseFor ? { ...last, isDefault: false } : last;
   const current = currentChoice(
     again,
     present,

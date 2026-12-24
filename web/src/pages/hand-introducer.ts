@@ -1,23 +1,36 @@
+import { hashText } from "../chunk";
 import { cleanName, isHandheld } from "../device-name";
 import type { DirectTransfer } from "../direct";
 import type { IntroducedPeer, IntroducerHandlers, Introducing } from "../direct/introducer";
 import { randomId } from "../direct/random";
+import { isSameSecret } from "../direct/secret";
 import type { HandLink } from "./hand-link";
 
-type Hello = { type: "hello"; page: string; name: string; computer: boolean };
-type Message = Hello | { type: "signal"; data: unknown };
+interface Hello {
+  type: "hello";
+  name: string;
+  computer: boolean;
+  /** One for every ticket this device was given, by whomever. Only the first hello counts. */
+  proofs: string[];
+}
+type Message = Hello | { type: "ticket"; ticket: string } | { type: "signal"; data: unknown };
 
 interface Guest {
   link: HandLink;
   /** Null until it said who it is. */
   peer: IntroducedPeer | null;
-  page: string | null;
+  /** It was told the name of this device. */
+  isTold: boolean;
+  gaveTicket: boolean;
 }
 
 /** More devices than anybody connects by hand. */
 const MAX_GUESTS = 8;
 /** A page that connected but doesn't say who it is. */
 const HELLO_TIMEOUT = 10_000;
+const MAX_TICKETS = 32;
+const TICKET = /^[0-9a-f]{32}$/;
+const PROOF = /^[0-9a-f]{64}$/;
 
 const NO_CODES = () => Promise.reject(new Error("This page has no codes to type."));
 
@@ -27,10 +40,14 @@ export class HandIntroducer implements Introducing {
   /** Names of devices whose connection was lost since the person last connected one. */
   lost: string[] = [];
   private readonly guests = new Set<Guest>();
-  /** So that a device that is connected again takes its own place. */
-  private readonly page = randomId();
-  /** By page, so that one that is connected again is still the chosen one. */
-  private readonly ids = new Map<string, string>();
+  /**
+   * The ids of devices, by the secret that each was given. With it, one that is connected again is
+   * still the chosen one. Its name proves nothing, nor does anything else that it tells others.
+   */
+  private readonly given = new Map<string, string>();
+  /** The secrets that others gave to this device, newest last. */
+  private readonly tickets = new Set<string>();
+  private count = 0;
 
   constructor(private readonly handlers: IntroducerHandlers) {}
 
@@ -44,7 +61,7 @@ export class HandIntroducer implements Introducing {
       link.close();
       return Promise.reject(new Error("Too many devices are connected. Reload the page first."));
     }
-    const guest: Guest = { link, peer: null, page: null };
+    const guest: Guest = { link, peer: null, isTold: false, gaveTicket: false };
     this.guests.add(guest);
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => link.close(), HELLO_TIMEOUT);
@@ -53,15 +70,22 @@ export class HandIntroducer implements Introducing {
         this.remove(guest);
         reject(new Error("The other device left. Start again."));
       };
-      link.onMessage = (text) => {
+      const receive = async (text: string) => {
         const message = readMessage(text);
         if (!message) return link.close(); // not our page
         if (message.type === "hello") {
+          const peer = await this.greeted(guest, message);
           clearTimeout(timeout);
-          resolve(this.greeted(guest, message));
-        } else if (guest.peer) this.handlers.onSignal(guest.peer.id, message.data);
+          if (peer) resolve(peer);
+        } else if (message.type === "ticket") this.keep(guest, message.ticket);
+        else if (guest.peer) this.handlers.onSignal(guest.peer.id, message.data);
       };
-      this.tell(link, this.ownHello);
+      // One after the other, because checking who it is takes a moment.
+      let last: Promise<void> = Promise.resolve();
+      link.onMessage = (text) => {
+        last = last.then(() => receive(text)).catch(() => link.close());
+      };
+      this.introduce(guest).catch(() => link.close());
     });
   }
 
@@ -79,7 +103,7 @@ export class HandIntroducer implements Introducing {
 
   /** Only the name. Rooms are secrets between the tabs of one browser, or mean something to a server. */
   greet(): void {
-    for (const { link } of this.guests) this.tell(link, this.ownHello);
+    for (const { link, isTold } of this.guests) if (isTold) this.tell(link, this.hello([]));
   }
 
   signal(to: string, data: unknown): void {
@@ -105,30 +129,66 @@ export class HandIntroducer implements Introducing {
   createCode = NO_CODES;
   useCode = NO_CODES;
 
-  private get ownHello(): Message {
+  /**
+   * Nobody knows yet who is at the other end, so it gets a proof for every ticket. Those are of no
+   * use to others, nor on another connection.
+   */
+  private async introduce(guest: Guest): Promise<void> {
+    const { binding } = guest.link;
+    const proofs = await Promise.all([...this.tickets].map((ticket) => prove(ticket, binding)));
+    guest.isTold = true;
+    this.tell(guest.link, this.hello(proofs));
+  }
+
+  private hello(proofs: string[]): Hello {
     const { name } = this.handlers.greeting();
-    return { type: "hello", page: this.page, name, computer: !isHandheld() };
+    return { type: "hello", name, computer: !isHandheld(), proofs };
+  }
+
+  /** One for each connection, so that nobody can push out those of others. */
+  private keep(guest: Guest, ticket: string): void {
+    if (guest.gaveTicket) return;
+    guest.gaveTicket = true;
+    this.tickets.add(ticket);
+    const [oldest] = this.tickets;
+    if (oldest && this.tickets.size > MAX_TICKETS) this.tickets.delete(oldest);
   }
 
   private tell(link: HandLink, message: Message): void {
     link.send(JSON.stringify(message));
   }
 
-  private greeted(guest: Guest, { page, name, computer }: Hello): IntroducedPeer {
+  /** An open connection keeps its id: a later hello only brings a new name. */
+  private async greeted(guest: Guest, hello: Hello): Promise<IntroducedPeer | null> {
+    const id = guest.peer?.id ?? (await this.idOf(guest.link, hello.proofs));
+    if (!this.guests.has(guest)) return null; // it left meanwhile
     // Its earlier connection may not have noticed yet that it is gone.
     for (const other of [...this.guests]) {
-      if (other === guest || other.page !== page) continue;
+      if (other === guest || other.peer?.id !== id) continue;
       this.guests.delete(other);
       other.link.close();
     }
-    guest.page = page;
-    const id = this.ids.get(page) ?? `hand-${this.ids.size + 1}`;
-    this.ids.set(page, id);
+    const { name, computer } = hello;
     const peer = { id, name, computer, device: null, rooms: [], nearby: true, address: null };
     guest.peer = peer;
     this.lost = this.lost.filter((lost) => lost !== name);
     this.handlers.onChange();
     return peer;
+  }
+
+  /** The id that it had, when it proves that it has the ticket, or else a new one. */
+  private async idOf(link: HandLink, proofs: string[]): Promise<string> {
+    if (proofs.length > 0) {
+      for (const [ticket, id] of this.given) {
+        const expected = await prove(ticket, link.binding);
+        if (proofs.some((proof) => isSameSecret(proof, expected))) return id;
+      }
+    }
+    const ticket = randomId();
+    const id = `hand-${++this.count}`;
+    this.given.set(ticket, id);
+    this.tell(link, { type: "ticket", ticket });
+    return id;
   }
 
   private remove(guest: Guest): void {
@@ -152,9 +212,15 @@ function readMessage(text: string): Message | null {
     return null;
   }
   if (typeof message !== "object" || message === null) return null;
-  const { type, page, name, data, computer } = message;
+  const { type, name, data, computer, ticket, proofs } = message;
   if (type === "signal") return { type, data };
-  if (type !== "hello" || typeof page !== "string" || !/^[0-9a-f]{32}$/.test(page)) return null;
-  if (typeof name !== "string") return null;
-  return { type, page, name: cleanName(name) || "Device", computer: computer === true };
+  if (type === "ticket") {
+    return typeof ticket === "string" && TICKET.test(ticket) ? { type, ticket } : null;
+  }
+  if (type !== "hello" || typeof name !== "string") return null;
+  if (!Array.isArray(proofs) || proofs.length > MAX_TICKETS) return null;
+  if (!proofs.every((proof) => typeof proof === "string" && PROOF.test(proof))) return null;
+  return { type, name: cleanName(name) || "Device", computer: computer === true, proofs };
 }
+
+const prove = (ticket: string, binding: string) => hashText(`${ticket}:returns:${binding}`);

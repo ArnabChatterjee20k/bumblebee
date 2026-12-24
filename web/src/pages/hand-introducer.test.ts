@@ -7,6 +7,8 @@ import type { HandLink } from "./hand-link";
 class FakeLink {
   other: FakeLink | undefined;
   isClosed = false;
+  /** Different for every connection, and the same at both ends. */
+  binding = "";
   onMessage: (text: string) => void = () => {};
   onClose: () => void = () => {};
 
@@ -22,8 +24,11 @@ class FakeLink {
   }
 }
 
+let connections = 0;
+
 function linked(): [FakeLink, FakeLink] {
   const [a, b] = [new FakeLink(), new FakeLink()];
+  a.binding = b.binding = `connection ${++connections}`;
   a.other = b;
   b.other = a;
   return [a, b];
@@ -53,6 +58,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Everything said has been heard, such as the ticket for a new device. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
 test("devices learn each other's names, and pass signals on", async () => {
   const [phone, laptop] = [make("Phone"), make("Laptop")];
   const [a, b] = linked();
@@ -79,6 +87,7 @@ test("a lost device is named until it is connected again, in the place it had", 
   const [phone, laptop] = [make("Phone"), make("Laptop")];
   const first = linked();
   await Promise.all([add(phone.introducer, first[0]), add(laptop.introducer, first[1])]);
+  await settled();
   first[0].close();
   expect(phone.introducer.peers).toEqual([]);
   expect(phone.introducer.lost).toEqual(["Laptop"]);
@@ -97,8 +106,71 @@ test("a lost device is named until it is connected again, in the place it had", 
   expect(phone.introducer.lost).toEqual([]);
 });
 
+/** Connects to a page, writes down what it says, and says anything. */
+async function impostor(introducer: HandIntroducer) {
+  const [theirs, own] = linked();
+  const heard: string[] = [];
+  own.onMessage = (text) => heard.push(text);
+  const adding = add(introducer, theirs);
+  await vi.waitFor(() => expect(heard).toHaveLength(1));
+  return { heard, adding, say: (text: string) => own.send(text) };
+}
+
+test("a device can't take the place of another one with what that one told it", async () => {
+  const [phone, laptop] = [make("Phone"), make("Laptop")];
+  const connect = () => {
+    const [a, b] = linked();
+    return Promise.all([add(phone.introducer, a), add(laptop.introducer, b)]);
+  };
+  const [chosen] = await connect();
+  await settled();
+
+  // The laptop is connected to the impostor too, so that one has all that the laptop says.
+  const nearLaptop = await impostor(laptop.introducer);
+  expect(JSON.parse(nearLaptop.heard[0] ?? "").proofs).toHaveLength(1);
+  nearLaptop.say(nearLaptop.heard[0] ?? "");
+  await nearLaptop.adding;
+  const nearPhone = await impostor(phone.introducer);
+  nearPhone.say(JSON.stringify({ ...JSON.parse(nearPhone.heard[0] ?? ""), name: "Guest" }));
+  const guest = await nearPhone.adding;
+  expect(guest.id).not.toBe(chosen.id);
+
+  const stolen = [...nearLaptop.heard, ...nearPhone.heard];
+  const isLaptopThere = async () => {
+    const { peers } = phone.introducer;
+    expect(peers.filter(({ id }) => id === chosen.id).map(({ name }) => name)).toEqual(["Laptop"]);
+    expect(new Set(peers.map(({ id }) => id)).size).toBe(peers.length);
+  };
+  // On the open connection, while the laptop is there.
+  for (const text of stolen) nearPhone.say(text);
+  await settled();
+  await isLaptopThere();
+  expect(phone.introducer.peers.map(({ id }) => id)).toEqual([chosen.id, guest.id]);
+
+  // On a new one, after the laptop has gone.
+  laptop.introducer.disconnect();
+  await settled();
+  const later = await impostor(phone.introducer);
+  for (const text of stolen) later.say(text);
+  await later.adding;
+  await settled();
+  expect(phone.introducer.peers.map(({ id }) => id)).not.toContain(chosen.id);
+});
+
+test("after a reload a device is a new one", async () => {
+  const phone = make("Phone");
+  const ids = [];
+  for (const laptop of [make("Laptop"), make("Laptop")]) {
+    const [a, b] = linked();
+    const [peer] = await Promise.all([add(phone.introducer, a), add(laptop.introducer, b)]);
+    ids.push(peer.id);
+    a.close();
+  }
+  expect(ids[0]).not.toBe(ids[1]);
+});
+
 test("a device that sends something else is disconnected", async () => {
-  for (const text of ["", "null", "[]", '{"type":"hello","page":"1","name":"A"}', '{"type":"x"}']) {
+  for (const text of ["", "null", "[]", '{"type":"hello","name":"A"}', '{"type":"x"}']) {
     const { introducer } = make("Phone");
     const [a, b] = linked();
     const adding = add(introducer, a);

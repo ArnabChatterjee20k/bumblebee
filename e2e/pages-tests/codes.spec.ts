@@ -320,6 +320,7 @@ test.describe("a cut", () => {
       await finishWith(laptop, phone.page);
       expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
       await expect(from.transfer("film.mp4")).toContainText("Everything arrived");
+      await expect(from.page.getByRole("radio", { name: to.name })).toBeChecked();
     });
   }
 });
@@ -398,6 +399,17 @@ test("after a reload the sender hears that the devices have to connect first", a
   await expect(phone.transfer("film.mp4")).toContainText(`connect to ${LAPTOP} again`);
   await connect(phone, laptop);
   await expect(phone.transfer("film.mp4")).toContainText("choose the same files again");
+});
+
+test("a device whose page was reloaded has to be chosen again", async ({ phone, laptop }) => {
+  await connect(phone, laptop);
+  const other = phone.page.getByRole("radio", { name: LAPTOP });
+  await expect(other).toBeChecked();
+  await laptop.page.reload();
+  await connect(phone, laptop);
+  await expect(other).toBeVisible();
+  await expect(other).not.toBeChecked();
+  await expect(phone.page.getByText("Choose who to send to.")).toBeVisible();
 });
 
 test("a first code opened in a tab with the window open is asked about there", async ({

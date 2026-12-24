@@ -25,6 +25,7 @@ export class HandLink {
   /** Resolves when messages can be sent. */
   readonly opened: Promise<void>;
 
+  private readonly fingerprints = { offer: "", answer: "" };
   private readonly rtc = new RTCPeerConnection();
   private readonly channel = this.rtc.createDataChannel("introduce", { negotiated: true, id: 0 });
   private isOpen = false;
@@ -89,6 +90,11 @@ export class HandLink {
     await this.opened.finally(() => clearTimeout(timeout));
   }
 
+  /** Text that both sides know, and that no other connection has. */
+  get binding(): string {
+    return `${this.fingerprints.offer}:${this.fingerprints.answer}`;
+  }
+
   send(text: string): void {
     if (this.channel.readyState === "open" && text.length <= MAX_MESSAGE) this.channel.send(text);
   }
@@ -103,6 +109,7 @@ export class HandLink {
 
   private async take(code: Code): Promise<void> {
     await this.rtc.setRemoteDescription({ type: code.kind, sdp: toSdp(code) });
+    this.fingerprints[code.kind] = code.fingerprint.join();
   }
 
   private async describe(kind: CodeKind): Promise<string> {
@@ -115,6 +122,7 @@ export class HandLink {
         "This device is not on a network that others can reach. Connect it to your Wi-Fi, then try again.",
       );
     }
+    this.fingerprints[kind] = described.fingerprint.join();
     return writeCode({ kind, id: this.id, ...described });
   }
 
