@@ -882,8 +882,17 @@ test("what arrived before a reload can be deleted", async () => {
   expect((await reloaded.store.arrived(id)).chunks.size).toBe(0);
 });
 
-test("the copy of a download is shown after a reload, and is gone after an hour", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+test("what another tab took over is not deleted", async () => {
+  const { reloaded } = await reloadedInTheMiddle();
+  await eventually(() => expect(reloaded.device.state.stored).toHaveLength(1));
+  const [record] = await reloaded.store.transfers();
+  if (!record) throw new Error("Nothing is stored.");
+  await reloaded.store.putTransfer({ ...record, owner: "another tab" });
+  await reloaded.device.deleteStored(record.id);
+  expect((await reloaded.store.arrived(record.id)).chunks.get(0)?.size).toBe(2);
+});
+
+test("the copy of a finished download is shown after a reload", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   await phone.device.send(tabletId(), [file("a", 5)]);
   await eventually(() => tablet.is("waiting"));
@@ -892,15 +901,6 @@ test("the copy of a download is shown after a reload, and is gone after an hour"
   const reloaded = start("Tablet", new Store(tablet.store.name));
   await eventually(() => expect(reloaded.device.state.stored).toHaveLength(1));
   expect(reloaded.device.state.stored[0]).toMatchObject({ label: "a", bytes: 5, downloaded: true });
-  vi.advanceTimersByTime(50 * 60_000);
-  await pause(50);
-  expect(await reloaded.store.transfers()).toHaveLength(1);
-  await eventually(() => {
-    vi.advanceTimersByTime(5 * 60_000);
-    expect(reloaded.device.state.stored).toEqual([]);
-  });
-  expect(await reloaded.store.transfers()).toEqual([]);
-  tablet.is("done");
 });
 
 test("what another tab still receives is not shown as left over", async () => {

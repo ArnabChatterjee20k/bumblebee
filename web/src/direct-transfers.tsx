@@ -134,12 +134,12 @@ export function UnfinishedSendCard(props: {
 function storedText(stored: StoredFiles): string {
   const { from, size, arrived, bytes, downloaded } = stored;
   if (downloaded) {
-    return `Arrived. ${afterDownload(stored)} This browser still has a copy of ${formatSize(bytes)} and deletes it after an hour.`;
+    return `Arrived. ${afterDownload(stored)} This browser still has a copy of ${formatSize(bytes)}. You can delete it once the download is there.`;
   }
   const next = from
     ? `To continue, ${from} can send the same files again.`
     : "To continue, send the same files again.";
-  return `Not finished. ${formatSize(arrived)} of ${formatSize(size)} arrived. ${next} After 7 days this browser deletes what it has.`;
+  return `Not finished. ${formatSize(arrived)} of ${formatSize(size)} arrived. ${next} What arrived is kept for 7 days.`;
 }
 
 /** From before this page was reloaded. */
