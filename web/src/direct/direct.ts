@@ -13,7 +13,7 @@ import { download } from "./save";
 import { isSameSecret } from "./secret";
 import { Sending } from "./sending";
 import { prove } from "./session";
-import { Store } from "./store";
+import { StorageError, Store } from "./store";
 import { Tabs } from "./tabs";
 import { WakeLock } from "./wake-lock";
 import { within } from "./within";
@@ -364,10 +364,11 @@ export class DirectMode extends Observable implements Direct {
     if (open + unanswered.length >= MAX_PER_PEER) return;
     this.arriving.set(peer.id, open + 1);
     let connection: Connection | undefined;
+    let control: ControlStream | undefined;
     try {
       connection = this.openConnection(id, peer);
       connection.receive(signal);
-      const control = new ControlStream(connection);
+      control = new ControlStream(connection);
       await connection.opened;
       let message = await within(OFFER_TIMEOUT, control.next());
       let known: Known | null = null;
@@ -381,8 +382,11 @@ export class DirectMode extends Observable implements Direct {
       }
       if (message?.type === "offer") await this.receiveOffer(peer, control, message, known);
       else control.close();
-    } catch {
-      connection?.drop(); // a stranger that does not follow the rules gets no attention
+    } catch (error) {
+      if (error instanceof StorageError) {
+        control?.send({ type: "cancel", reason: "storage" });
+        control?.close();
+      } else connection?.drop(); // a stranger that does not follow the rules gets no attention
     } finally {
       const left = (this.arriving.get(peer.id) ?? 1) - 1;
       if (left > 0) this.arriving.set(peer.id, left);
@@ -558,7 +562,10 @@ export class DirectMode extends Observable implements Direct {
   }
 
   private deviceId(): Promise<string> {
-    this.device ??= this.remembered("device");
+    this.device ??= this.remembered("device").catch((error) => {
+      this.device = null;
+      throw error;
+    });
     return this.device;
   }
 
