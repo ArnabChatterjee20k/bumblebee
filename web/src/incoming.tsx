@@ -1,11 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ServerState, Transfer } from "./api";
 import type { DirectTransfer } from "./direct";
+import { directStatus } from "./direct-transfers";
 import type { Handled } from "./handled";
 import { senderName } from "./server-transfers";
 
-/** Files that wait for the person: to accept them, or to download them. */
-export type Waiting = { key: string; text: string } & (
+/**
+ * Files that wait for the person, to accept them or to download them. Accepted ones come
+ * after them and stay, also when they have ended, until the person removes them.
+ */
+export type Waiting = { key: string; text: string; asks: boolean } & (
   | { direct: DirectTransfer }
   | { ready: Transfer }
 );
@@ -19,10 +23,14 @@ export function waitingFiles(
   handled: Handled,
 ): Waiting[] {
   const offers = direct
-    .filter(({ direction, status }) => direction === "receive" && status === "waiting")
+    .filter(({ direction, status }) => direction === "receive" && status !== "declined")
     .map((transfer) => ({
       key: transfer.id,
-      text: `${transfer.peer.name} wants to send you ${transfer.label}`,
+      asks: transfer.status === "waiting",
+      text:
+        transfer.status === "waiting"
+          ? `${transfer.peer.name} wants to send you ${transfer.label}`
+          : `${transfer.label}: ${directStatus(transfer)}`,
       direct: transfer,
     }));
   if (!state) return offers;
@@ -31,10 +39,12 @@ export function waitingFiles(
     .sort((a, b) => b.created - a.created)
     .map((transfer) => ({
       key: transfer.id,
+      asks: true,
       text: sentYou(transfer, state),
       ready: transfer,
     }));
-  return [...offers, ...ready];
+  const all = [...offers, ...ready];
+  return [...all.filter(({ asks }) => asks), ...all.filter(({ asks }) => !asks)];
 }
 
 function isForPerson({ sender, recipient, complete }: Transfer, { me }: ServerState): boolean {
@@ -50,20 +60,21 @@ const SETTLE_MS = 500;
 const TOUCHES = ["pointerdown", "pointermove", "keydown", "scroll"];
 
 /**
- * Something new at the top moves everything below it. So it waits while the person is busy, and a
+ * Everything keeps its place, also when it was accepted, until something new comes to the top.
+ * That moves everything below it. So it waits while the person is busy, and a
  * bar over the page says that it is there. The bar also shows when the page is scrolled down.
  */
 export function useIncoming(waiting: Waiting[]) {
-  const [placed, setPlaced] = useState(() => new Set(waiting.map(({ key }) => key)));
+  const [placed, setPlaced] = useState(() => waiting.map(({ key }) => key));
   const [inView, setInView] = useState(true);
   const [settling, setSettling] = useState(false);
   const section = useRef<HTMLElement>(null);
   const below = useRef<HTMLElement>(null);
   const touchedAt = useRef(Number.NEGATIVE_INFINITY);
-  const shown = waiting.filter(({ key }) => placed.has(key));
+  const shown = placed.flatMap((key) => waiting.find((item) => item.key === key) ?? []);
   const keys = waiting.map(({ key }) => key).join();
   const shownKeys = shown.map(({ key }) => key).join();
-  const place = () => setPlaced(new Set(waiting.map(({ key }) => key)));
+  const place = () => setPlaced(waiting.map(({ key }) => key));
 
   useEffect(() => {
     const touched = () => {
@@ -121,7 +132,9 @@ export function useIncoming(waiting: Waiting[]) {
     if (isNew && navigator.userActivation?.hasBeenActive) navigator.vibrate?.(200);
   }, [keys]);
 
-  const needsBar = waiting.length > 0 && (shown.length < waiting.length || !inView);
+  const asking = waiting.filter(({ asks }) => asks);
+  const needsBar =
+    asking.length > 0 && (asking.some(({ key }) => !placed.includes(key)) || !inView);
   const show = () => {
     place();
     // The new cards are there after the next drawing.
