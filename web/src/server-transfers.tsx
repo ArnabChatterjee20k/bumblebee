@@ -48,7 +48,9 @@ function sentText(
       ? `Saved${name} in ${saveDir} on ${state.computer}`
       : `Saved on ${state.computer}${name}, in the folder “${state.saveFolder}”`;
   }
-  if (recipient.kind === "everyone") return "Sent. Every connected device can download it now.";
+  if (recipient.kind === "everyone") {
+    return "Sent. Every device can download it, also ones that connect later, until you remove it.";
+  }
   return `Sent. ${recipientName(recipient, state)} can download it now, or later.`;
 }
 
