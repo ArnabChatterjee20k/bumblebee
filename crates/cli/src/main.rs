@@ -11,7 +11,7 @@ use anyhow::bail;
 use bumblebee_core::{Error, Store};
 use bumblebee_server::control::News;
 use bumblebee_server::discovery::Discovery;
-use bumblebee_server::event::Event;
+use bumblebee_server::event::{Event, tidy};
 use bumblebee_server::http::{self, Invitation, Options, PinChoice, Server};
 use bumblebee_server::save_folder::{self, Terminal};
 use bumblebee_server::screen::{Screen, Start};
@@ -21,6 +21,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const PORT: u16 = 7878;
+/// Open pages ask every 1.5 seconds. Before it stops, they learn that the last file is complete.
+const LAST_LOOK: Duration = Duration::from_secs(3);
 
 /// The memory allocator of musl halves the speed of downloads.
 #[cfg(target_env = "musl")]
@@ -206,16 +208,56 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     screen.start(&invitation, &start);
 
     // On its own thread, because a terminal can hold up whoever writes to it.
+    let (over, nothing_left) = tokio::sync::oneshot::channel();
     let watched = server.clone();
-    std::thread::spawn(move || report(&screen, &watched, events, invitation));
-    network::serve(listener, tls, server.clone().routes(), stop_signal()).await;
+    std::thread::spawn(move || {
+        report(&screen, &watched, events, invitation, sending);
+        let _ = over.send(());
+    });
+    let stop = async {
+        tokio::select! {
+            () = stop_signal() => {}
+            _ = nothing_left => {}
+        }
+    };
+    network::serve(listener, tls, server.clone().routes(), stop).await;
     server.leave_network();
     Ok(())
 }
 
-/// Shows what happens, for as long as the server runs.
-fn report(screen: &Screen, server: &Server, mut events: Receiver<Event>, mut shown: Invitation) {
+/// Says which uploads are not complete, or `when_all_are`, and that it stops.
+fn say_goodbye(screen: &Screen, server: &Server, when_all_are: &str) {
+    let unfinished = server.unfinished().unwrap_or_default();
+    for upload in &unfinished {
+        screen.line(upload);
+    }
+    let why = match unfinished.is_empty() {
+        true => when_all_are,
+        false => "Nothing is offered any more",
+    };
+    screen.line(&format!("{why}, so bumblebee stops"));
+}
+
+/// Shows what happens. When `sending`, returns once nothing is offered any more and no transfer is
+/// running.
+fn report(
+    screen: &Screen,
+    server: &Server,
+    mut events: Receiver<Event>,
+    mut shown: Invitation,
+    sending: bool,
+) {
+    let mut stops_when_idle = false;
     loop {
+        if stops_when_idle && events.is_empty() {
+            if server.is_busy() {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            say_goodbye(screen, server, "All transfers are finished");
+            std::thread::sleep(LAST_LOOK);
+            return;
+        }
         let event = match events.blocking_recv() {
             // After missing some, this is the one that matters.
             Err(RecvError::Lagged(_)) => Event::InvitationChanged,
@@ -231,6 +273,25 @@ fn report(screen: &Screen, server: &Server, mut events: Receiver<Event>, mut sho
             continue;
         }
         screen.line(&event);
+        if matches!(event, Event::Offered { .. }) {
+            stops_when_idle = false;
+        }
+        if sending && matches!(event, Event::Removed { .. } | Event::Withdrawn { .. }) {
+            match server.offered() {
+                Ok(left) if left.is_empty() && server.is_busy() => {
+                    stops_when_idle = true;
+                    screen.line(
+                        &"Nothing is offered any more. bumblebee stops when the running transfers are finished",
+                    );
+                }
+                Ok(left) if left.is_empty() => {
+                    say_goodbye(screen, server, "Nothing is offered any more");
+                    return;
+                }
+                Ok(left) => screen.line(&format!("Still offered: {}", tidy(&left.join(", ")))),
+                Err(_) => {}
+            }
+        }
     }
 }
 
@@ -289,6 +350,10 @@ async fn hand_over(args: &ServeArgs, dir: &Path, offered: &[PathBuf]) -> anyhow:
         match news {
             Some(News::Line(line)) => screen.line(&line),
             Some(News::InvitationChanged(invitation)) => screen.invitation_changed(&invitation),
+            Some(News::Removed(line)) => {
+                screen.line(&line);
+                return Ok(Handed::Finished);
+            }
             None => bail!("the other bumblebee stopped, so your files are no longer offered"),
         }
     }
