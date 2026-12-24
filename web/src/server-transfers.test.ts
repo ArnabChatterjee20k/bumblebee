@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
+import type { ServerState, Transfer } from "./api";
 import { howChosen } from "./files";
-import { sameNames } from "./server-transfers";
+import { aboutRemoving, sameNames } from "./server-transfers";
 
 const chosen = (...paths: string[]) => howChosen(paths.map((path) => ({ path })));
 
@@ -22,4 +23,23 @@ test("the same files are recognised after they changed", () => {
   expect(same(["trip/new.txt", "trip/a.txt"], ["trip/a.txt"])).toBe(true);
   expect(same(["c.txt"], ["a.txt"])).toBe(false);
   expect(same(["other/a.txt"], ["trip/a.txt"])).toBe(false);
+});
+
+test("before removing it is clear whose files are deleted, and where", () => {
+  const state = {
+    me: { id: "me", name: "Tablet", owner: true, online: true },
+    computer: "office-pc",
+  } as ServerState;
+  const about = (sender: string | null) => aboutRemoving({ sender } as Transfer, state);
+  expect(about(null)).toEqual({
+    label: "Stop offering",
+    question: "Stop offering?",
+    explanation: "Nothing is deleted. The files stay on office-pc.",
+  });
+  expect(about("me").explanation).toBe(
+    "Deletes the copy on office-pc. The files on this device stay.",
+  );
+  expect(about("phone").explanation).toBe(
+    "Deletes the copy on office-pc. What was downloaded stays.",
+  );
 });
