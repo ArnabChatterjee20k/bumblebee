@@ -121,7 +121,7 @@ test("who was receiving reads what to do when a file is gone before the page saw
   await expect(sent).toHaveCount(0);
   await pc.goOnline();
   await expect(onPc).toContainText(
-    `No longer on its way. If all of it arrived, look for it in ${saveDir}.`,
+    `No longer on its way. If anything was saved, it’s in ${saveDir}. If something is missing, ask ${otherPhone.name} to send it again.`,
   );
   expect(await hashFile(join(saveDir, "film.mp4"))).toBe(await hashFile(film));
 });

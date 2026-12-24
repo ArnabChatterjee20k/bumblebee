@@ -98,9 +98,14 @@ export class Session extends Observable {
 
   /** Stops or removes something that came to this device. */
   async removeReceived(id: string): Promise<void> {
-    await deleteTransfer(id);
+    // Before the answer, because the list may be there first.
     this.removedHere.add(id);
-    this.dismissGone(id);
+    try {
+      await deleteTransfer(id);
+    } catch (error) {
+      this.removedHere.delete(id);
+      throw error;
+    }
     await this.refresh();
   }
 

@@ -37,14 +37,24 @@ test("one with the same name that came before does not hide it", () => {
   expect(updateGone(gone, state([earlier]), state([earlier]), none)).toEqual(gone);
 });
 
-test("the words are true whether or not all of it had arrived", () => {
+test("the words are true whether all, some or nothing of it had arrived", () => {
   const text = (kind: "computer" | "everyone", saveDir: string | null) =>
     goneText({ transfer: { ...film, recipient: { kind } }, sender: "Omar" }, "office-pc", saveDir);
   expect(text("everyone", null)).toBe(
     "No longer on its way. If you still need it, ask Omar to send it again.",
   );
   expect(text("computer", "/home/ana/Bumblebee")).toBe(
-    "No longer on its way. If all of it arrived, look for it in /home/ana/Bumblebee.",
+    "No longer on its way. If anything was saved, it’s in /home/ana/Bumblebee. If something is missing, ask Omar to send it again.",
   );
-  expect(text("computer", null)).toContain("look for it in the save folder on office-pc.");
+  expect(text("computer", null)).toContain("it’s in the save folder on office-pc.");
+});
+
+test("only the newest are kept", () => {
+  let gone = updateGone([], null, state([]), none);
+  for (let i = 0; i < 60; i++) {
+    const next = { ...film, id: `t${i}`, label: `film ${i}` };
+    gone = updateGone(gone, state([next]), state([]), none);
+  }
+  expect(gone).toHaveLength(50);
+  expect(gone[0]?.transfer.id).toBe("t59");
 });
