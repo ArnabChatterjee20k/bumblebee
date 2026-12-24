@@ -307,7 +307,7 @@ impl Server {
 
     /// What devices began to send during this run and is not complete, in words.
     pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
-        let devices = self.store.devices()?;
+        let devices = self.computer.devices()?;
         let began = |id: &str| lock(&self.last_received).contains_key(id);
         let transfers = self.store.transfers()?.into_iter();
         let unfinished = transfers.filter(|t| !t.complete && began(&t.id));
