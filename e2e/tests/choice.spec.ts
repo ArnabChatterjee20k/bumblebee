@@ -40,6 +40,10 @@ test("files for a device that left go to nobody until someone is chosen again", 
   // Someone called Bob is there. Nothing shows that it is the same device, so the page asks.
   await bob.page.goto(address);
   const newBob = cem.page.getByRole("radio", { name: "Bob" });
+  await expect(
+    cem.page.getByText("The connection to Bob was interrupted. Tap Bob again to send files there."),
+  ).toBeVisible();
+  await expect(cem.page.getByText("no longer connected")).toHaveCount(0);
   await expect(newBob).not.toBeChecked();
   await expect(chooseFiles(cem)).toBeDisabled();
   await newBob.check();

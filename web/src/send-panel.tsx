@@ -29,17 +29,27 @@ const about = (target: Target, inServerMode: boolean): string => {
 };
 
 /** Why nothing can be sent right now, and what to do. */
-function awayText({ target }: Choice, removed: boolean): string {
+function awayText({ target }: Choice, removed: boolean, targets: Target[]): string {
+  const { name } = target;
+  if (removed && target.recipient) {
+    return `${name} was removed from the list. Choose who to send to.`;
+  }
   if (removed) {
-    const what = target.recipient ? "was removed from the list" : "is no longer connected";
-    return `${target.name} ${what}. Choose who to send to.`;
+    const isHere = targets.some((t) => t.kind === "device" && t.online && t.name === name);
+    return isHere
+      ? `The connection to ${name} was interrupted. Tap ${name} again to send files there.`
+      : `${name} is no longer connected. Choose who to send to.`;
   }
   const otherWay = target.key === COMPUTER ? "Save it there" : "Through a computer";
-  return `${target.name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
+  return `${name} can’t be reached directly right now. Open bumblebee there, or choose “${otherWay}”.`;
 }
 
-export function SendPanel(props: { session: Session | null; direct: Direct }) {
-  const { session, direct } = props;
+export function SendPanel(props: {
+  session: Session | null;
+  direct: Direct;
+  onSendDirectly: (peerId: string, files: OutgoingFile[]) => Promise<void>;
+}) {
+  const { session, direct, onSendDirectly } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
   const [earlier] = useState(earlierChoice);
   const [waysUsedFor, setWaysUsedFor] = useState<string | null>(null);
@@ -107,7 +117,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
     if (!ready) {
       setProblem(`Nothing was sent. When ${target.name} is back, choose the files again.`);
     } else if (isDirect && target.peerId) {
-      await direct.send(target.peerId, files).catch((error) => setProblem(errorText(error)));
+      await onSendDirectly(target.peerId, files).catch((error) => setProblem(errorText(error)));
     } else if (!isDirect && target.recipient) {
       session?.send(target.recipient, files);
     }
@@ -242,7 +252,7 @@ export function SendPanel(props: { session: Session | null; direct: Direct }) {
         />
       )}
       <p class="away" aria-live="polite">
-        {choice && !ready && awayText(choice, removed)}
+        {choice && !ready && awayText(choice, removed, targets)}
       </p>
       {targets.length > 0 && !removed && (
         <p class="recipient" id={`${id}-recipient`}>
