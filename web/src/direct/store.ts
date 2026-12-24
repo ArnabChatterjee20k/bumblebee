@@ -52,6 +52,18 @@ export interface Arrived {
   chunks: Map<number, Set<number>>;
 }
 
+/** The browser could not read or write. Chrome 153 also says it like this when the disk is full. */
+export class StorageError extends Error {
+  constructor(
+    cause?: unknown,
+    message = "This device can’t store anything right now. Its disk may be full: free some up and send the same files again.",
+  ) {
+    super(message, { cause });
+  }
+}
+
+const isFull = (error: unknown) => error instanceof Error && error.name === "QuotaExceededError";
+
 /**
  * What direct mode remembers in IndexedDB. A chunk's presence is the record that it arrived, so
  * data and progress cannot disagree.
@@ -133,12 +145,20 @@ export class Store {
     return { saved: saved.filter(({ unfinished }) => !unfinished), chunks };
   }
 
-  putChunks(id: string, chunks: Chunk[]): Promise<void> {
-    return this.write(["chunks"], (store) => {
-      for (const { file, chunk, data } of chunks) {
-        store("chunks").put(new Blob([data]), [id, file, chunk]);
-      }
+  /** Only while the transfer is recorded: without the record nobody would ever delete them. */
+  async putChunks(id: string, chunks: Chunk[]): Promise<void> {
+    let isRecorded = false;
+    await this.write(["transfers", "chunks"], (store) => {
+      const request = store("transfers").getKey(id);
+      request.onsuccess = () => {
+        isRecorded = request.result !== undefined;
+        if (!isRecorded) return;
+        for (const { file, chunk, data } of chunks) {
+          store("chunks").put(new Blob([data]), [id, file, chunk]);
+        }
+      };
     });
+    if (!isRecorded) throw new StorageError();
   }
 
   /** Refers to the stored chunks without loading them. */
@@ -220,16 +240,39 @@ export class Store {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    return this.database;
+    const opening = this.database;
+    // So the next one tries again.
+    opening.catch(() => this.forgetDatabase(opening));
+    return opening;
+  }
+
+  private forgetDatabase(opened: Promise<IDBDatabase>): void {
+    if (this.database === opened) this.database = null;
+  }
+
+  private async transaction(names: string[], mode: IDBTransactionMode): Promise<IDBTransaction> {
+    const opened = this.open();
+    const database = await opened;
+    try {
+      return database.transaction(names, mode);
+    } catch {
+      // The browser closes it when the disk is full, and may have deleted what was in it.
+      this.forgetDatabase(opened);
+      return (await this.open()).transaction(names, mode);
+    }
   }
 
   private async read<T>(name: string, ask: (store: IDBObjectStore) => IDBRequest): Promise<T> {
-    const database = await this.open();
-    return new Promise((resolve, reject) => {
-      const request = ask(database.transaction(name).objectStore(name));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
+    try {
+      const transaction = await this.transaction([name], "readonly");
+      return await new Promise((resolve, reject) => {
+        const request = ask(transaction.objectStore(name));
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } catch (error) {
+      throw new StorageError(error);
+    }
   }
 
   /** Checks and changes in one transaction, so no other tab gets in between. */
@@ -250,13 +293,16 @@ export class Store {
     names: string[],
     change: (store: (name: string) => IDBObjectStore) => void,
   ): Promise<void> {
-    const database = await this.open();
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction(names, "readwrite");
-      transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(transaction.error);
-      change((name) => transaction.objectStore(name));
-    });
+    try {
+      const transaction = await this.transaction(names, "readwrite");
+      await new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+        change((name) => transaction.objectStore(name));
+      });
+    } catch (error) {
+      throw isFull(error) ? error : new StorageError(error);
+    }
   }
 }
 
