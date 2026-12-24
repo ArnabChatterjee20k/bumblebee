@@ -176,7 +176,7 @@ struct DownloadKey {
 struct Downloaded {
     /// Every open request for it holds a copy.
     requests: Arc<()>,
-    /// When something was last sent.
+    /// When something was last sent, or still being read here.
     moved: Instant,
     /// Empty again when the device has all of it, because it may ask for it once more.
     parts: Coverage,
@@ -462,11 +462,18 @@ impl Server {
             Arc::strong_count(&download.requests) > 1 && download.moved.elapsed() > *STANDS_STILL
         });
         let mut lines: Vec<String> = still
-            .map(|Downloaded { by, what, .. }| {
-                let (by, what) = (tidy(by), tidy(what));
-                format!(
-                    "{by}'s download of {what} stands still. It may be paused, or {by} lost its connection. bumblebee keeps waiting; Ctrl-C stops it"
-                )
+            .map(|download| {
+                let (by, what) = (tidy(&download.by), tidy(&download.what));
+                let state = match download.complete {
+                    // Its first connection can hang while it goes on over another one.
+                    true => format!(
+                        "{by} has all of {what}, but one more download of it is open and stands still"
+                    ),
+                    false => format!(
+                        "{by}'s download of {what} stands still. It may be paused, or {by} lost its connection"
+                    ),
+                };
+                format!("{state}. bumblebee keeps waiting; Ctrl-C stops it")
             })
             .collect();
         lines.sort();
