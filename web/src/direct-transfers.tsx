@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import { downloadsPlace } from "./device-name";
-import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
-import { percent } from "./format";
+import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
+import { formatSize, percent } from "./format";
 import type { Target } from "./targets";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText, FieldForm } from "./ui";
@@ -14,7 +14,7 @@ export const directActive = ({ status }: DirectTransfer) => !ENDED.includes(stat
 /** The folders people chose when they accepted, by transfer. */
 const chosenFolders = new Map<string, string>();
 
-function savedText({ id, files, label }: DirectTransfer): string {
+function savedText({ id, files, label }: Pick<DirectTransfer, "id" | "files" | "label">): string {
   const folder = chosenFolders.get(id);
   if (folder === "") return "In the folder you chose";
   if (folder !== undefined) return `In the folder “${folder}” you chose`;
@@ -120,6 +120,48 @@ export function UnfinishedSendCard(props: {
         <button type="button" class="button quiet" onClick={onForget}>
           Remove from list
         </button>
+      </div>
+    </TransferCard>
+  );
+}
+
+function storedText(stored: StoredFiles): string {
+  const { from, size, arrived, bytes, downloaded } = stored;
+  if (downloaded) {
+    return `${savedText(stored)}. This browser still has a copy of ${formatSize(bytes)} and deletes it after an hour.`;
+  }
+  const next = from
+    ? `To continue, ${from} can send the same files again.`
+    : "To continue, send the same files again.";
+  return `Not finished. ${formatSize(arrived)} of ${formatSize(size)} arrived. ${next} After 7 days this browser deletes what it has.`;
+}
+
+/** From before this page was reloaded. */
+export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Direct }) {
+  const { id, label, from, files, size, bytes } = stored;
+  const [problem, setProblem] = useState<string | null>(null);
+  const remove = () =>
+    direct
+      .deleteStored(id)
+      .catch(() =>
+        setProblem("This could not be deleted. Close other tabs with this page and try again."),
+      );
+  return (
+    <TransferCard
+      label={label}
+      who={from ? `From ${from}, directly` : undefined}
+      files={files}
+      size={size}
+      status={problem ?? storedText(stored)}
+      problem={problem !== null}
+      progress={null}
+    >
+      <div class="actions">
+        <ConfirmButton
+          label={stored.downloaded ? "Delete the copy" : "Delete what arrived"}
+          question={`Delete ${formatSize(bytes)}?`}
+          onConfirm={remove}
+        />
       </div>
     </TransferCard>
   );

@@ -128,10 +128,16 @@ export class Receiving extends Session {
     await this.finishing;
   }
 
+  /** The browser keeps the space of a download until the page lets go of it. */
+  release(): void {
+    this.releaseDownload();
+    this.releaseDownload = () => {};
+  }
+
   /** Pieces that another tab still counts on stay. */
   async dismiss(isBusyElsewhere: (owner: string) => Promise<boolean>): Promise<void> {
     await this.stop();
-    this.releaseDownload();
+    this.release();
     const earlier = await this.earlier;
     if (earlier && !(await isBusyElsewhere(earlier.owner))) {
       await this.store.forget(this.id, earlier.owner);
@@ -173,6 +179,12 @@ export class Receiving extends Session {
       owner: this.owner,
       updated: Date.now(),
       downloaded: false,
+      about: {
+        label: this.label,
+        from: this.peer.name,
+        files: this.files.length,
+        size: this.size,
+      },
     });
     if (this.folder) await removeUnfinished(this.store, this.id, this.folder);
     const missing = await this.findMissing();

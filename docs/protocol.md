@@ -202,6 +202,8 @@ Sizes in an offer are claims. Showing it needs no memory for them, and a transfe
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.
+After a reload the page lists what is left, and the person can delete it. By itself it goes 7 days after it was last accepted, or an hour
+after it was handed to the downloads, as soon as a page is open.
 
 ## Handing files to a running server
 

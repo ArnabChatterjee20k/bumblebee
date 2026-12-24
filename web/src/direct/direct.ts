@@ -15,7 +15,7 @@ import { download } from "./save";
 import { isSameSecret } from "./secret";
 import { Sending } from "./sending";
 import { prove } from "./session";
-import { StorageError, Store } from "./store";
+import { StorageError, Store, type StoredFiles } from "./store";
 import { Tabs } from "./tabs";
 import { FORGET_AFTER, REFUSE_AFTER, type Try, TryGuard } from "./try-guard";
 import { WakeLock } from "./wake-lock";
@@ -49,6 +49,7 @@ const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
 const READ_AGAIN_AFTER = 1000;
+const CLEAN_UP_EVERY = 5 * 60_000;
 const DISTRUST_FOR = 60_000;
 const OTHERS_FIRST = 1000;
 const OFFER_TIMEOUT = 20_000;
@@ -90,6 +91,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly keptMark: KeptMark;
   private lost: Kept = { pin: false, paired: false };
   private isUnreadable = false;
+  private stored: StoredFiles[] = [];
+  private cleaning: ReturnType<typeof setInterval> | undefined;
   private readAgain: ReturnType<typeof setTimeout> | undefined;
   private rooms: string[] = [];
   /** Only tabs of this browser know it, so whoever is in it is this device. */
@@ -120,6 +123,7 @@ export class DirectMode extends Observable implements Direct {
       })),
       transfers: this.transfers.map((transfer) => transfer.snapshot),
       warning: this.warning,
+      stored: this.stored.filter(({ id }) => !this.transfer(id)),
       lost: lostText(this.lost),
     };
   }
@@ -127,6 +131,7 @@ export class DirectMode extends Observable implements Direct {
   start(): void {
     if (this.look !== undefined) return;
     this.look = setInterval(() => this.lookForLost(), LOOK_EVERY);
+    this.cleaning = setInterval(() => this.cleanUp().catch(() => {}), CLEAN_UP_EVERY);
     this.tabs = new Tabs((owner) =>
       this.transfers.some((t) => t instanceof Receiving && t.owner === owner && !t.ended),
     );
@@ -145,6 +150,7 @@ export class DirectMode extends Observable implements Direct {
 
   stop(): void {
     clearInterval(this.look);
+    clearInterval(this.cleaning);
     clearTimeout(this.readAgain);
     this.look = undefined;
     this.tabs?.close();
@@ -274,12 +280,39 @@ export class DirectMode extends Observable implements Direct {
     const transfer = this.transfer(id);
     if (!transfer) return;
     this.hide(transfer);
-    if (transfer instanceof Receiving)
+    if (transfer instanceof Receiving) {
       await transfer.dismiss((owner) => this.isBusyElsewhere(owner));
-    else {
+      await this.findStored();
+    } else {
       transfer.cancel();
       if (transfer.searchTag) this.removed.push(transfer);
     }
+  }
+
+  async deleteStored(id: string): Promise<void> {
+    const one = this.stored.find((stored) => stored.id === id);
+    if (!one) return;
+    if (await this.isBusyElsewhere(one.owner)) throw new Error("Another tab is working on it.");
+    await this.store.forget(id, one.owner);
+    await this.findStored();
+  }
+
+  private async findStored(): Promise<void> {
+    const all = await this.store.storedFiles();
+    const areBusy = await Promise.all(all.map(({ owner }) => this.isBusyElsewhere(owner)));
+    this.stored = all.filter((_, i) => !areBusy[i]);
+    this.changed();
+  }
+
+  /** Also while the page stays open for days. */
+  private async cleanUp(): Promise<void> {
+    await this.store.cleanUp();
+    const recorded = new Set((await this.store.transfers()).map(({ id }) => id));
+    for (const transfer of this.transfers) {
+      if (transfer instanceof Receiving && transfer.status === "done" && !recorded.has(transfer.id))
+        transfer.release();
+    }
+    await this.findStored();
   }
 
   private async isBusyElsewhere(owner: string): Promise<boolean> {
@@ -670,6 +703,7 @@ export class DirectMode extends Observable implements Direct {
     } finally {
       this.changed();
     }
+    this.findStored().catch(() => {}); // it asks the other tabs, and nothing waits for it
     await this.loadRooms();
     this.introducer.greet();
   }
