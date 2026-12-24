@@ -6,15 +6,19 @@ import {
   type Control,
   checkMissing,
   missingBytes,
+  ProtocolError,
   type ReconnectKey,
 } from "./messages";
 import { randomId } from "./random";
 import { isSameSecret } from "./secret";
 import { type End, prove, Session } from "./session";
 import type { Store } from "./store";
+import { within } from "./within";
 
 /** How long to look for a device that maybe never accepted. */
 const GIVE_UP_AFTER = 20_000;
+/** The page answers this by itself, without the person. */
+const PROOF_TIMEOUT = 10_000;
 
 export class Sending extends Session {
   readonly direction = "send";
@@ -52,27 +56,30 @@ export class Sending extends Session {
     this.earlierKey = key;
   }
 
-  async attach(control: ControlStream): Promise<void> {
-    if (this.ended) {
-      control.send({ type: "cancel" });
+  /** False when the device could not prove that it is the receiver. Otherwise ends with the talk. */
+  async attach(control: ControlStream, peer = this.peer): Promise<boolean> {
+    this.first ??= control;
+    if (control !== this.first && !(await this.isReceiver(control).catch(() => false))) {
       control.close();
-      return;
+      if (this.stage === "reconnecting") this.setStage("reconnecting", notKnown(this.peer.name));
+      return false;
     }
     clearTimeout(this.givingUp);
-    this.first ??= control;
+    this.peer = peer;
     const { device, transfer, label, files } = this;
-    const known = control === this.first ? this.earlierKey : this.reconnectKey;
+    const known = control === this.first ? this.earlierKey : null;
     const proof = known ? await prove(known.secret, "sender", control) : undefined;
     const reconnect = control === this.first ? this.reconnectKey : undefined;
     // Kept before it is told, so the other device never knows a key that is lost here.
     if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
     if (this.ended) {
       control.close();
-      return;
+      return true;
     }
     control.send({ type: "offer", device, transfer, label, files, reconnect, proof });
     this.setStage("waiting");
     await this.converse(control);
+    return true;
   }
 
   submitPin(pin: string): void {
@@ -98,6 +105,7 @@ export class Sending extends Session {
         this.chunks?.resend(message.file, message.chunk);
         break;
       case "done":
+        if (this.stage !== "active") throw new ProtocolError();
         this.transferred = this.size;
         this.end("done");
         break;
@@ -146,16 +154,16 @@ export class Sending extends Session {
     for (const key of keys) if (key) this.store.forgetSendingKey(key.tag).catch(() => {});
   }
 
+  /** Any device can say that it knows the tag. Only the one that knows the secret is believed. */
+  private async isReceiver(control: ControlStream): Promise<boolean> {
+    const { secret } = this.reconnectKey;
+    const expected = await prove(secret, "receiver", control);
+    control.send({ type: "known", proof: await prove(secret, "sender", control) });
+    const answer = await within(PROOF_TIMEOUT, control.next());
+    return answer?.type === "known" && isSameSecret(answer.proof, expected);
+  }
+
   private async start(control: ControlStream, accept: Accept): Promise<void> {
-    if (control !== this.first) {
-      const expected = await prove(this.reconnectKey.secret, "receiver", control);
-      if (this.control !== control) return;
-      if (!isSameSecret(accept.proof ?? "", expected)) {
-        this.hangUp();
-        this.lost();
-        return;
-      }
-    }
     checkMissing(accept.missing, this.files);
     this.accepted = true;
     if (this.earlierKey?.tag !== accept.reconnect.tag) this.forget(this.earlierKey);
@@ -173,6 +181,9 @@ export class Sending extends Session {
     await this.chunks.run();
   }
 }
+
+const notKnown = (name: string) =>
+  `Still looking for ${name}. If it doesn't come back, reload the page there.`;
 
 function toMeta({ path, file }: OutgoingFile) {
   return { path, size: file.size, modified: file.lastModified };

@@ -4,11 +4,11 @@ import { CHUNK_SIZE, encodeFrame, fileListHash } from "../chunk";
 import { zip } from "../zip";
 import { WINDOW } from "./chunk-sender";
 import { ControlStream } from "./link";
-import type { Offer, ReconnectKey } from "./messages";
+import type { Control, Offer, ReconnectKey } from "./messages";
 import { Receiving } from "./receiving";
 import { FolderSaver, removeUnfinished, whileSaving } from "./save";
 import { Sending } from "./sending";
-import type { Session } from "./session";
+import { prove, type Session } from "./session";
 import { Store, type TransferRecord } from "./store";
 import { FakeFolder, FakeLink, FakeLocks, pause } from "./testing";
 
@@ -64,6 +64,11 @@ async function connect(
   const links = FakeLink.pair();
   const control = new ControlStream(links[1]);
   sending.attach(new ControlStream(links[0]));
+  if (receiving) {
+    await control.next(); // the sender's proof
+    const proof = await prove(receiving.reconnectKey.secret, "receiver", control);
+    control.send({ type: "known", proof });
+  }
   const offer = (await control.next()) as Offer;
   if (receiving) {
     receiving.continue(control);
@@ -256,7 +261,16 @@ test("goes on with a receiver whose page makes the key itself", async () => {
   await reaches(sending, "done");
 });
 
-test("a stranger cannot take the receiver's place after a drop", async () => {
+const strangeKey = { tag: "1".repeat(32), secret: "0".repeat(32) };
+
+test.each<[Control]>([
+  [{ type: "known", proof: "0".repeat(64) }],
+  [{ type: "accept", missing: [[0, [0, 1]]], reconnect: strangeKey }],
+  [{ type: "done" }],
+  [{ type: "cancel" }],
+  [{ type: "decline" }],
+  [{ type: "pinNeeded", wrong: false }],
+])("after a drop a stranger is not believed: %j", async (lie) => {
   const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
   const { receiving, links } = await connect(sending);
   links[0].stopAfter = 2.5 * CHUNK_SIZE;
@@ -267,12 +281,40 @@ test("a stranger cannot take the receiver's place after a drop", async () => {
 
   const [link, strange] = FakeLink.pair();
   const stranger = new ControlStream(strange);
-  sending.attach(new ControlStream(link));
+  const attached = sending.attach(new ControlStream(link), { id: "x", name: "Stranger" });
   await stranger.next();
-  const reconnect = { tag: receiving.reconnectKey.tag, secret: "0".repeat(32) };
-  stranger.send({ type: "accept", missing: [[0, [0, 1]]], reconnect, proof: "0".repeat(64) });
-  await reaches(sending, "reconnecting");
+  stranger.send(lie);
+  stranger.send({ type: "done" });
+  await attached;
+  expect(sending.snapshot).toMatchObject({ status: "reconnecting", peer });
+  expect(link.controlSent.map((text) => JSON.parse(text).type)).toEqual(["known"]);
   expect(link.dataSent).toBe(0);
+
+  await connect(sending, receiving);
+  await reaches(sending, "done");
+  await reaches(receiving, "done");
+});
+
+test("what was never accepted cannot be done", async () => {
+  const [link, other] = FakeLink.pair();
+  const sending = await makeSending([file("a", "hello")]);
+  sending.attach(new ControlStream(link));
+  new ControlStream(other).send({ type: "done" });
+  await until(() => sending.ended);
+  expect(sending.status).toBe("failed");
+});
+
+test("the sender hears that it was cancelled while the connection was lost", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving, links } = await connect(sending);
+  links[0].stopAfter = 1.5 * CHUNK_SIZE;
+  await receiving.accept();
+  await until(() => receiving.snapshot.transferred > 0);
+  links[0].cut();
+  await reaches(sending, "reconnecting");
+  receiving.cancel();
+  await connect(sending, receiving);
+  await reaches(sending, "cancelled");
 });
 
 test.each(["send", "receive"] as const)(

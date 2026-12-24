@@ -44,7 +44,7 @@ export interface DirectTransfer {
   status: DirectStatus;
   /** Both people see the same number when nobody sits in between. */
   checkNumber: string | null;
-  /** Set when status is "failed", or "pinNeeded" after a wrong PIN. */
+  /** Set when status is "failed", "pinNeeded" after a wrong PIN, or "reconnecting" in vain. */
   message: string | null;
   /**
    * Where accepted files go: into the folder the person chose, or to the browser's downloads. The
