@@ -1,5 +1,5 @@
 import { chunkCount, chunkLength } from "../chunk";
-import { zip } from "../zip";
+import { sizeOf, zip } from "../zip";
 import { type Chunk, ChunkReceiver } from "./chunk-receiver";
 import type { ControlStream } from "./link";
 import type { ReconnectKey } from "./messages";
@@ -19,7 +19,17 @@ import { TryGuard } from "./try-guard";
 
 const PARALLEL_SAVES = 4;
 
+const JOIN_AFTER = 300;
+
 export type Download = (content: Blob, name: string) => () => void;
+
+/** Never right after reading the pieces: that is when Chrome is most likely to end the page. */
+async function joined(pieces: Blob[]): Promise<Blob> {
+  const [first] = pieces;
+  if (first && pieces.length === 1) return first;
+  await new Promise((resolve) => setTimeout(resolve, JOIN_AFTER));
+  return new Blob(pieces);
+}
 
 export class Receiving extends Session {
   readonly direction = "receive";
@@ -308,28 +318,29 @@ export class Receiving extends Session {
   private async collect(): Promise<{ content: Blob; name: string }> {
     const [first] = this.files;
     if (first && this.files.length === 1) {
-      const content = await this.arrivedFile(0);
+      const pieces = await this.arrivedFile(0);
+      const content = await joined(pieces);
       return { content, name: cleanPath(first.path).split("/").pop() ?? "" };
     }
     const names = new FreeNames();
     const entries = [];
     for (const [file, { path, modified }] of this.files.entries()) {
-      const content = await this.arrivedFile(file);
-      entries.push({ path: names.take(cleanPath(path)), modified, content });
+      const pieces = await this.arrivedFile(file);
+      entries.push({ path: names.take(cleanPath(path)), modified, pieces });
     }
     return { content: await zip(entries), name: `${this.label.replace(/[/\\]/g, "_")}.zip` };
   }
 
   /** Never hands over a file that is not whole, whatever happened to the storage. */
-  private async arrivedFile(file: number): Promise<Blob> {
-    const content = await this.store.file(this.id, file);
-    if (content.size !== this.files[file]?.size) {
+  private async arrivedFile(file: number): Promise<Blob[]> {
+    const pieces = await this.store.pieces(this.id, file);
+    if (sizeOf(pieces) !== this.files[file]?.size) {
       throw new StorageError(
         null,
         "Part of what arrived is gone from this browser. Send the same files again.",
       );
     }
-    return content;
+    return pieces;
   }
 
   private saveIfComplete(file: number): void {
@@ -349,9 +360,9 @@ export class Receiving extends Session {
         if (!path) return;
         const { folder } = this;
         if (!folder) return;
-        const content = await this.arrivedFile(file);
+        const pieces = await this.arrivedFile(file);
         await whileSaving(this.id, async () => {
-          const place = await folder.save(path, content, (empty) =>
+          const place = await folder.save(path, pieces, (empty) =>
             this.store.markUnfinished(this.id, { file, ...empty }, this.owner),
           );
           await this.store.markSaved(this.id, { file, ...place }, this.owner);
