@@ -44,7 +44,7 @@ export function directStatus(transfer: DirectTransfer): string {
       return "Paused";
     case "reconnecting":
       return sending
-        ? "Connection lost. Trying again…"
+        ? (message ?? "Connection lost. Trying again…")
         : `Connection lost. Trying again… If ${peer.name} closed the page, they can choose the same files again to continue.`;
     case "saving":
       return "Putting the files together…";

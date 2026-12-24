@@ -168,19 +168,20 @@ The receiver answers on the same `data` channel with text: the number of bytes o
 Both sides of a transfer know a key, `{"tag", "secret"}`, each part 32 random hex digits. With it a lost connection comes back without another Accept, and a later try at the same files goes on from what is there.
 
 - The sender makes a new key for every try and sends it in its first offer, as `"reconnect"`. `accept` repeats it, as `"reconnect"`. Both sides remember it: the sender until everything has arrived, at most 7 days.
-- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it. Before a new try, the sender asks the chosen device in the same way about the keys of earlier tries.
-- An offer has `"proof"` when the sender knows a key from before: blake3 hex of `secret:sender:<both DTLS fingerprints>`. `accept` has a `"proof"` with `receiver` in place of `sender`. The proof is of no use on another connection.
+- After a loss the sender signals `{"looking": tag}` to every device it sees. The one that knows the tag answers `{"here": tag}`, and the sender connects to it. Anyone can say that, so both prove it first, see below. Before a new try, the sender asks the chosen device in the same way about the keys of earlier tries.
+- On a connection that came back both sides first send `{"type": "known", "proof"}`, the sender before the receiver. The proof is blake3 hex of `secret:sender:<both DTLS fingerprints>`, or with `receiver` in place of `sender`, so it is of no use on another connection. Only then comes the offer. A device without the right proof, or that says nothing for 10 seconds, is told nothing about the files, nothing it says counts, and the search goes on. For a minute, others that answer go before it.
+- The first offer of a new try has the sender's `"proof"` too, when the chosen device knows a key from an earlier try.
 - When nobody answers within 20 seconds and the sender never heard an `accept`, it gives up.
 
 What the receiver does with an offer:
 
-| `reconnect` | `proof`       |                                                                                                                                                            |
-| ----------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| no          | right         | The connection is back. An accepted transfer goes on, a cancelled one is answered with `cancel`                                                            |
-| yes         | right         | A new try by the same device. A running transfer goes on with the new key. Otherwise the person is asked, and what has arrived counts                      |
-| yes         | none or wrong | Could be anyone, because the device id and the list of files are no secret. It is a transfer of its own: it neither ends another nor uses what has arrived |
+| `reconnect` | proof                 |                                                                                                                                                            |
+| ----------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| no          | right, before `offer` | The connection is back. An accepted transfer goes on, a cancelled one is answered with `cancel`                                                            |
+| yes         | right                 | A new try by the same device. A running transfer goes on with the new key. Otherwise the person is asked, and what has arrived counts                      |
+| yes         | none or wrong         | Could be anyone, because the device id and the list of files are no secret. It is a transfer of its own: it neither ends another nor uses what has arrived |
 
-A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`.
+A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`. It doesn't know `known` either: after a loss it sends its proof in the offer, which the receiver still takes. As the receiver it can't answer, so the sender keeps looking and says that the page there should be reloaded. What has arrived still counts then.
 
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 
