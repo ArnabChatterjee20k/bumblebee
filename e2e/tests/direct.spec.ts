@@ -35,6 +35,12 @@ test("a phone sends a file and a folder directly to another phone", async ({
   // Both people see the same number, so nobody sits in between.
   const number = /\d{3} \d{3}/.exec(await question.innerText())?.[0] ?? "no number";
   await expect(phone.transfer("video.mp4")).toContainText(number);
+  await expect(question).toContainText("compare them before you accept");
+  await expect(phone.transfer("video.mp4")).toContainText(
+    "compare them before Ravi’s phone accepts",
+  );
+  await expect(question).toContainText("If they differ, someone may be in between: press Decline");
+  await expect(phone.transfer("video.mp4")).toContainText("press Cancel");
   const download = await otherPhone.accept("video.mp4");
   expect(download.name).toBe("video.mp4");
   expect(await hashFile(download.path)).toBe(await hashFile(video));
