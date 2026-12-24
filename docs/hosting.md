@@ -15,6 +15,20 @@ It also delivers the page, and a changed page could do anything with the files. 
 At home, `bumblebee serve` introduces devices too, and they find each other by themselves. `bumblebee introduce` works there as well, for when
 nothing should be saved on the computer; the devices then connect with **Add device**.
 
+## GitHub Pages: only the page
+
+There is also a version of the page that needs no introducer: people connect two devices with two QR codes, see
+[docs/protocol.md](protocol.md#introductions-by-hand). Any web server can deliver it, because it is only files. `npm run build:pages` puts them in
+`web/dist-pages`, made for the path `/bumblebee/`.
+
+[pages.yml](../.github/workflows/pages.yml) publishes it on GitHub Pages after every push to `main`. Switch that on once: **Settings → Pages →
+Source: GitHub Actions**, then run the workflow by hand or push. Until then the workflow only says that it is off. In a fork with another name,
+change `base` in `web/vite.config.ts`.
+
+- A reload or a lost connection means connecting again with two codes.
+- Everything on `<name>.github.io` is one site to browsers. Other pages that you publish there can read what this one stores, such as
+  the pieces of unfinished transfers.
+
 ## You need https
 
 Without it, browsers warn about the page and switch off some features, such as saving into a folder you choose. So: a container

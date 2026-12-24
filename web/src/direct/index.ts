@@ -1,4 +1,4 @@
-import { DirectMode } from "./direct";
+import { DirectMode, type Introduce } from "./direct";
 import type { StoredFiles } from "./store";
 
 export type { StoredFiles };
@@ -118,6 +118,7 @@ export interface Direct {
   dismiss(id: string): Promise<void>;
 }
 
-export function createDirect({ name }: { name: string }): Direct {
-  return new DirectMode(name);
+/** Without `introduce`, the server that this page is from tells devices about each other. */
+export function createDirect({ name, introduce }: { name: string; introduce?: Introduce }): Direct {
+  return new DirectMode(name, undefined, undefined, introduce);
 }

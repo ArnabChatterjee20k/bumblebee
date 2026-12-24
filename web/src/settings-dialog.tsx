@@ -19,6 +19,8 @@ export function SettingsDialog(props: {
   direct: Direct;
   name: string;
   settings: Settings | null;
+  /** Whether devices find each other again by themselves. */
+  remembers: boolean;
   onRename: (name: string) => Promise<void>;
   onSettings: (settings: Settings) => void;
   onClose: () => void;
@@ -46,7 +48,7 @@ export function SettingsDialog(props: {
       )}
       <ReceivePin direct={direct} />
       {session && state?.me.owner && <ConnectedDevices session={session} state={state} />}
-      {!session && <RememberedDevices direct={direct} />}
+      {!session && props.remembers && <RememberedDevices direct={direct} />}
     </Dialog>
   );
 }

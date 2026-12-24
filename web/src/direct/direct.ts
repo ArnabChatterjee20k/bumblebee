@@ -4,7 +4,12 @@ import { agreeOnNumber } from "./check-number";
 import { ChosenDevice } from "./chosen-device";
 import { Connection, type ConnectionSignal } from "./connection";
 import type { Direct, DirectState, OutgoingFile, PairingCode } from "./index";
-import { type IntroducedPeer, Introducer } from "./introducer";
+import {
+  type IntroducedPeer,
+  Introducer,
+  type IntroducerHandlers,
+  type Introducing,
+} from "./introducer";
 import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
 import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
@@ -58,15 +63,14 @@ const MAX_ROOMS = 31;
 /** Connections and unanswered offers one device may have open here. */
 const MAX_PER_PEER = 20;
 
+/** Makes whoever tells this device about others. */
+export type Introduce = (handlers: IntroducerHandlers) => Introducing;
+
 const isSame = (sending: Sending, transfer: string, peer: IntroducedPeer): boolean =>
   sending.transfer === transfer && sending.peer.id === peer.id;
 
 export class DirectMode extends Observable implements Direct {
-  private readonly introducer = new Introducer({
-    greeting: () => ({ name: this.name, rooms: [this.ownRoom, ...this.rooms] }),
-    onChange: () => this.peersChanged(),
-    onSignal: (from, data) => this.receiveSignal(from, data as Signal),
-  });
+  private readonly introducer: Introducing;
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
   /** Cancelled and no longer in the list, but the other device doesn't know yet. */
   private removed: Sending[] = [];
@@ -103,8 +107,14 @@ export class DirectMode extends Observable implements Direct {
     private name: string,
     private readonly store = new Store(),
     private readonly downloadFile: Download = download,
+    introduce: Introduce = (handlers) => new Introducer(handlers),
   ) {
     super();
+    this.introducer = introduce({
+      greeting: () => ({ name: this.name, rooms: [this.ownRoom, ...this.rooms] }),
+      onChange: () => this.peersChanged(),
+      onSignal: (from, data) => this.receiveSignal(from, data as Signal),
+    });
     this.keptMark = new KeptMark(`${store.name}.kept`);
     store.onClosed = () => this.readStored().catch(() => {});
   }

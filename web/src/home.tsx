@@ -43,8 +43,10 @@ export function Home(props: {
   onRename: (name: string) => Promise<void>;
   /** Something to say about the name of this device. */
   nameNote?: ComponentChildren;
+  /** Adds a device another way, on the page without a server. It remembers no devices. */
+  onConnect?: () => void;
 }) {
-  const { session, direct, name } = props;
+  const { session, direct, name, onConnect } = props;
   useChanges(session);
   useChanges(direct);
   useKnownDevices(direct.state.peers);
@@ -108,11 +110,11 @@ export function Home(props: {
       )}
       <header class="top">
         <p class="brand">
-          <img src="/icon.svg" alt="" />
+          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" />
           bumblebee
         </p>
         <div class="top-buttons">
-          <button type="button" class="button" onClick={() => setOpen("add")}>
+          <button type="button" class="button" onClick={onConnect ?? (() => setOpen("add"))}>
             <Icon name="add" />
             Add device
           </button>
@@ -162,7 +164,12 @@ export function Home(props: {
           </section>
         )}
         <div class="sending">
-          <SendPanel session={session} peers={peers.shown} onSendDirectly={directSends.send} />
+          <SendPanel
+            session={session}
+            peers={peers.shown}
+            onSendDirectly={directSends.send}
+            findsDevices={!onConnect}
+          />
           <p class="own-name">
             Others see this device as{" "}
             <strong>{session?.state ? ownName(session.state) : name}</strong>
@@ -192,7 +199,13 @@ export function Home(props: {
         />
       )}
       {open === "settings" && (
-        <SettingsDialog {...props} settings={settings} onSettings={setSettings} onClose={close} />
+        <SettingsDialog
+          {...props}
+          settings={settings}
+          remembers={!onConnect}
+          onSettings={setSettings}
+          onClose={close}
+        />
       )}
     </>
   );

@@ -8,11 +8,13 @@
   ],
   "scripts": {
     "build": "npm run build -w web",
+    "build:pages": "npm run build:pages -w web",
     "check": "biome ci . && tsc -p web --noEmit && tsc -p e2e --noEmit",
     "format": "biome check --write .",
     "test": "npm test -w web",
     "e2e": "npm test -w e2e --",
     "e2e:wifi": "npm run test:wifi -w e2e --",
+    "e2e:pages": "npm run test:pages -w e2e --",
     "e2e:android": "npm run test:android -w e2e --"
   },
   "devDependencies": {

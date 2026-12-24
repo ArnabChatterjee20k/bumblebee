@@ -31,7 +31,7 @@ export function App() {
 
 const Splash = ({ text }: { text: string | null }) => (
   <main class="splash">
-    <img src="/icon.svg" alt="bumblebee" />
+    <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="bumblebee" />
     <p class="splash-text" role="status">
       {text}
     </p>

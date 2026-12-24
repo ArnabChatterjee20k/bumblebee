@@ -47,6 +47,8 @@ export function SendPanel(props: {
   session: Session | null;
   peers: Peer[];
   onSendDirectly: (peerId: string, files: OutgoingFile[]) => Promise<void>;
+  /** False: devices only show up here once people connect them. */
+  findsDevices: boolean;
 }) {
   const { session, peers, onSendDirectly } = props;
   const [chosen, setChosen] = useState<Choice | null>(null);
@@ -202,7 +204,7 @@ export function SendPanel(props: {
       <h1 id={`${id}-title`}>Send to</h1>
       {targets.length === 0 ? (
         <p class="no-targets">
-          {session
+          {session || !props.findsDevices
             ? "No other device is connected yet. Tap “Add device” and scan the code with your phone."
             : "Open this page on your other device too. If it doesn’t show up here, tap “Add device”."}
         </p>

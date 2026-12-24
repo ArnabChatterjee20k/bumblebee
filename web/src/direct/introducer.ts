@@ -28,6 +28,9 @@ type ServerMessage =
 const FIRST_RETRY = 500;
 const LAST_RETRY = 10_000;
 
+/** What direct mode needs of whoever tells devices about each other. */
+export type Introducing = Pick<Introducer, keyof Introducer>;
+
 /** The server that tells devices about each other. Keeps itself connected. */
 export class Introducer {
   online = false;

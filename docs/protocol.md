@@ -149,6 +149,38 @@ Every browser is also in a room that only its own tabs know. A peer in there is 
 Because Chrome hides local addresses behind `.local` names that some routers do not pass on, the receiver of an ICE candidate also adds a
 copy of it with the peer's `address`, when given.
 
+## Introductions by hand
+
+The page on GitHub Pages (`web/src/pages`, built with `npm run build:pages`) has no server to introduce devices. A small WebRTC connection between two
+pages does it instead, and people make that one with two codes:
+
+1. The first device shows its code, an offer, as a QR code of the link `<page>#c=<code>`.
+2. The second device opens the link and shows a code of its own, the answer.
+3. The first device reads that with its camera, from pasted text, or from another tab of the same browser that was opened with the link.
+
+A code is base64url without padding of these bytes. Both sides wait until the browser knows its addresses; nothing is added later.
+
+| Bytes | Content                                                                                                                                         |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Version (1) in the upper 4 bits. Below it 0 for an offer, 1 for an answer                                                                       |
+| 6     | Random, from the offer. The answer repeats it                                                                                                   |
+| 1 + n | ICE user: number of characters (4–63), then 6 bits for each, filled up with zeros                                                               |
+| 1 + n | ICE password: the same, 22–63 characters                                                                                                        |
+| 32    | SHA-256 fingerprint of the DTLS certificate                                                                                                     |
+| 1     | Number of addresses, 1–5                                                                                                                        |
+| each  | Kind and address: 4 and an IPv4 address, 6 and an IPv6 address, or 1 and the 16 bytes of a `<uuid>.local` name. Then the port (u16, big-endian) |
+
+A code comes from outside, so a page refuses every other length, version, character and value, and addresses that are loopback, link-local or multicast.
+It builds the session description itself from these fields. The code works for one connection and is taken out of the address.
+
+The connection has one negotiated data channel, id 0, with JSON text messages of at most 65,536 characters:
+
+- `{"type": "hello", "page": "<32 random hex digits>", "name"}` first, and again when the name changes. `page` is new after every reload; a second
+  connection to the same page replaces the first.
+- `{"type": "signal", "data": any}`: the signals of direct mode, below.
+
+Rooms are not used and not told. When this connection ends, the devices have to be connected again; transfers then go on as after any other loss.
+
 ## Direct mode, over WebRTC
 
 One ordered, reliable data channel `control` (JSON text) and one `data` (binary). The sending device makes the offer. No STUN or TURN: files never leave the local network.

@@ -5,7 +5,8 @@
   "scripts": {
     "test": "playwright test",
     "test:wifi": "playwright test -c wifi.config.ts",
-    "test:android": "playwright test -c android.config.ts"
+    "test:android": "playwright test -c android.config.ts",
+    "test:pages": "playwright test -c pages.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
