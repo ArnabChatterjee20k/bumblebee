@@ -62,6 +62,10 @@ same files, tries at once; nothing is sent again. A page must not call a transfe
   Poll it every 1.5 s. `transfers` holds what this device may see: it sent it, it is the recipient, it is
   for everyone, or it is for the computer and this device is an owner. `saveProblem` is a sentence for the owner, null for
   others, while the save folder is missing or locked.
+- `POST /api/reachable` `{"address": "http://192.168.1.5:7878"}` → `{"answers": bool}`: whether bumblebee runs there in server mode.
+  The server asks that address for `/api/info`, follows no redirects, and says nothing else about it; every no takes 3 seconds.
+  `invalid` for anything but http and a private IPv4 address, so for names and https the page can't know. At most 10 questions a
+  minute per address and 30 in total, then `too_many_attempts`.
 - `PUT /api/me` `{"name"}` → `Device`. Renames this device; the name is cleaned as when pairing.
 - `POST /api/transfers` `{"recipient", "files": [{"path", "size", "modified"}]}` →
   `{"transfer": Transfer, "chunkSize": 8388608, "missing": [[fileIndex, [chunk, …]], …]}`.
