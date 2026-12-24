@@ -11,9 +11,10 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -42,6 +43,22 @@ struct Waiting {
 
 pub(super) fn has(bitmap: &[u8], chunk: u32) -> bool {
     bitmap[chunk as usize / 8] & (1 << (chunk % 8)) != 0
+}
+
+/// Whatever goes wrong with one of them must not keep the others waiting, or bumblebee from starting.
+fn one_by_one(transfers: &[String], finish: impl Fn(&str)) {
+    for transfer in transfers {
+        let _ = catch_unwind(AssertUnwindSafe(|| finish(transfer)));
+    }
+}
+
+/// The date that a device gave for a file, as milliseconds after 1970, which is `epoch`. `None` when
+/// it is unknown, or when this system can't hold it: Windows ends much earlier than others.
+fn date(epoch: SystemTime, milliseconds: i64) -> Option<SystemTime> {
+    let after = u64::try_from(milliseconds)
+        .ok()
+        .filter(|after| *after > 0)?;
+    epoch.checked_add(Duration::from_millis(after))
 }
 
 impl Store {
@@ -348,8 +365,7 @@ impl Store {
             }
         }
         let data = if file.size > 0 { &part } else { &target };
-        if file.modified > 0 {
-            let modified = UNIX_EPOCH + Duration::from_millis(file.modified as u64);
+        if let Some(modified) = date(UNIX_EPOCH, file.modified) {
             // Only the date is lost if the file system refuses it.
             let _ = OpenOptions::new()
                 .write(true)
@@ -463,18 +479,18 @@ impl Store {
             .prepare("SELECT DISTINCT transfer FROM files WHERE NOT complete")?
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
-        for transfer in unfinished {
+        one_by_one(&unfinished, |transfer| {
             // It must be possible to start with a full disk. Going on with the transfer does all
             // of this again.
-            let _ = self.forget_lost_parts(&mut self.db(), &transfer);
-            let _ = self.save_unasked(&transfer);
-        }
+            let _ = self.forget_lost_parts(&mut self.db(), transfer);
+            let _ = self.save_unasked(transfer);
+        });
         Ok(())
     }
 
     /// What keeps every file from being saved, as long as it does: `SaveFolderMissing` or
     /// `SaveFolderLocked`, or `DiskFull` until another piece fits. Only looks after something could
-    /// not be saved.
+    /// not be saved, or `look_for_folder` missed it.
     pub fn save_problem(&self) -> Option<Error> {
         if !self.save_failed.load(Relaxed) {
             return None;
@@ -487,8 +503,22 @@ impl Store {
         problem
     }
 
+    /// `SaveFolderMissing` when it is not there. Writes nothing and reads no file, so it does not
+    /// keep a disk awake, but it can take long with a drive on the network.
+    pub fn look_for_folder(&self) -> Option<Error> {
+        if self.incoming().is_dir() {
+            return None;
+        }
+        self.save_failed.store(true, Relaxed);
+        Some(Error::SaveFolderMissing(self.save_folder_name()))
+    }
+
+    fn incoming(&self) -> PathBuf {
+        self.state_dir.join("incoming")
+    }
+
     pub(super) fn folder_problem(&self) -> Option<Error> {
-        let incoming = self.state_dir.join("incoming");
+        let incoming = self.incoming();
         if !incoming.is_dir() {
             return Some(Error::SaveFolderMissing(self.save_folder_name()));
         }
@@ -661,5 +691,37 @@ fn sync_folders<'a>(folders: impl IntoIterator<Item = &'a Path>) {
         && let Some(folder) = last
     {
         let _ = folder.sync_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    #[test]
+    fn a_date_that_the_system_cannot_hold_is_left_out() {
+        let mut latest = UNIX_EPOCH;
+        for bit in (0..64).rev() {
+            let later = latest.checked_add(Duration::from_secs(1 << bit));
+            latest = later.unwrap_or(latest);
+        }
+        assert_eq!(date(latest, 2000), None);
+        for unknown in [i64::MIN, -1, 0] {
+            assert_eq!(date(UNIX_EPOCH, unknown), None);
+        }
+        let known = UNIX_EPOCH + Duration::from_millis(1_700_000_000_123);
+        assert_eq!(date(UNIX_EPOCH, 1_700_000_000_123), Some(known));
+    }
+
+    #[test]
+    fn a_transfer_that_goes_wrong_does_not_stop_the_others() {
+        let finished = RefCell::new(Vec::new());
+        one_by_one(&["a", "b", "c"].map(String::from), |transfer| {
+            assert_ne!(transfer, "b", "this one goes wrong on purpose");
+            finished.borrow_mut().push(transfer.to_string());
+        });
+        assert_eq!(finished.into_inner(), ["a", "c"]);
     }
 }

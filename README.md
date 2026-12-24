@@ -11,11 +11,63 @@ the phone: it uses the browser.
 
 You need it on one computer. It is a single program for Linux, macOS and Windows.
 
-**Ready to use:** download the file for your system from the
-[releases](https://github.com/ArnabChatterjee20k/bumblebee/releases), unpack it, and put `bumblebee` somewhere in your `PATH`.
-On macOS, allow it once under Privacy & Security, or run `xattr -d com.apple.quarantine bumblebee`.
+### Linux
 
-**From source**, with Rust 1.89+, a C compiler and Node 22+:
+In a terminal:
+
+```bash
+curl -fL https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-linux-$(uname -m).tar.gz | tar -xz
+sudo install bumblebee/bumblebee /usr/local/bin/
+bumblebee serve
+```
+
+You can delete the folder `bumblebee` that this leaves behind. The program needs nothing else and runs on any
+Linux, old or new, with an x86-64 or 64-bit ARM processor, such as a Raspberry Pi with a 64-bit system.
+
+### macOS
+
+macOS 11 or newer, with an Apple or Intel processor. In the Terminal app:
+
+```bash
+curl -fL https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-macos-$(uname -m).tar.gz | tar -xz
+sudo mkdir -p /usr/local/bin && sudo install bumblebee/bumblebee /usr/local/bin/
+bumblebee serve
+```
+
+You can delete the folder `bumblebee` that this leaves behind.
+
+bumblebee is not signed by Apple. That only matters if you download it with a browser: macOS then says that it could not
+verify "bumblebee". Click **Done**, not "Move to Trash". Open System Settings, Privacy & Security, scroll down to the message about bumblebee and
+click **Open Anyway**. Or take the mark off in the Terminal: `xattr -d com.apple.quarantine bumblebee/bumblebee`.
+
+If macOS asks whether bumblebee may accept incoming connections, allow it. Otherwise the phone can't reach it.
+
+### Windows
+
+Windows 10 or 11. In PowerShell:
+
+```powershell
+curl.exe -fLO https://github.com/ArnabChatterjee20k/bumblebee/releases/latest/download/bumblebee-windows-x86_64.zip
+tar -xf bumblebee-windows-x86_64.zip
+Move-Item -Force bumblebee\bumblebee.exe $env:LOCALAPPDATA\Microsoft\WindowsApps
+bumblebee serve
+```
+
+The last folder is one where Windows looks for programs, so `bumblebee` works in every new terminal. You can delete the zip and the
+folder `bumblebee` that this leaves behind.
+
+bumblebee is not signed. If you download it with a browser and Windows says "Windows protected your PC", click **More info**, then
+**Run anyway**. Start it from a terminal, not with a double click.
+
+When the Windows firewall asks, **allow it for private networks**. Otherwise the phone can't reach it. If it still can't, Windows may
+think your Wi-Fi is a public network: change that in the settings of the Wi-Fi.
+
+### By hand, or from source
+
+All files are on the [releases page](https://github.com/ArnabChatterjee20k/bumblebee/releases), with their checksums in `SHA256SUMS`. To
+update, stop bumblebee and install it again the same way. [CHANGELOG.md](CHANGELOG.md) says what is new.
+
+From source, with Rust 1.89+, a C compiler and Node 22+:
 
 ```bash
 git clone https://github.com/ArnabChatterjee20k/bumblebee
@@ -45,9 +97,19 @@ Press Enter to use ~/Downloads/bumblebee, or type another folder:
 It remembers your answer and shows it on every later start; `bumblebee serve --dir <folder>`
 changes it. The phone is never asked: what it sends to the computer goes into this folder.
 
-Scan the QR code with the phone, or open the address and type the PIN; both are in the terminal. Choose files or a folder and
-send them to the computer. The terminal also prints a link for the PC's own browser, where you can send to the phone,
-change the PIN and see what arrived. If the QR code is missing, the window is too small for it.
+Scan the QR code with the phone, or open the address and type the PIN; both are in the terminal. On the phone the computer is
+chosen at first: tap **Choose files** or **Choose folder**, and what you choose is sent right away. If the QR code is missing, the window is too
+small for it.
+
+For the PC's own browser, open the link that the terminal shows after **On this computer**. There you see what arrived. To send to the phone, pick
+it under **Send to** first, then choose the files. The phone shows them with a **Download** button. The PIN and the connected devices are in
+the settings: the button with two sliders at the top right.
+
+When everything is saved, the phone shows the name of the folder. If there was already a file with the same name, it also shows the new
+name; when you send several files at once, it doesn't say which of them got one.
+
+What you send to another device through the PC shows when all of it has arrived there, until bumblebee is restarted. What you send to
+**Everyone** can also be downloaded by devices that connect later, until you remove it.
 
 While it runs, the terminal says in one line each who connected, what they sent and what they downloaded. Direct transfers don't
 pass through it, so it can't show those.
@@ -58,8 +120,9 @@ To send something from the terminal:
 bumblebee send holiday/ report.pdf
 ```
 
-Open the address on the phone and download single files, or everything as one zip. The files are offered until you press Ctrl-C;
-the terminal says when someone has downloaded them. It also ends when you remove them on the page, once running transfers are finished.
+Open the address on the phone. **Download all (.zip)** gives you everything, **Show … files** below it lists single files.
+The files are offered until you press Ctrl-C; the terminal says when someone has downloaded them. It also ends when you tap **Stop offering** on
+the PC's page and confirm, once running transfers are finished.
 
 If bumblebee is already running, just run `send` in a second terminal: the running one offers the files too, at the same address
 and with the same PIN, and devices that are already connected see them right away. That is the case when both use the same folder
@@ -69,19 +132,28 @@ Other phones can join too, and send to each other through the PC.
 
 ### 2. Phone and PC, directly
 
-Run `bumblebee serve` and open the page on both. Pick the other device under nearby devices and send. The other side is asked first,
-then the files go straight from browser to browser, encrypted. The server only introduces the two.
+Run `bumblebee serve` and open the page on both. Pick the other device under **Send to**, tap **Directly** below it, and send. On the phone,
+the PC is the row with its name. The other side is asked first and taps **Accept**, then the files go straight from browser to browser,
+encrypted. The server only introduces the two.
+
+They arrive in the browser's downloads, not in bumblebee's save folder, and a folder arrives as a zip. Some browsers, such as Chrome on the PC
+itself, also have **Accept into folder…**, where you choose the folder.
+
+The page keeps to **Directly**, also after a reload, until you pick another device or tap **Through a computer**. For the PC itself that
+is called **Save it there**.
 
 ### 3. Phone to phone, directly
 
-The same, between two phones. If no computer is around, use a page that somebody hosts:
+The same, between two phones. If no computer is around, use a page that somebody hosts. There everything goes directly, so there is no
+**Directly** to tap:
 
 ```bash
 bumblebee introduce
 ```
 
 This only serves the page and introduces devices. It never sees files, so it can run on a small public server; see
-[docs/hosting.md](docs/hosting.md). At home, scan its QR code to open the page. Phones on the same Wi-Fi find each other. If not, one shows a code and the other types it.
+[docs/hosting.md](docs/hosting.md). At home, scan its QR code with one phone and tap **Add device** there. The other phone
+scans the QR code that appears, or opens the page and types the number there. On a public server, phones on the same Wi-Fi find each other.
 
 ### Which one?
 
@@ -102,10 +174,11 @@ bumblebee introduce [--port <port>] [--bind <address>] [--trust-proxy]
 ```
 
 - `--dir`: where received files go. It is remembered for next time. Without it you get the remembered folder, or the question on
-  the first run. The PIN and the connected devices stay the same with another folder. A script or a service is never asked: it gets the remembered folder, or `Downloads/bumblebee` in your home folder.
+  the first run. The PIN and the connected devices stay the same with another folder. A script or a service is never asked: it gets
+  the remembered folder, or `Downloads/bumblebee` in your home folder.
 - `--pin`, `--no-pin`: your own PIN, or none, for this run. Without a PIN, anyone on your network can send, and see what is for
   everyone. The usual PIN is made up for you and stays the same; change it in the settings on the PC.
-  A device that connected stays connected on later starts, also with another folder, until you remove it in the settings. One that
+  A device that connected stays connected on later starts, also with another folder, until you tap **Forget** in the settings and confirm. One that
   connected without a PIN has to enter it once as soon as you use one again.
 - `--name`: how this computer appears on other devices.
 - `--tls`: encrypt, with a certificate made on this computer.
@@ -122,10 +195,19 @@ Wi-Fi often keeps devices apart; use your normal network.
 
 ## Pausing and resuming
 
-Tap pause, and later resume. After a reload or a closed browser, open the page again and **choose the same files again**: only what
-is missing is sent. The page has to ask because browsers forget chosen files when they are closed.
+Tap **Pause**, and later **Resume**. After a reload or a closed browser, open the page again and tap **Choose the same files** on
+what is not finished, or do what it says there: only what is missing is sent. The page has to ask
+because browsers forget chosen files when they are closed.
 
 When the server was stopped, start it again with the same folder. Waiting devices go on.
+
+When something sent through the PC stands still, the device it is for says why: the sender paused it, or is not there right now. If
+the drive with the save folder is gone, connect it again and sending goes on by itself. If the disk is full, free some space and tap
+**Try again**. The PC's page and the terminal say both, too.
+
+Once everything is saved on the PC, **Remove from list** tidies only the list of the device you tap it on. Saved files stay. **Cancel**
+stops a transfer that is not finished, for both. **Remove** on something that waits for another device deletes the PC's copy, so
+nobody can download it any more. Both ask once more before they do it.
 
 ## How safe is it?
 
@@ -133,17 +215,28 @@ When the server was stopped, start it again with the same folder. Waiting device
   who know how can read what is sent, **including the PIN**. Fine at home; not in a café.
 - **With `--tls`** it is encrypted. The browser shows a warning about the certificate, because your computer made it itself. You
   have to accept it once on each device.
-- **Directly** it is always encrypted. Both devices show the same six-digit number; compare them if you want to be sure
-  nobody sits in between.
-- The PIN limits who can join. Wrong tries are limited too. Change it, or remove a device, in the settings on the PC.
+- **Directly** it is always encrypted. Before any file is sent, both devices show the same six-digit number. If you compare them
+  before you accept, you notice others in between: then the numbers differ, and you decline. The sender is not asked, so a device
+  in between that accepts at once still gets the files.
+- **The computer whose page you open has to be one you trust**, and away from home use https: whoever can change the page can also
+  change the number it shows. The computer that introduces two devices sees their names, their addresses and who sends to whom,
+  but not the files.
+- The PIN limits who can join. Wrong tries are limited too. Change it, or tap **Forget** to remove a device, in the settings on the PC.
 - Direct transfers use no outside servers. Nothing is sent to us or anyone else.
 
 ## Limits
 
 - Empty folders are skipped.
-- For direct transfers, both pages have to stay open, and a locked phone pauses them.
+- A phone stops sending when you lock it or open another app, and goes on when you come back to the page. In Chrome on Android the
+  screen doesn't turn off by itself while something is sent or received on the page. A download from the computer goes on without the page.
+- On Android, wait until a video or download is completely saved before you choose it. Otherwise only its beginning may be sent, and the
+  page can't notice.
+- For direct transfers, both pages have to stay open. They are slower than a fast network: for big files, send through the computer. Thousands
+  of small files take minutes to save into a folder you choose, and the page shows no progress meanwhile.
 - Both devices need to be on the same network and able to reach each other.
-- Tested with Chrome. iPhones and Safari have not been tested.
+- If a download from the computer stops because the Wi-Fi was gone, open the browser's list of downloads and tap Resume.
+- The page was tested in Chromium and Firefox on Linux, and in Chrome on an emulated Android phone. On Windows and macOS only the program
+  was tested, not the page in a browser. iPhones and Safari have not been tested.
 
 ## Development
 
@@ -156,4 +249,5 @@ cargo run -- serve
 [docs/protocol.md](docs/protocol.md) is the protocol, [docs/architecture.md](docs/architecture.md) explains the choices. After changes that
 matter for phones, go through [docs/phone-checklist.md](docs/phone-checklist.md).
 
-[MIT licence](LICENSE)
+[MIT licence](LICENSE). The libraries that are built in have their own licences: they are in `THIRD-PARTY-LICENCES.txt`, next to the program
+in every download and in `/usr/share/doc/bumblebee` in the Docker image.

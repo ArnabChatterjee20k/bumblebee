@@ -42,29 +42,54 @@ function commonName(userAgent: string): string {
   return kind === "Device" ? "device" : "computer";
 }
 
+// An iPad says that it is a Mac, but no Mac has a touch screen.
+const isIpad = (userAgent: string, touchPoints: number) =>
+  /iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
+
+/** A phone or a tablet. They turn the screen off, and stop pages that are out of sight. */
+export const isHandheld = (
+  userAgent = navigator.userAgent,
+  touchPoints = navigator.maxTouchPoints,
+): boolean => /Android|iPhone/.test(userAgent) || isIpad(userAgent, touchPoints);
+
 /** Where people find what the browser downloaded. */
 export function downloadsPlace(
   userAgent = navigator.userAgent,
   touchPoints = navigator.maxTouchPoints,
 ): string {
-  // An iPad says that it is a Mac, but no Mac has a touch screen.
-  const isIpad = /iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
-  if (isIpad || /iPhone/.test(userAgent)) return "Downloads in the Files app";
+  if (isIpad(userAgent, touchPoints) || /iPhone/.test(userAgent))
+    return "Downloads in the Files app";
   return `this ${commonName(userAgent)}’s Downloads`;
 }
 
 const MEDIA =
   /\.(jpe?g|png|gif|webp|avif|heic|mp4|m4v|mov|webm|mkv|3gp|mp3|m4a|aac|ogg|opus|wav|flac)$/i;
 
+const asksAboutNames = (userAgent = navigator.userAgent): boolean =>
+  /Android/.test(userAgent) && /Chrome\//.test(userAgent);
+
 /**
- * Over http, Chrome and its relatives hold many downloads back until the person chooses "Keep".
- * The page can't see whether they ask, or what the answer was.
+ * What to choose when the browser asks about files with these names, or null when it won't ask.
+ * Over http, Chrome and its relatives hold many downloads back. On Android they also ask when the
+ * name is there already, and once more about apps. The page sees neither question nor answer.
  */
-export const mayAskToKeep = (
-  name: string,
+function rightAnswers(names: string[], userAgent: string, isSecure: boolean): string[] {
+  const isHeldBack =
+    !isSecure && /Chrome\//.test(userAgent) && names.some((name) => !MEDIA.test(name));
+  if (asksAboutNames(userAgent)) {
+    return isHeldBack ? ["“Keep”", "“Download”", "“Download anyway”"] : ["“Download”"];
+  }
+  return isHeldBack ? ["“Keep”"] : [];
+}
+
+const either = (answers: string[]): string | null =>
+  answers.join(", ").replace(/, ([^,]+)$/, " or $1") || null;
+
+export const rightAnswer = (
+  names: string[],
   userAgent = navigator.userAgent,
   isSecure = globalThis.isSecureContext,
-): boolean => !isSecure && /Chrome\//.test(userAgent) && !MEDIA.test(name);
+): string | null => either(rightAnswers(names, userAgent, isSecure));
 
 /** What was handed to the browser's downloads: one file, or a zip of several. */
 interface Downloaded {
@@ -76,18 +101,35 @@ const zipName = ({ label }: Downloaded) => `${label.replace(/[/\\]/g, "_")}.zip`
 // The one file in a folder has the name of the folder here.
 const called = (download: Downloaded) => (download.files === 1 ? "it" : `“${zipName(download)}”`);
 
-/** What to do when the browser holds the file back, or null when it won't. */
-export const keepHint = (download: Downloaded): string | null =>
-  mayAskToKeep(download.files === 1 ? download.label : zipName(download))
-    ? `If the browser asks about ${called(download)}, choose “Keep”.`
-    : null;
+const nameOf = (download: Downloaded) =>
+  download.files === 1 ? download.label : zipName(download);
+
+/** What to do when the browser asks about the download, or null when it won't. */
+export function keepHint(download: Downloaded): string | null {
+  const answer = rightAnswer([nameOf(download)]);
+  return answer && `If the browser asks about ${called(download)}, choose ${answer}.`;
+}
+
+/**
+ * The same in short, for a file on its way: the next question has to fit on the screen below it.
+ * The question about apps comes last, and by then the card says all of it.
+ */
+export function shortKeepHint(
+  download: Downloaded,
+  userAgent = navigator.userAgent,
+  isSecure = globalThis.isSecureContext,
+): string | null {
+  const answer = either(rightAnswers([nameOf(download)], userAgent, isSecure).slice(0, 2));
+  return answer && `If the browser asks, choose ${answer}.`;
+}
 
 /** For after the download began. The page can't tell whether it ended, or whether it is kept. */
 export function afterDownload(download: Downloaded): string {
   const hint = keepHint(download);
   const place = downloadsPlace();
+  const renamed = asksAboutNames() ? " There may be a number after its name." : "";
   return hint
-    ? `${hint} Then look for it in ${place}.`
+    ? `${hint} Then look for it in ${place}.${renamed}`
     : `Look for ${called(download)} in ${place}.`;
 }
 

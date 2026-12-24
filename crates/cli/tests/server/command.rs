@@ -127,3 +127,10 @@ fn without_a_terminal_the_remembered_folder_is_used_but_never_recreated() {
     );
     assert!(!gone.exists());
 }
+
+#[test]
+fn it_calls_itself_by_the_name_people_type() {
+    let output = command(&["--version"]).output().unwrap();
+    let expected = format!("bumblebee {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+}

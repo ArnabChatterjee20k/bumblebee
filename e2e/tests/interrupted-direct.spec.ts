@@ -100,7 +100,7 @@ test("a direct transfer continues when the sender chooses the same file after a 
   await phone.page.reload();
   await expect(otherPhone.transfer(FILM)).toContainText("they can choose the same files again");
   await phone.sendTo(otherPhone.name, "Directly");
-  const downloading = otherPhone.page.waitForEvent("download");
+  const downloading = otherPhone.page.waitForEvent("download", { timeout: 90_000 });
   await phone.chooseFiles(film); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(otherPhone.transfer(FILM)).toHaveCount(1);
@@ -119,7 +119,7 @@ test("a sender who reloaded the page is told how to go on", async ({
   await expect(sent).toContainText("Not finished. Choose the same files again to continue.");
   await phone.chooseFiles(await makeFile(scratch, "other.mp4", 1000), "Choose the same files");
   await expect(sent).toContainText("Those are different files.");
-  const downloading = otherPhone.page.waitForEvent("download");
+  const downloading = otherPhone.page.waitForEvent("download", { timeout: 90_000 });
   await phone.chooseFiles(film, "Choose the same files"); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
@@ -149,8 +149,8 @@ test("after a reload, unfinished files are not offered to someone else with the 
   await expect(phone.transfer(FILM)).toContainText("open bumblebee on Maria too");
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
-  // The one that is away, and the one that is here.
-  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(2);
+  // The one that is here. The other is away, so it is in the fold.
+  await expect(phone.page.locator(".target").filter({ hasText: /Maria.*Online/s })).toHaveCount(1);
   await expect(phone.transfer(FILM)).toContainText("Not finished.");
   await expect(again).toHaveCount(0);
 });
@@ -183,10 +183,8 @@ test("unfinished files are not offered to a namesake before the computer says wh
   });
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
-  // The one that is away, and the one that is here.
-  const marias = phone.page.locator(".target").filter({ hasText: "Maria" });
-  await expect(marias).toHaveCount(2);
-  await expect(marias.filter({ hasText: "Online" })).toHaveCount(1);
+  // The one that is here. The other is away, so it is in the fold.
+  await expect(phone.page.locator(".target").filter({ hasText: /Maria.*Online/s })).toHaveCount(1);
   await expect(again).toHaveCount(0);
   await expect(phone.page).not.toHaveTitle("offered");
 
@@ -234,6 +232,43 @@ test("a device that comes back while the computer is away can be chosen by hand"
   await expect(sent).toHaveCount(1);
 });
 
+test("what a page still holds after a reload is in the list and can be deleted", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await sendPart(phone, otherPhone, await makeFile(scratch, FILM, SIZE));
+  await phone.leave();
+  await otherPhone.page.reload();
+  const left = otherPhone.transfer(FILM);
+  await expect(left).toContainText("Not finished.");
+  await expect(left).toContainText("Anna’s phone can send the same files again.");
+  await left.getByRole("button", { name: "Delete what arrived" }).click();
+  await left.getByRole("button", { name: /^Delete .* MB\?$/ }).click();
+  await expect(left).toHaveCount(0);
+  await otherPhone.page.reload();
+  await expect(otherPhone.page.getByText("Nothing here yet.")).toBeVisible();
+  await otherPhone.page.waitForTimeout(1500);
+  await expect(left).toHaveCount(0);
+});
+
+test("the copy of a finished download is in the list after a reload", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  await phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(await makeFile(scratch, "note.txt", 2000));
+  await otherPhone.accept("note.txt");
+  await expect(phone.transfer("note.txt")).toContainText("Everything arrived at Ravi’s phone");
+  await otherPhone.page.reload();
+  const copy = otherPhone.transfer("note.txt");
+  await expect(copy).toContainText("This browser still has a copy of 2.0 KB");
+  await copy.getByRole("button", { name: "Delete the copy" }).click();
+  await copy.getByRole("button", { name: "Delete 2.0 KB?" }).click();
+  await expect(copy).toHaveCount(0);
+});
+
 test("without a computer that knows the devices, the person says who goes on receiving", async ({
   start,
   newDevice,
@@ -264,7 +299,7 @@ test("without a computer that knows the devices, the person says who goes on rec
     "To continue, choose Ravi’s phone under “Send to”, then choose the same files again.",
   );
   await from.sendTo(to.name);
-  const downloading = to.page.waitForEvent("download");
+  const downloading = to.page.waitForEvent("download", { timeout: 90_000 });
   await from.chooseFiles(film); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);

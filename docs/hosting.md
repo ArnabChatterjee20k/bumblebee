@@ -7,7 +7,13 @@ files to each other with nothing installed and no computer running.
 small messages while two devices connect: device names, room names and connection details. It keeps them in memory
 only and stores nothing.
 
-At home you don't need this: `bumblebee serve` introduces devices too.
+The browser also sends it a cookie, which says only whether that device had a PIN for direct transfers and whether it was connected
+with other devices, never which. The server doesn't use it or write it down.
+
+It also delivers the page, and a changed page could do anything with the files. So people have to trust whoever runs it.
+
+At home, `bumblebee serve` introduces devices too, and they find each other by themselves. `bumblebee introduce` works there as well, for when
+nothing should be saved on the computer; the devices then connect with **Add device**.
 
 ## You need https
 

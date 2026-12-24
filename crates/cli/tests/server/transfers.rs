@@ -206,6 +206,33 @@ async fn a_third_device_cannot_touch_what_is_not_for_it() {
     assert_eq!(sees(sender.state().await), expect(&[&saved]));
 }
 
+#[tokio::test]
+async fn others_see_whether_an_unfinished_transfer_is_being_sent() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let phone = server.device("phone").await;
+    let owner = server.owner().await;
+    let big = data(2 * CHUNK_SIZE as usize);
+    let files: [(&str, &[u8]); 1] = [("film.mp4", &big)];
+    let sending = async || owner.state().await["transfers"][0]["sending"].clone();
+    let begun = phone.begin(computer(), &files).await;
+    let id = begun["transfer"]["id"].as_str().unwrap();
+    assert_eq!(sending().await, true);
+
+    // Another device can't make it look as if it went on.
+    let gap = std::time::Duration::from_millis(5500);
+    tokio::time::sleep(gap).await;
+    assert_eq!(sending().await, false);
+    let other = server.device("other").await;
+    assert_ne!(other.send_chunk(id, 0, 0, &big).await.status(), 204);
+    assert_eq!(sending().await, false);
+
+    assert_eq!(phone.send_chunk(id, 0, 0, &big).await.status(), 204);
+    assert_eq!(sending().await, true);
+    assert_eq!(phone.send_chunk(id, 0, 1, &big).await.status(), 204);
+    assert_eq!(sending().await, false);
+}
+
 // Windows does not let a folder that is in use be moved.
 #[cfg(unix)]
 #[tokio::test]
