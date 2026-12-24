@@ -57,10 +57,14 @@ export function awaitHandedOver(
   onCode: (code: string) => void,
 ): () => void {
   const look = () => {
-    const code = localStorage.getItem(KEY);
-    if (code === null || !expects(code)) return;
-    localStorage.removeItem(KEY);
-    onCode(code);
+    try {
+      const code = localStorage.getItem(KEY);
+      if (code === null || !expects(code)) return;
+      localStorage.removeItem(KEY);
+      onCode(code);
+    } catch {
+      // Without storage, the camera in the page and pasting still work.
+    }
   };
   addEventListener("storage", look);
   document.addEventListener("visibilitychange", look);
