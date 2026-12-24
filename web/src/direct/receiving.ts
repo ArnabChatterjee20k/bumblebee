@@ -1,9 +1,16 @@
-import { chunkCount } from "../chunk";
+import { chunkCount, chunkLength } from "../chunk";
 import { zip } from "../zip";
 import { type Chunk, ChunkReceiver } from "./chunk-receiver";
 import type { ControlStream } from "./link";
 import type { ReconnectKey } from "./messages";
-import { type Control, type Missing, missingBytes, type Offer, ProtocolError } from "./messages";
+import {
+  type Control,
+  insistPossibleSize,
+  type Missing,
+  missingBytes,
+  type Offer,
+  ProtocolError,
+} from "./messages";
 import { randomId } from "./random";
 import { cleanPath, FolderSaver, FreeNames, removeUnfinished, whileSaving } from "./save";
 import { prove, Session } from "./session";
@@ -65,13 +72,7 @@ export class Receiving extends Session {
   async ask(control: ControlStream): Promise<void> {
     this.checkNumber = control.checkNumber;
     this.earlier = this.store.transfer(this.id).catch(() => null);
-    this.background(
-      this.findMissing().then((missing) => {
-        if (this.stage !== "waiting") return;
-        this.transferred = this.size - missingBytes(missing, this.files);
-        this.changed();
-      }),
-    );
+    this.background(this.showArrived());
     await this.converse(control);
   }
 
@@ -103,6 +104,12 @@ export class Receiving extends Session {
 
   async accept(folder?: FileSystemDirectoryHandle): Promise<void> {
     if (this.stage !== "waiting" || !this.control) return;
+    try {
+      insistPossibleSize(this.files);
+    } catch (error) {
+      this.fail(error);
+      return;
+    }
     this.accepted = true;
     if (folder) this.folder = new FolderSaver(folder);
     this.setStage("connecting");
@@ -218,6 +225,17 @@ export class Receiving extends Session {
   private async acceptance(control: ControlStream, missing: Missing): Promise<Control> {
     const proof = await prove(this.reconnectKey.secret, "receiver", control);
     return { type: "accept", missing, reconnect: this.reconnectKey, proof };
+  }
+
+  /** Counts only what is here: the sizes in the offer may be invented. */
+  private async showArrived(): Promise<void> {
+    const { chunks } = await this.store.arrived(this.id);
+    if (this.stage !== "waiting") return;
+    for (const [file, here] of chunks) {
+      const size = this.files[file]?.size ?? 0;
+      for (const chunk of here) this.transferred += chunkLength(size, chunk);
+    }
+    this.changed();
   }
 
   private async findMissing(): Promise<Missing> {
