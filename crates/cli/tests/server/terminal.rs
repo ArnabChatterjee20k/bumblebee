@@ -205,6 +205,65 @@ async fn removing_the_last_offer_lets_running_transfers_finish() {
     assert!(server.wait().success());
 }
 
+/// The end of `send` with a film, after `meanwhile` and removing the film on the page.
+async fn end_of_send(size: usize, meanwhile: impl AsyncFnOnce(&Server, &str, &str)) -> Vec<String> {
+    let (dir, source) = (folder(), folder());
+    let film = source.path().join("film");
+    fs::write(&film, vec![1; size]).unwrap();
+    let (film, dir) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::run(&["send", film, "--dir", dir]);
+    let (tablet, cookie) = tablet(&server).await;
+    let owner = server.owner().await;
+    let offer = tablet.state().await["transfers"][0]["id"].clone();
+    let offer = offer.as_str().unwrap();
+    meanwhile(&server, &cookie, offer).await;
+    owner.delete(&format!("/api/transfers/{offer}")).await;
+    let mut lines = vec![server.next_line()];
+    while !lines.last().unwrap().ends_with("so bumblebee stops") {
+        lines.push(server.next_line());
+    }
+    assert!(server.wait().success());
+    lines
+}
+
+const NOT_ALL: &str =
+    "tablet did not get all of film. To send it, run bumblebee send again and download it there";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_says_who_did_not_get_all_of_a_file() {
+    // Of the small one everything is on its way at once.
+    for size in [30_000_000, 500_000] {
+        let lines = end_of_send(size, async |server, cookie, offer| {
+            drop(begin_download(server, cookie, offer));
+        })
+        .await;
+        assert!(lines.contains(&NOT_ALL.to_string()), "{size}: {lines:?}");
+        let last = "Nothing is offered any more, so bumblebee stops";
+        assert_eq!(lines.last().unwrap(), last);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_went_on_or_was_there_already_is_complete() {
+    let lines = end_of_send(30_000_000, async |server, cookie, offer| {
+        // It stops, goes on to the end, and is asked for once more.
+        drop(begin_download(server, cookie, offer));
+        let rest = reqwest::Client::new()
+            .get(format!("{}/api/transfers/{offer}/files/0", server.url))
+            .header("cookie", cookie)
+            .header("range", "bytes=100000-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rest.status(), 206);
+        assert_eq!(rest.bytes().await.unwrap().len(), 29_900_000);
+        while server.next_line() != "tablet downloaded film" {}
+        drop(begin_download(server, cookie, offer));
+    })
+    .await;
+    assert!(!lines.contains(&NOT_ALL.to_string()), "{lines:?}");
+}
+
 #[tokio::test]
 async fn an_upload_that_nobody_continues_does_not_keep_send_open() {
     let (dir, source) = (folder(), folder());

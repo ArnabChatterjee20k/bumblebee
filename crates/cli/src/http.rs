@@ -134,8 +134,8 @@ pub struct Server {
     last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
-    /// How much of what each device has downloaded, until it has all of it.
-    downloads: Mutex<HashMap<DownloadKey, Coverage>>,
+    /// What each device began to download during this run.
+    downloads: Mutex<HashMap<DownloadKey, Downloaded>>,
     /// Every download holds a copy, and everything that may announce an arrival, until that is done.
     running: Arc<()>,
     /// Transfers that arrived during this run. Each is announced once.
@@ -150,6 +150,16 @@ struct DownloadKey {
     device: String,
     /// Changes with the contents.
     etag: String,
+}
+
+#[derive(Default)]
+struct Downloaded {
+    /// Empty again when the device has all of it, because it may ask for it once more.
+    parts: Coverage,
+    /// It had all of it at least once.
+    complete: bool,
+    by: String,
+    what: String,
 }
 
 type Result<T, E = ApiError> = std::result::Result<T, E>;
@@ -280,13 +290,13 @@ impl Server {
             || Arc::strong_count(&self.running) > 1
     }
 
-    /// What devices began to send during this run and is not complete, in words.
+    /// What devices began to send or to download during this run and is not complete, in words.
     pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
         let devices = self.store.devices()?;
         let began = |id: &str| lock(&self.last_received).contains_key(id);
         let transfers = self.store.transfers()?.into_iter();
         let unfinished = transfers.filter(|t| !t.complete && began(&t.id));
-        Ok(unfinished
+        let mut lines: Vec<String> = unfinished
             .map(|t| {
                 let sender = devices.iter().find(|d| Some(&d.id) == t.sender.as_ref());
                 let sender = tidy(sender.map_or("a removed device", |device| &device.name));
@@ -296,7 +306,21 @@ impl Server {
                     tidy(&t.label)
                 )
             })
-            .collect())
+            .collect();
+        let downloads = lock(&self.downloads);
+        let mut stopped: Vec<String> = downloads
+            .values()
+            .filter(|download| !download.complete)
+            .map(|Downloaded { by, what, .. }| {
+                let (by, what) = (tidy(by), tidy(what));
+                format!(
+                    "{by} did not get all of {what}. To send it, run bumblebee send again and download it there"
+                )
+            })
+            .collect();
+        stopped.sort();
+        lines.append(&mut stopped);
+        Ok(lines)
     }
 
     /// Everything this computer offers right now.
@@ -354,12 +378,17 @@ impl Server {
     /// Notes which bytes of a download were sent, and announces it when it was all of them.
     fn note_download(&self, key: &DownloadKey, size: u64, sent: Range<u64>, by: &str, what: &str) {
         let mut downloads = lock(&self.downloads);
-        let coverage = downloads.entry(key.clone()).or_default();
-        coverage.add(sent);
-        if !coverage.is_all_of(size) {
+        let download = downloads.entry(key.clone()).or_insert_with(|| Downloaded {
+            by: by.to_string(),
+            what: what.to_string(),
+            ..Downloaded::default()
+        });
+        download.parts.add(sent);
+        if !download.parts.is_all_of(size) {
             return;
         }
-        downloads.remove(key);
+        download.parts = Coverage::default();
+        download.complete = true;
         drop(downloads);
         self.announce(Event::Downloaded {
             transfer: key.transfer.clone(),

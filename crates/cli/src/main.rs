@@ -225,11 +225,11 @@ async fn serve(args: ServeArgs, offered: &[PathBuf]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Says which uploads are not complete, or `when_all_are`, and that it stops.
+/// Says which uploads and downloads are not complete, or `when_all_are`, and that it stops.
 fn say_goodbye(screen: &Screen, server: &Server, when_all_are: &str) {
     let unfinished = server.unfinished().unwrap_or_default();
-    for upload in &unfinished {
-        screen.line(upload);
+    for transfer in &unfinished {
+        screen.line(transfer);
     }
     let why = match unfinished.is_empty() {
         true => when_all_are,

@@ -33,6 +33,7 @@ pub struct Download {
 impl Download {
     /// `open` gives a reader that starts at the given position. `sent` hears which bytes went out;
     /// of the last ones only once the browser has them, so all of a file is never said too early.
+    /// Until then it hears an empty range for them.
     pub fn respond<R: Read + Send + 'static>(
         self,
         request: &HeaderMap,
@@ -65,7 +66,10 @@ impl Download {
         };
         let end = start + length;
         let on_its_way = move |bytes: Range<u64>| match bytes.end == end {
-            true => *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes),
+            true => {
+                sent(bytes.start..bytes.start);
+                *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
+            }
             false => sent(bytes),
         };
         let mut response = (
