@@ -380,3 +380,18 @@ export class FakeLocks {
     }
   }
 }
+
+/** Keeps cookies like a browser, without their dates. */
+export class FakeDocument extends EventTarget {
+  readonly visibilityState = "visible";
+  private readonly cookies = new Map<string, string>();
+
+  get cookie(): string {
+    return [...this.cookies].map((pair) => pair.join("=")).join("; ");
+  }
+
+  set cookie(text: string) {
+    const [name = "", value = ""] = (text.split(";")[0] ?? "").split("=");
+    this.cookies.set(name, value);
+  }
+}
