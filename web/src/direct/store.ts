@@ -56,11 +56,11 @@ export interface Arrived {
 
 /** The browser could not read or write. Chrome 153 also says it like this when the disk is full. */
 export class StorageError extends Error {
-  constructor(cause?: unknown) {
-    super(
-      "This device can’t store anything right now. Its disk may be full: free some up and send the same files again.",
-      { cause },
-    );
+  constructor(
+    cause?: unknown,
+    message = "This device can’t store anything right now. Its disk may be full: free some up and send the same files again.",
+  ) {
+    super(message, { cause });
   }
 }
 
@@ -154,12 +154,20 @@ export class Store {
     return { saved: saved.filter(({ unfinished }) => !unfinished), chunks };
   }
 
-  putChunks(id: string, chunks: Chunk[]): Promise<void> {
-    return this.write(["chunks"], (store) => {
-      for (const { file, chunk, data } of chunks) {
-        store("chunks").put(new Blob([data]), [id, file, chunk]);
-      }
+  /** Only while the transfer is recorded: without the record nobody would ever delete them. */
+  async putChunks(id: string, chunks: Chunk[]): Promise<void> {
+    let isRecorded = false;
+    await this.write(["transfers", "chunks"], (store) => {
+      const request = store("transfers").getKey(id);
+      request.onsuccess = () => {
+        isRecorded = request.result !== undefined;
+        if (!isRecorded) return;
+        for (const { file, chunk, data } of chunks) {
+          store("chunks").put(new Blob([data]), [id, file, chunk]);
+        }
+      };
     });
+    if (!isRecorded) throw new StorageError();
   }
 
   /** Refers to the stored chunks without loading them. */

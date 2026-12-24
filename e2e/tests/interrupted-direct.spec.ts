@@ -8,6 +8,7 @@ test.use({ connectionLossExpected: true });
 const PIECES = 16;
 const SIZE = PIECES * CHUNK;
 const ARRIVED = 3 * CHUNK;
+const ARRIVED_PERCENT = Math.floor((ARRIVED / SIZE) * 100);
 const FILM = "film.mp4";
 /** Headers around the pieces. */
 const OVERHEAD = 0.01 * SIZE;
@@ -18,8 +19,7 @@ async function sendPart(from: Device, to: Device, film: string): Promise<void> {
   await from.sendTo(to.name, "Directly");
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
-  const percent = Math.floor((ARRIVED / SIZE) * 100);
-  await expect.poll(() => to.progress(FILM)).toBe(percent);
+  await expect.poll(() => to.progress(FILM)).toBe(ARRIVED_PERCENT);
 }
 
 test("either side can pause a direct transfer", async ({ phone, otherPhone, scratch }) => {
@@ -176,7 +176,7 @@ test("without a computer that knows the devices, the person says who goes on rec
   await from.sendTo(to.name);
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
-  await expect.poll(() => to.progress(FILM)).toBeGreaterThan(10);
+  await expect.poll(() => to.progress(FILM)).toBe(ARRIVED_PERCENT);
   await from.page.reload();
   const sent = from.transfer(FILM);
   await expect(sent).toContainText(
