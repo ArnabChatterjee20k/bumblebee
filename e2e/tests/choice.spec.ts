@@ -222,3 +222,52 @@ test("a device that was only there directly stays direct when the computer's ent
   await expect(phone.page.getByRole("radio", { name: "Directly" })).toBeChecked();
   await expect(chooseFiles(phone)).toHaveAccessibleDescription(`To ${otherPhone.name}, directly`);
 });
+
+test("devices that are away take one row, and the chosen one stays on the screen", async ({
+  phone,
+  otherPhone,
+  server,
+  newDevice,
+}) => {
+  test.slow();
+  const { page } = phone;
+  const away: Device[] = [];
+  for (const name of ["Cem", "Dora", "Emil"]) {
+    const device = await newDevice("phone", name);
+    await device.pair(server.address, PIN);
+    away.push(device);
+  }
+  const radio = (name: string) => page.getByRole("radio", { name });
+  await radio("Dora").check();
+  for (const device of away) await device.leave();
+  // The computer counts a device as away after ten seconds.
+  const fold = page.getByRole("button", { name: "Not here right now (2)" });
+  await expect(fold).toBeVisible({ timeout: 30_000 });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(radio("Dora")).toBeChecked();
+  await expect(radio(otherPhone.name)).toBeVisible();
+  await expect(radio("Cem")).toHaveCount(0);
+
+  await fold.focus();
+  await page.keyboard.press("Enter");
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await radio("Emil").focus();
+  await page.keyboard.press("Space");
+  // It keeps its place under the finger, and the keyboard stays on it.
+  await expect(radio("Emil")).toBeChecked();
+  await expect(radio("Emil")).toBeFocused();
+  await expect(chooseFiles(phone)).toHaveAccessibleDescription("To Emil");
+  // Also when it moves up because it is back.
+  await away[2]?.page.goBack();
+  await expect(page.getByRole("button", { name: "Not here right now (2)" })).toBeVisible();
+  await expect(radio("Emil")).toBeChecked();
+  await expect(radio("Emil")).toBeFocused();
+  await away[2]?.leave();
+  await page.getByRole("button", { name: /Not here right now/ }).click();
+  await expect(radio("Emil")).toBeChecked();
+  await expect(radio("Dora")).toHaveCount(0);
+  await expect(fold).toBeVisible();
+
+  await away[0]?.page.goBack();
+  await expect(radio("Cem")).toBeVisible();
+});

@@ -151,8 +151,10 @@ test("after a reload, unfinished files are not offered to someone else with the 
   await expect(phone.transfer(FILM)).toContainText("open bumblebee on Maria too");
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
-  // Both as the computer knows them, and the one that is here.
-  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(3);
+  // The computer knows two by now, so it is not clear which one is here.
+  await expect(
+    phone.page.locator(".target").filter({ hasText: /Maria.*Online, direct/s }),
+  ).toHaveCount(1);
   await expect(phone.transfer(FILM)).toContainText("Not finished.");
   await expect(again).toHaveCount(0);
 });
@@ -185,13 +187,17 @@ test("unfinished files are not offered to a namesake before the computer says wh
   });
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
-  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(3);
+  await expect(
+    phone.page.locator(".target").filter({ hasText: /Maria.*Online, direct/s }),
+  ).toHaveCount(1);
   await expect(again).toHaveCount(0);
   await expect(phone.page).not.toHaveTitle("offered");
 
   // Nor when the computer can't be asked.
   await other.leave();
-  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(2);
+  await expect(
+    phone.page.locator(".target").filter({ hasText: /Maria.*Online, direct/s }),
+  ).toHaveCount(0);
   await phone.page.unroute("**/api/state");
   await phone.page.route("**/api/state", (route) => route.abort());
   await expect(phone.page.getByText(/Can’t reach/)).toBeVisible();
