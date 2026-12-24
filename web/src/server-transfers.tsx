@@ -332,6 +332,23 @@ export function sameNames(chosen: OutgoingFile[], stored: StoredFile[]): boolean
   return names(chosen) === names(stored);
 }
 
+const isSending = ({ sending, complete }: Transfer) => !complete && sending !== false;
+
+/** What people see of a file that someone else is sending. */
+export function arrivingStatus(transfer: Transfer, state: ServerState): string {
+  const sender = state.devices.find(({ id }) => id === transfer.sender);
+  // When all of it is here, the computer is putting it together.
+  if (!sender || isSending(transfer) || transfer.received === transfer.size) return "On its way…";
+  const { id, name, online } = sender;
+  if (!online)
+    return `${name} is not here right now. It can go on where it stopped when it’s back.`;
+  // Browsers only send a few parts at once, so the next transfer may wait for a long time.
+  if (state.transfers.some((other) => other.sender === id && isSending(other))) {
+    return `Waiting. ${name} is sending something else right now. If this doesn’t go on after that, continue it there.`;
+  }
+  return `Paused. To go on, continue it on ${name}.`;
+}
+
 /** Taps on a link must reach the browser before the link moves elsewhere on the page. */
 const afterTap = (act: () => void) => () => void setTimeout(act);
 
@@ -391,7 +408,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
       .catch((error) => setProblem(errorText(error)));
   const unsaved = unsavedText(transfer, state, saveDir);
   const status = () => {
-    if (!transfer.complete) return "On its way…";
+    if (!transfer.complete) return arrivingStatus(transfer, state);
     if (unsaved) return unsaved;
     if (forComputer) return sentText(transfer.recipient, state, saveDir);
     if (!downloaded) return "Ready to download";
@@ -408,7 +425,7 @@ function ReceivedCard({ transfer, session, state, saveDir, downloaded, onDownloa
       progress={
         transfer.complete
           ? null
-          : { done: transfer.received, size: transfer.size, speed: 0, moving: true }
+          : { done: transfer.received, size: transfer.size, speed: 0, moving: isSending(transfer) }
       }
     >
       {transfer.complete && <UnsavedFiles transfer={transfer} session={session} />}

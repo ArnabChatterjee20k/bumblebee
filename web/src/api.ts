@@ -31,6 +31,8 @@ export interface Transfer {
   /** How many files the computer could not save. It keeps trying. */
   problems: number;
   created: number;
+  /** Some of it arrived just now. Missing when the computer runs an older version. */
+  sending?: boolean;
 }
 
 export interface ServerState {
