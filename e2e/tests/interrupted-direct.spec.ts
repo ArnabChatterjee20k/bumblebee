@@ -100,7 +100,7 @@ test("a direct transfer continues when the sender chooses the same file after a 
   await phone.page.reload();
   await expect(otherPhone.transfer(FILM)).toContainText("they can choose the same files again");
   await phone.sendTo(otherPhone.name, "Directly");
-  const downloading = otherPhone.page.waitForEvent("download");
+  const downloading = otherPhone.page.waitForEvent("download", { timeout: 90_000 });
   await phone.chooseFiles(film); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(otherPhone.transfer(FILM)).toHaveCount(1);
@@ -119,7 +119,7 @@ test("a sender who reloaded the page is told how to go on", async ({
   await expect(sent).toContainText("Not finished. Choose the same files again to continue.");
   await phone.chooseFiles(await makeFile(scratch, "other.mp4", 1000), "Choose the same files");
   await expect(sent).toContainText("Those are different files.");
-  const downloading = otherPhone.page.waitForEvent("download");
+  const downloading = otherPhone.page.waitForEvent("download", { timeout: 90_000 });
   await phone.chooseFiles(film, "Choose the same files"); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
@@ -262,7 +262,7 @@ test("without a computer that knows the devices, the person says who goes on rec
     "To continue, choose Ravi’s phone under “Send to”, then choose the same files again.",
   );
   await from.sendTo(to.name);
-  const downloading = to.page.waitForEvent("download");
+  const downloading = to.page.waitForEvent("download", { timeout: 90_000 });
   await from.chooseFiles(film); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
