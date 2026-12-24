@@ -23,7 +23,10 @@ export class Device {
     await expect(this.page.getByRole("heading", { name: "Send to" })).toBeVisible();
   }
 
-  async sendTo(target: string, route?: "Through a computer" | "Directly"): Promise<void> {
+  async sendTo(
+    target: string,
+    route?: "Save it there" | "Through a computer" | "Directly",
+  ): Promise<void> {
     await this.page.getByRole("radio", { name: target, exact: true }).check();
     // A device that just arrived may be known in one way only, so wait for the choice.
     if (route) await this.page.getByRole("radio", { name: route }).check();
@@ -70,8 +73,9 @@ export class Device {
   }
 
   /** Says yes to files another device wants to send directly. */
-  accept(label: string): Promise<{ name: string; path: string }> {
-    return this.download(this.transfer(label).getByRole("button", { name: "Accept", exact: true }));
+  accept(label: string, timeout?: number): Promise<{ name: string; path: string }> {
+    const accept = this.transfer(label).getByRole("button", { name: "Accept", exact: true });
+    return this.download(accept, timeout);
   }
 
   /** Bytes put on direct connections since the page was opened. */
@@ -79,9 +83,13 @@ export class Device {
     return this.page.evaluate(() => window.sentDirectly);
   }
 
+  sentSinceConnected(): Promise<number> {
+    return this.page.evaluate(() => window.sentSinceConnected);
+  }
+
   /** Taps something that makes the browser download, and gives name and place of the file. */
-  async download(tap: Locator): Promise<{ name: string; path: string }> {
-    const downloading = this.page.waitForEvent("download", { timeout: 40_000 });
+  async download(tap: Locator, timeout = 40_000): Promise<{ name: string; path: string }> {
+    const downloading = this.page.waitForEvent("download", { timeout });
     await tap.click();
     const download = await downloading;
     return { name: download.suggestedFilename(), path: await download.path() };
@@ -106,10 +114,11 @@ export class Device {
     await expect(this.page.getByRole("dialog")).toHaveCount(0);
   }
 
-  /** What this page sends directly stands still after this many bytes. */
+  /** What this page sends directly stands still after this many more bytes. */
   async stallDirectAfter(bytes: number): Promise<void> {
-    await this.page.evaluate((limit) => {
-      window.directLimit = limit;
+    await this.page.evaluate((more) => {
+      window.letDirectGoOn();
+      window.directLimit = window.sentDirectly + more;
     }, bytes);
   }
 
@@ -149,4 +158,13 @@ export class Device {
       packetQueueLength: 50,
     });
   }
+}
+
+/** Counts the pieces the computer has confirmed. */
+export function countStored(device: Device): () => number {
+  let stored = 0;
+  device.page.on("response", (response) => {
+    if (response.url().endsWith("/chunks") && response.status() === 204) stored++;
+  });
+  return () => stored;
 }

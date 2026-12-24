@@ -83,6 +83,8 @@ export class FakeFolder {
   readonly files = new Map<string, Blob>();
   /** Thrown by the next writes, when set. */
   writeError: Error | null = null;
+  /** Writing the file of this name never ends, as when the page is closed. */
+  closeWhileWriting: string | null = null;
 
   constructor(private readonly top?: FakeFolder) {}
 
@@ -110,13 +112,15 @@ export class FakeFolder {
     }
     return {
       name,
-      getFile: async () => this.files.get(name),
+      getFile: async () => this.files.get(name) as File,
       createWritable: async () => ({
         write: async (content: Blob) => {
-          const error = this.writeError ?? this.top?.writeError;
-          if (error) throw error;
+          const top = this.top ?? this;
+          if (top.writeError) throw top.writeError;
+          if (top.closeWhileWriting === name) await new Promise(() => {});
           this.write(name, content);
         },
+        abort: async () => {},
         close: async () => {},
       }),
     };
@@ -145,9 +149,13 @@ type Listener = { onmessage?: (event: { data: string }) => void; onclose?: () =>
 
 /** Stands in for the server: one room called nearby, codes, and signals. */
 export class FakeServer {
+  /** The room of each code. */
+  readonly codes = new Map<string, string>();
   readonly sockets = new Set<FakeSocket>();
   /** How many of the next signals never arrive. */
   signalsToLose = 0;
+  /** True: pages look like those of the version before, which did not confirm data. */
+  earlierVersion = false;
   private count = 0;
 
   /** Give this to `vi.stubGlobal("WebSocket", …)`. */
@@ -211,10 +219,13 @@ class FakeSocket implements Listener {
       if (!known) this.deliver({ type: "welcome", id: this.id, address: "" });
       this.server.publishPeers();
     } else if (message.type === "createCode") {
-      this.deliver({ type: "code", code: "482913", room: "a-room-from-a-code" });
+      const code = String(482_913 + this.server.codes.size);
+      const room = `the-room-of-code-${code}`;
+      this.server.codes.set(code, room);
+      this.deliver({ type: "code", code, room });
     } else if (message.type === "useCode") {
-      const right = message.code === "482913";
-      if (right) this.deliver({ type: "codeAccepted", room: "a-room-from-a-code" });
+      const room = this.server.codes.get(message.code);
+      if (room) this.deliver({ type: "codeAccepted", room });
       else this.deliver({ type: "error", code: "wrong_code", message: "Wrong code." });
     } else if (message.type === "signal") {
       if (this.server.signalsToLose > 0) {
@@ -222,7 +233,9 @@ class FakeSocket implements Listener {
         return;
       }
       const to = [...this.server.sockets].find(({ id }) => id === message.to);
-      to?.deliver({ type: "signal", from: this.id, data: message.data });
+      const data = { ...message.data };
+      if (this.server.earlierVersion) delete data.confirms;
+      to?.deliver({ type: "signal", from: this.id, data });
     }
   }
 
@@ -239,6 +252,8 @@ export class FakePeerConnection {
   static readonly all: FakePeerConnection[] = [];
   /** False: like a network that keeps devices apart. */
   static reachable = true;
+  /** How many of the next connections the browser refuses to start. */
+  static startsToFail = 0;
   connectionState = "new";
   localDescription: (RTCSessionDescriptionInit & { toJSON(): RTCSessionDescriptionInit }) | null =
     null;
@@ -256,6 +271,10 @@ export class FakePeerConnection {
   }
 
   async setLocalDescription(): Promise<void> {
+    if (FakePeerConnection.startsToFail > 0) {
+      FakePeerConnection.startsToFail--;
+      throw new Error("Failed to execute 'setLocalDescription'");
+    }
     const type = this.remoteDescription ? "answer" : "offer";
     const sdp = `v=0\r\na=fingerprint:sha-256 AB:${this.number}\r\n`;
     this.localDescription = { type, sdp, toJSON: () => ({ type, sdp }) };
@@ -282,7 +301,7 @@ export class FakePeerConnection {
   }
 }
 
-class FakeChannel {
+export class FakeChannel {
   readyState = "connecting";
   bufferedAmount = 0;
   bufferedAmountLowThreshold = 0;
@@ -290,6 +309,12 @@ class FakeChannel {
   onclose: () => void = () => {};
   onmessage: (event: { data: unknown }) => void = () => {};
   onbufferedamountlow: () => void = () => {};
+  /** The most bytes that were on their way at once, as far as the sender can know. */
+  static mostUnconfirmed = 0;
+  /** What a hostile page confirms instead of the truth. */
+  static lie: string | null = null;
+  private sent = 0;
+  private confirmed = 0;
   private other: FakeChannel | undefined;
 
   connect(other: FakeChannel | undefined): void {
@@ -306,9 +331,20 @@ class FakeChannel {
     const size = data.length;
     const copy = typeof data === "string" ? data : data.slice().buffer;
     this.bufferedAmount += size;
+    if (typeof data !== "string") {
+      this.sent += size;
+      FakeChannel.mostUnconfirmed = Math.max(
+        FakeChannel.mostUnconfirmed,
+        this.sent - this.confirmed,
+      );
+    }
     setImmediate(() => {
       this.bufferedAmount -= size;
-      if (this.other?.readyState === "open") this.other.onmessage({ data: copy });
+      if (this.other?.readyState === "open") {
+        if (typeof copy === "string") this.other.confirmed = Number(copy);
+        const isConfirmation = typeof copy === "string" && /^\d+$/.test(copy);
+        this.other.onmessage({ data: isConfirmation ? (FakeChannel.lie ?? copy) : copy });
+      }
       if (this.bufferedAmount <= this.bufferedAmountLowThreshold) this.onbufferedamountlow();
     });
   }
@@ -320,5 +356,25 @@ class FakeChannel {
     if (other?.readyState !== "open") return;
     other.readyState = "closed";
     setImmediate(() => other.onclose());
+  }
+}
+
+/** Give `{ locks: new FakeLocks() }` to `vi.stubGlobal("navigator", …)`. A new one: all pages closed. */
+export class FakeLocks {
+  private readonly held = new Map<string, number>();
+
+  async request(
+    name: string,
+    options: { mode?: "shared"; ifAvailable?: boolean },
+    work: (lock: object | null) => Promise<void>,
+  ): Promise<void> {
+    const count = this.held.get(name) ?? 0;
+    if (options.ifAvailable && count > 0) return work(null);
+    this.held.set(name, count + 1);
+    try {
+      await work({});
+    } finally {
+      this.held.set(name, (this.held.get(name) ?? 1) - 1);
+    }
   }
 }

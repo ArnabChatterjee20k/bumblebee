@@ -6,10 +6,11 @@ import { WINDOW } from "./chunk-sender";
 import { ControlStream } from "./link";
 import type { Offer, ReconnectKey } from "./messages";
 import { Receiving } from "./receiving";
+import { FolderSaver, removeUnfinished, whileSaving } from "./save";
 import { Sending } from "./sending";
 import type { Session } from "./session";
 import { Store, type TransferRecord } from "./store";
-import { FakeFolder, FakeLink, pause } from "./testing";
+import { FakeFolder, FakeLink, FakeLocks, pause } from "./testing";
 
 const DEVICE = "d".repeat(32);
 const peer = { id: "p", name: "Pixel" };
@@ -22,8 +23,10 @@ let downloads: { content: Blob; name: string }[];
 let databases = 0;
 
 beforeEach(() => {
+  vi.useRealTimers();
   store = new Store(`test${++databases}`);
   downloads = [];
+  vi.stubGlobal("navigator", { locks: new FakeLocks() });
 });
 
 const file = (path: string, content: BlobPart) => ({
@@ -99,7 +102,7 @@ test("a file arrives, and its chunks go when the transfer is dismissed", async (
   expect(sending.snapshot.transferred).toBe(content.length);
   expect(receiving.snapshot.transferred).toBe(content.length);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
-  await receiving.dismiss();
+  await receiving.dismiss(async () => false);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(0);
   expect(await store.transfers()).toEqual([]);
 });
@@ -209,6 +212,44 @@ test("both pages can reload and still continue from what is stored", async () =>
   await reaches(again.receiving, "done");
   expect(again.links[0].dataSent).toBeLessThan(content.length);
   expect(await same(downloads[0]?.content, content)).toBe(true);
+});
+
+test("a drop before the sender heard the yes", async () => {
+  const sending = await makeSending([file("a", "hello")]);
+  const { receiving, links } = await connect(sending);
+  const send = links[1].sendControl.bind(links[1]);
+  links[1].sendControl = (text) => (text.includes('"accept"') ? links[1].cut() : send(text));
+  await receiving.accept();
+  await reaches(receiving, "reconnecting");
+  await reaches(sending, "reconnecting");
+  expect(sending.searchTag).toBe(receiving.reconnectKey.tag);
+  await connect(sending, receiving);
+  await reaches(sending, "done");
+  await reaches(receiving, "done");
+});
+
+test("a device that never accepted and is gone is given up", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const sending = await makeSending([file("a", "hello")]);
+  const { links } = await connect(sending);
+  links[1].cut();
+  await vi.waitFor(() => expect(sending.status).toBe("reconnecting"));
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(sending.status).toBe("failed");
+});
+
+test("goes on with a receiver whose page makes the key itself", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const own = { tag: "1".repeat(32), secret: "2".repeat(32) };
+  const { receiving, links } = await connect(sending, undefined, own);
+  links[0].stopAfter = 1.5 * CHUNK_SIZE;
+  await receiving.accept();
+  await until(() => receiving.snapshot.transferred > 0);
+  links[0].cut();
+  await reaches(sending, "reconnecting");
+  expect(sending.searchTag).toBe(own.tag);
+  await connect(sending, receiving);
+  await reaches(sending, "done");
 });
 
 test("a stranger cannot take the receiver's place after a drop", async () => {
@@ -434,6 +475,46 @@ test("two tabs that save into different folders both end up with everything", as
   await reaches(first.receiving, "done");
   expect([...folders[0].files.keys()].sort()).toEqual(["big", "small"]);
   expect(folders[0].files.get("big")?.size).toBe(3 * CHUNK_SIZE);
+});
+
+test("a page closed while saving leaves no empty file once the folder is chosen again", async () => {
+  const files = [file("one", "1"), file("two", "22")];
+  const folder = new FakeFolder();
+  folder.closeWhileWriting = "two";
+  const old = await connect(await makeSending(files));
+  await old.receiving.accept(folder.handle);
+  await until(() => folder.files.has("two"));
+  await vi.waitFor(
+    async () => expect((await store.arrived(old.receiving.id)).saved).toHaveLength(1),
+    WAIT,
+  );
+  expect(await folder.contents()).toEqual({ one: "1", two: "" });
+  old.links[0].cut();
+
+  vi.stubGlobal("navigator", { locks: new FakeLocks() });
+  folder.closeWhileWriting = null;
+  const again = await connect(await makeSending(files));
+  await again.receiving.accept(folder.handle);
+  await reaches(again.receiving, "done");
+  expect(await folder.contents()).toEqual({ one: "1", two: "22" });
+});
+
+test("only a file left empty by a closed page is taken for unfinished", async () => {
+  const folder = new FakeFolder();
+  const saver = new FolderSaver(folder.handle);
+  const record = { reconnect: { tag: "", secret: "" }, updated: 0, downloaded: false };
+  await store.putTransfer({ ...record, id: "t", owner: "me" });
+  for (const [number, path] of ["left", "written", "empty, but not ours"].entries()) {
+    const { lastModified } = await (await folder.getFileHandle(path, { create: true })).getFile();
+    const modified = path === "empty, but not ours" ? 0 : lastModified;
+    await store.markUnfinished("t", { file: number, path, size: 0, modified }, "me");
+  }
+  folder.files.set("written", new File(["text"], "written"));
+
+  await whileSaving("t", () => removeUnfinished(store, "t", saver));
+  expect([...folder.files.keys()]).toEqual(["left", "written", "empty, but not ours"]);
+  await removeUnfinished(store, "t", saver);
+  expect([...folder.files.keys()]).toEqual(["written", "empty, but not ours"]);
 });
 
 // As in two tabs: the page of the first try does not know of the second.

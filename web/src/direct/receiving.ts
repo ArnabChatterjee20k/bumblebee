@@ -5,7 +5,7 @@ import type { ControlStream } from "./link";
 import type { ReconnectKey } from "./messages";
 import { type Control, type Missing, missingBytes, type Offer, ProtocolError } from "./messages";
 import { randomId } from "./random";
-import { cleanPath, FolderSaver, FreeNames } from "./save";
+import { cleanPath, FolderSaver, FreeNames, removeUnfinished, whileSaving } from "./save";
 import { prove, Session } from "./session";
 import type { SavedFile, Store, TransferRecord } from "./store";
 
@@ -25,7 +25,7 @@ export class Receiving extends Session {
   private readonly toSave: number[] = [];
   private readonly givenToSave = new Set<number>();
   private readonly savers = new Set<Promise<void>>();
-  private readonly owner = randomId();
+  readonly owner = randomId();
   /** Who worked on it before. Removing a declined offer also removes what that try stored. */
   private earlier: Promise<TransferRecord | null> = Promise.resolve(null);
   private finishing: Promise<void> | null = null;
@@ -43,7 +43,7 @@ export class Receiving extends Session {
     changed: () => void,
   ) {
     super(id, peer, offer.label, offer.files, changed);
-    this.reconnectKey = knownKey ?? { tag: randomId(), secret: randomId() };
+    this.reconnectKey = knownKey ?? offer.reconnect ?? { tag: randomId(), secret: randomId() };
     this.stage = "waiting";
   }
 
@@ -106,11 +106,14 @@ export class Receiving extends Session {
     await this.finishing;
   }
 
-  async dismiss(): Promise<void> {
+  /** Pieces that another tab still counts on stay. */
+  async dismiss(isBusyElsewhere: (owner: string) => Promise<boolean>): Promise<void> {
     await this.stop();
     this.releaseDownload();
     const earlier = await this.earlier;
-    if (earlier) await this.store.forget(this.id, earlier.owner);
+    if (earlier && !(await isBusyElsewhere(earlier.owner))) {
+      await this.store.forget(this.id, earlier.owner);
+    }
     await this.store.forget(this.id, this.owner);
   }
 
@@ -149,6 +152,7 @@ export class Receiving extends Session {
       updated: Date.now(),
       downloaded: false,
     });
+    if (this.folder) await removeUnfinished(this.store, this.id, this.folder);
     const missing = await this.findMissing();
     const acceptance = await this.acceptance(control, missing);
     if (this.control !== control) return;
@@ -289,9 +293,15 @@ export class Receiving extends Session {
         const file = this.toSave.shift();
         const path = file !== undefined && this.files[file]?.path;
         if (!path) return;
-        if (!this.folder) return;
-        const place = await this.folder.save(path, await this.arrivedFile(file));
-        await this.store.markSaved(this.id, { file, ...place }, this.owner);
+        const { folder } = this;
+        if (!folder) return;
+        const content = await this.arrivedFile(file);
+        await whileSaving(this.id, async () => {
+          const place = await folder.save(path, content, (empty) =>
+            this.store.markUnfinished(this.id, { file, ...empty }, this.owner),
+          );
+          await this.store.markSaved(this.id, { file, ...place }, this.owner);
+        });
       }
     } catch (error) {
       this.fail(error);

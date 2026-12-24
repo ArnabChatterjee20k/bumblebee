@@ -49,3 +49,9 @@ async function collect(entry: FileSystemEntry, into: Selection): Promise<void> {
   }
   if (found === 0) into.emptyFolders++;
 }
+
+/** The buttons give files or one folder. Anything else was dropped on the page. */
+export function howChosen(files: { path: string }[]): "files" | "folder" | "mixed" {
+  if (!files.some(({ path }) => path.includes("/"))) return "files";
+  return new Set(files.map(({ path }) => path.split("/")[0])).size === 1 ? "folder" : "mixed";
+}

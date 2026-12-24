@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::ops::Range;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
 use bumblebee_core::chunk::{self, CHUNK_SIZE};
-use bumblebee_core::{Device, FileMeta, Recipient, Store, Transfer, secret};
+use bumblebee_core::{Device, Error, FileMeta, Recipient, Store, Transfer, secret};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use serde::de::DeserializeOwned;
@@ -47,6 +47,10 @@ const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
 /// Holds the list of 200,000 files with long names.
 const MAX_LIST_BODY: usize = 64 * 1024 * 1024;
+/// How long to wait before trying to save files again that could not be saved. It doubles each
+/// time that nothing changed.
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const LAST_RETRY: Duration = Duration::from_secs(5 * 60);
 /// A device that sends nothing for this long in the middle of a request is gone.
 static MAX_PAUSE: LazyLock<Duration> = LazyLock::new(|| {
     // Only for tests, which can't wait that long.
@@ -177,7 +181,7 @@ impl Server {
                 id
             }
         };
-        Ok(Arc::new(Self {
+        let server = Arc::new(Self {
             session_cookie: auth::cookie_name(&server_id, options.tls),
             options,
             store,
@@ -193,7 +197,9 @@ impl Server {
             arrived: Mutex::default(),
             events: broadcast::Sender::new(1024),
             introductions: Introductions::new(true),
-        }))
+        });
+        tokio::spawn(retry_problems(Arc::downgrade(&server)));
+        Ok(server)
     }
 
     fn pin(&self) -> Option<String> {
@@ -455,6 +461,19 @@ impl Server {
         DeviceInfo { device, online }
     }
 
+    /// Why nothing can be saved right now, for the owner, who may know the path and can fix it.
+    fn save_problem(&self) -> Option<String> {
+        let folder = self.store.save_dir().display();
+        match self.store.save_problem()? {
+            Error::SaveFolderMissing(_) => Some(format!(
+                "Can’t reach the save folder {folder}. If it is on a drive, connect it again."
+            )),
+            _ => Some(format!(
+                "Can’t save into {folder}. Allow bumblebee to write to it."
+            )),
+        }
+    }
+
     /// The transfer, if this device may know about it.
     fn visible(&self, device: &Device, transfer: &str) -> Result<Transfer> {
         let transfer = self.store.transfer(transfer)?;
@@ -486,6 +505,24 @@ impl Server {
             "urls": urls,
             "qr": qr,
         }))
+    }
+}
+
+/// The reason why a file could not be saved may be gone after a moment.
+async fn retry_problems(server: Weak<Server>) {
+    let (mut wait, mut before) = (FIRST_RETRY, 0);
+    loop {
+        tokio::time::sleep(wait).await;
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        let left = server.run(|s| Ok(s.store.retry_problems()?)).await;
+        let left = left.unwrap_or(before);
+        wait = match left == 0 || left != before {
+            true => FIRST_RETRY,
+            false => LAST_RETRY.min(wait * 2),
+        };
+        before = left;
     }
 }
 
@@ -721,6 +758,10 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 .collect();
             let mut transfers = s.store.transfers()?;
             transfers.retain(|transfer| may_see(&me, transfer));
+            let save_problem = match me.owner {
+                true => s.save_problem(),
+                false => None,
+            };
             let nearby = s.options.discovery.as_ref().map(Discovery::nearby);
             Ok(Json(json!({
                 "me": s.describe(me),
@@ -728,6 +769,7 @@ async fn state(State(server): State<Arc<Server>>, Paired(me): Paired) -> Result<
                 "devices": devices,
                 "transfers": transfers,
                 "nearby": nearby.unwrap_or_default(),
+                "saveProblem": save_problem,
             })))
         })
         .await
@@ -1012,8 +1054,8 @@ mod tests {
     use super::*;
 
     /// Browsers do not let a page on http replace a cookie that was set over https.
-    #[test]
-    fn http_and_https_use_different_cookies() {
+    #[tokio::test]
+    async fn http_and_https_use_different_cookies() {
         let folder = tempfile::tempdir().unwrap();
         let cookie = |tls| {
             let options = Options {
