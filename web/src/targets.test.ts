@@ -38,6 +38,7 @@ const state = (...devices: ReturnType<typeof device>[]): ServerState => ({
   devices: [device("me", "My phone"), ...devices],
   transfers: [],
   nearby: [],
+  saveProblem: null,
 });
 
 const summary = (targets: ReturnType<typeof listTargets>) =>
