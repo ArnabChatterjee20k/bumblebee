@@ -45,6 +45,8 @@ use crate::{network, reachable, web};
 const ONLINE: Duration = Duration::from_secs(10);
 /// How often to look for what another bumblebee on this computer changed.
 const LOOK_AT_OTHERS: Duration = Duration::from_secs(5);
+/// How often to look whether the save folder is still there.
+const LOOK_FOR_FOLDER: Duration = Duration::from_secs(3);
 /// An upload that got nothing for this long is not waited for. A locked phone may still go on.
 const QUIET: Duration = Duration::from_secs(60);
 const MAX_CHUNKS_BODY: usize = 9 * 1024 * 1024;
@@ -228,6 +230,9 @@ impl Server {
         });
         tokio::spawn(follow_others(Arc::downgrade(&server)));
         tokio::spawn(retry_problems(Arc::downgrade(&server)));
+        let watched = Arc::downgrade(&server);
+        // A drive on the network can keep whoever looks at it waiting.
+        std::thread::spawn(move || watch_save_folder(&watched));
         Ok(server)
     }
 
@@ -300,6 +305,20 @@ impl Server {
     fn announce(&self, event: Event) {
         // Nobody may be listening.
         let _ = self.events.send(event);
+    }
+
+    /// Says in the terminal what has to be fixed here, but not again and again while devices keep
+    /// trying, or a drive comes and goes. False when it was said a moment ago.
+    fn tell(&self, trouble: &str) -> bool {
+        let mut told = lock(&self.told);
+        let known = told
+            .as_ref()
+            .is_some_and(|(at, known)| known == trouble && at.elapsed() < Duration::from_secs(60));
+        if !known {
+            self.announce(Event::Trouble(trouble.to_string()));
+            *told = Some((Instant::now(), trouble.to_string()));
+        }
+        !known
     }
 
     /// Offers files for another run of bumblebee.
@@ -619,6 +638,21 @@ async fn follow_others(server: Weak<Server>) {
     }
 }
 
+/// Notices also while nobody sends that the save folder is gone, say with its drive.
+fn watch_save_folder(server: &Weak<Server>) {
+    let mut said = false;
+    loop {
+        std::thread::sleep(LOOK_FOR_FOLDER);
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        said = match server.store.look_for_folder() {
+            Some(problem) => said || server.tell(&problem.to_string()),
+            None => false,
+        };
+    }
+}
+
 /// The reason why a file could not be saved may be gone after a moment.
 async fn retry_problems(server: Weak<Server>) {
     let (mut wait, mut before) = (FIRST_RETRY, 0);
@@ -673,19 +707,11 @@ fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     bare.parse().ok().or_else(with_port)
 }
 
-/// Says in the terminal what has to be fixed here, but not again and again while devices keep
-/// trying. As an event, because a terminal may keep whoever writes to it waiting.
+/// As an event, because a terminal may keep whoever writes to it waiting.
 async fn tell_trouble(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
     let response = next.run(request).await;
     if let Some(Trouble(trouble)) = response.extensions().get() {
-        let mut told = lock(&server.told);
-        let known = told
-            .as_ref()
-            .is_some_and(|(at, known)| known == trouble && at.elapsed() < Duration::from_secs(60));
-        if !known {
-            server.announce(Event::Trouble(trouble.clone()));
-            *told = Some((Instant::now(), trouble.clone()));
-        }
+        server.tell(trouble);
     }
     response
 }

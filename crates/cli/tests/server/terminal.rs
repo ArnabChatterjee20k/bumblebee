@@ -148,6 +148,38 @@ async fn it_says_that_a_device_entered_the_pin_it_did_not_need_before() {
     assert_eq!(lines[4], "phone connected");
 }
 
+/// Windows does not rename a folder while files in it are open.
+#[cfg(unix)]
+#[tokio::test]
+async fn it_says_that_the_save_folder_is_gone_although_nobody_sends() {
+    let dir = folder();
+    let (place, elsewhere) = (dir.path().join("save"), dir.path().join("moved"));
+    let server = Server::start_on(&dir.path().join("config"), &place, &[]);
+    let owner = server.owner().await;
+    assert_eq!(server.next_line(), "desk connected");
+    assert!(owner.state().await["saveProblem"].is_null());
+
+    fs::rename(&place, &elsewhere).unwrap();
+    assert_eq!(
+        server.next_line(),
+        "The save folder “save” can’t be reached. If it is on a drive, connect it again."
+    );
+    for _ in 0..2 {
+        let told = owner.state().await["saveProblem"].clone();
+        assert!(told.as_str().unwrap().contains(place.to_str().unwrap()));
+        fs::rename(&elsewhere, &place).unwrap();
+        assert!(owner.state().await["saveProblem"].is_null());
+        // Long enough to notice that it is there again, and then that it is gone.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        fs::rename(&place, &elsewhere).unwrap();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    }
+    // A drive that comes and goes does not fill the terminal.
+    fs::rename(&elsewhere, &place).unwrap();
+    server.device("phone").await;
+    assert_eq!(server.next_line(), "phone connected");
+}
+
 /// Whoever writes to a terminal that stands still, as after Ctrl-S, has to wait.
 #[cfg(target_os = "linux")]
 #[tokio::test]
