@@ -96,7 +96,7 @@ test("two devices meet with a code and send without a computer in between", asyn
   await phone.chooseFiles(photo);
   const download = await laptop.accept("photo.jpg");
   expect(await hashFile(download.path)).toBe(await hashFile(photo));
-  await expect(phone.transfer("photo.jpg")).toContainText("Ravi’s laptop has it");
+  await expect(phone.transfer("photo.jpg")).toContainText("Everything arrived at Ravi’s laptop");
 });
 
 test("a forgotten phone stays away until someone connects it again", async ({
