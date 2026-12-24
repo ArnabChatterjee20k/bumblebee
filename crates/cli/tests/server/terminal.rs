@@ -131,6 +131,24 @@ async fn it_says_that_the_pin_changed_at_another_bumblebee_on_this_computer() {
 }
 
 #[tokio::test]
+async fn it_says_that_a_device_entered_the_pin_it_did_not_need_before() {
+    let dir = folder();
+    let server = Server::start(dir.path());
+    let owner = server.owner().await;
+    let set = async |pin| body(owner.put("/api/settings", json!({"pin": pin})).await).await;
+    set(None).await;
+    let phone = server.stranger();
+    body(phone.post("/api/pair", json!({"name": "phone"})).await).await;
+    set(Some("honey")).await;
+    let entered = json!({"name": "phone", "pin": "honey"});
+    body(phone.post("/api/pair", entered).await).await;
+    let lines: Vec<String> = (0..5).map(|_| server.next_line()).collect();
+    assert_eq!(lines[2], "phone connected");
+    assert!(lines[3].starts_with("The PIN and the link"), "{lines:?}");
+    assert_eq!(lines[4], "phone connected");
+}
+
+#[tokio::test]
 async fn it_says_when_not_everything_could_be_saved() {
     let dir = folder();
     let server = Server::start(dir.path());

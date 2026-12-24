@@ -76,9 +76,11 @@ files, hashing or storage, reached 18 to 20 MB/s there, with the processors almo
 through a computer is the faster way, with 37 to 39 MB/s.
 
 **A PIN, a link and a cookie.** On plain http there is no real secrecy on the network, so the PIN keeps out people who just
-happen to be there, and tries are limited. Direct mode is always encrypted by the browser. Both people can compare a
-six-digit number and so notice others in between. It can't protect from the computer that delivers the page, or on plain http from
-someone who controls the network: a changed page can show any number. So that computer has to be one they trust.
+happen to be there, and tries are limited. A device that connected while there was no PIN is out as soon
+as there is one, until it has entered it, so that one evening without a PIN among strangers doesn't leave the door open. Direct mode
+is always encrypted by the browser. Both people can compare a six-digit number and so notice others in between. It can't protect
+from the computer that delivers the page, or on plain http from someone who controls the network: a changed page can show any
+number. So that computer has to be one they trust.
 
 ## Where things are
 
