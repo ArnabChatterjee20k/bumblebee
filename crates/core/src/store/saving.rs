@@ -437,12 +437,12 @@ impl Store {
             let ids = query.query_map([], |r| r.get(0))?;
             Ok(ids.collect::<Result<_, _>>()?)
         };
-        let unfinished = list("SELECT DISTINCT transfer FROM files WHERE NOT complete")?;
-        let needed: HashSet<String> =
-            list("SELECT id FROM transfers WHERE recipient <> '@computer'")?
-                .into_iter()
-                .chain(unfinished.iter().cloned())
-                .collect();
+        let needed: HashSet<String> = list(
+            "SELECT id FROM transfers WHERE recipient <> '@computer'
+             UNION SELECT transfer FROM files WHERE NOT complete",
+        )?
+        .into_iter()
+        .collect();
         for folder in fs::read_dir(self.state_dir.join("incoming"))? {
             let folder = folder?;
             if !folder
@@ -453,6 +453,16 @@ impl Store {
                 let _ = fs::remove_dir_all(folder.path());
             }
         }
+        self.finish_interrupted()
+    }
+
+    /// Saves files that have all their data, and asks again for data that was lost.
+    pub(super) fn finish_interrupted(&self) -> Result<()> {
+        let unfinished: Vec<String> = self
+            .db()
+            .prepare("SELECT DISTINCT transfer FROM files WHERE NOT complete")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         for transfer in unfinished {
             // It must be possible to start with a full disk. Going on with the transfer does all
             // of this again.
@@ -463,18 +473,36 @@ impl Store {
     }
 
     /// What keeps every file from being saved, as long as it does: `SaveFolderMissing` or
-    /// `SaveFolderLocked`. Only looks after something could not be saved.
+    /// `SaveFolderLocked`, or `DiskFull` until another piece fits. Only looks after something could
+    /// not be saved, or `look_for_folder` missed it.
     pub fn save_problem(&self) -> Option<Error> {
         if !self.save_failed.load(Relaxed) {
             return None;
         }
-        let problem = self.folder_problem();
+        let is_full = || fs4::available_space(&self.save_dir).is_ok_and(|left| left < CHUNK_SIZE);
+        let problem = self
+            .folder_problem()
+            .or_else(|| is_full().then_some(Error::DiskFull));
         self.save_failed.store(problem.is_some(), Relaxed);
         problem
     }
 
-    fn folder_problem(&self) -> Option<Error> {
-        let incoming = self.state_dir.join("incoming");
+    /// `SaveFolderMissing` when it is not there. Writes nothing and reads no file, so it does not
+    /// keep a disk awake, but it can take long with a drive on the network.
+    pub fn look_for_folder(&self) -> Option<Error> {
+        if self.incoming().is_dir() {
+            return None;
+        }
+        self.save_failed.store(true, Relaxed);
+        Some(Error::SaveFolderMissing(self.save_folder_name()))
+    }
+
+    fn incoming(&self) -> PathBuf {
+        self.state_dir.join("incoming")
+    }
+
+    pub(super) fn folder_problem(&self) -> Option<Error> {
+        let incoming = self.incoming();
         if !incoming.is_dir() {
             return Some(Error::SaveFolderMissing(self.save_folder_name()));
         }
@@ -489,6 +517,9 @@ impl Store {
 
     /// When the save folder is missing or locked, everything fails in some way; say that instead.
     pub(super) fn explain(&self, error: Error) -> Error {
+        if matches!(error, Error::DiskFull) {
+            self.save_failed.store(true, Relaxed);
+        }
         if !matches!(error, Error::Io(_) | Error::Database(_)) {
             return error;
         }

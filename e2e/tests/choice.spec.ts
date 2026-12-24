@@ -175,6 +175,25 @@ test("a device chosen before the computer listed it is still chosen after a relo
   await expect(radio).toBeChecked();
 });
 
+test("after a reload nothing can be sent until the computer has answered", async ({
+  phone,
+  otherPhone,
+}) => {
+  await phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.page.route("**/api/state", (route) => route.abort());
+  let introductions = 0;
+  phone.page.on("websocket", () => introductions++);
+  await phone.page.reload();
+  await expect(phone.page.getByText("Looking for office-pc…")).toBeVisible();
+  await phone.page.waitForTimeout(2000); // the computer is asked again meanwhile
+  await expect(chooseFiles(phone)).toHaveCount(0);
+  expect(introductions).toBe(0);
+
+  await phone.page.unroute("**/api/state");
+  await expect(phone.page.getByRole("radio", { name: "Through a computer" })).toBeChecked();
+  await expect(chooseFiles(phone)).toBeEnabled();
+});
+
 test("after a reload a choice that can't be found again never becomes the computer", async ({
   pc,
   phone,

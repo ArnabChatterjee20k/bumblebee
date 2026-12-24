@@ -21,11 +21,10 @@ import {
 } from "./targets";
 import { ChooseButton, errorText } from "./ui";
 
-const about = (target: Target, inServerMode: boolean): string => {
+const about = (target: Target): string => {
   if (target.key === COMPUTER) return "Computer";
   if (target.kind === "everyone") return "All connected devices";
-  if (!target.online) return "Not here right now";
-  return target.recipient || !inServerMode ? "Online" : "Online, direct";
+  return target.online ? "Online" : "Not here right now";
 };
 
 /** Why nothing can be sent right now, and what to do. */
@@ -87,13 +86,6 @@ export function SendPanel(props: {
   // Once used, the choice of way stays on the screen, also when only one is possible right now.
   const showsWays =
     target?.recipient && (target.peerId || choice?.direct || target.key === waysUsedFor);
-
-  /**
-   * "Online, direct" on the screen is a choice of the way too. While the computer can't be asked it
-   * only means that the device is not listed yet.
-   */
-  const isOnlyDirect = ({ recipient }: Target) =>
-    recipient === null && (session === null || session.reachable);
 
   const pick = (option: Choice) => {
     setChosen(option);
@@ -188,7 +180,7 @@ export function SendPanel(props: {
         aria-describedby={`${id}-${option.key}-about`}
         onChange={() => {
           setPickedInFold(folded.includes(option) ? option.key : null);
-          pick(choose(option, isOnlyDirect(option)));
+          pick(choose(option));
         }}
       />
       <span class={option.online ? "cell" : "cell offline"}>
@@ -199,7 +191,7 @@ export function SendPanel(props: {
           {option.name}
         </span>
         <span class="target-about" id={`${id}-${option.key}-about`}>
-          {about(option, session !== null)}
+          {about(option)}
         </span>
       </span>
     </label>

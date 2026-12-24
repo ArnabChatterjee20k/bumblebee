@@ -57,7 +57,7 @@ function useAddressLink(open: (link: AddressLink) => void): void {
 function ServerApp({ info }: { info: Info }) {
   const [session] = useState(() => new Session());
   const direct = useDirect(info.name);
-  const [pinRequired, setPinRequired] = useState(info.pinRequired);
+  const [{ pinRequired, knownAs }, setLatest] = useState(info);
   // What to pair with once the server says it does not know us.
   const [credentials, setCredentials] = useState<Credentials | null>(info.pinRequired ? null : {});
   const [room, setRoom] = useState<string | null>(null);
@@ -84,7 +84,7 @@ function ServerApp({ info }: { info: Info }) {
     if (ready && !hasLink) return;
     // Also when already connected: the owner link upgrades this device, and the computer may have
     // forgotten it without this page knowing yet.
-    session.pair(state?.me.name ?? loadName(), credentials).then(
+    session.pair(state?.me.name ?? knownAs ?? loadName(), credentials).then(
       () => setProblem(null),
       (error) => {
         const isRefused = error instanceof ApiError && error.status === 403;
@@ -97,10 +97,7 @@ function ServerApp({ info }: { info: Info }) {
   useEffect(() => {
     if (signedOut) {
       direct.stop();
-      getInfo().then(
-        (latest) => setPinRequired(latest.pinRequired),
-        () => {},
-      );
+      getInfo().then(setLatest, () => {});
     }
     if (ready) direct.start();
   }, [ready, signedOut]);
@@ -118,15 +115,16 @@ function ServerApp({ info }: { info: Info }) {
   if (signedOut && !credentials) {
     return (
       <Pairing
-        key={`${problem} ${nameElsewhere}`}
+        key={`${problem} ${knownAs} ${nameElsewhere}`}
         computer={info.name}
         pinRequired={pinRequired}
-        name={nameElsewhere ?? loadName()}
+        name={knownAs ?? nameElsewhere ?? loadName()}
         problem={problem}
-        notice={state && disconnectedText(info.name, session.uploads)}
+        notice={knownAs || state ? againText(info.name, session.uploads, knownAs !== null) : null}
         onPair={async (name, typed) => {
           await session.pair(name, typed);
-          setNameElsewhere(null);
+          // Who is known here keeps its name, and is offered the other one afterwards.
+          if (!knownAs) setNameElsewhere(null);
         }}
       />
     );
@@ -153,13 +151,18 @@ function ServerApp({ info }: { info: Info }) {
   );
 }
 
-function disconnectedText(computer: string, uploads: Upload[]): string {
+/** Why a device that was connected has to connect again, and what happens then. */
+function againText(computer: string, uploads: Upload[], onlyPinMissing: boolean): string {
   const waiting = uploads.filter(({ status }) => status !== "done" && status !== "cancelled");
   const [first] = waiting;
   const what = waiting.length === 1 && first ? `“${first.label}”` : "sending";
   // What the person paused stays paused, but it is there again.
   const goesOn = waiting.some(({ waitsForSession }) => waitsForSession);
   const next = goesOn ? `and ${what} goes on` : `to go on with ${what}`;
+  if (onlyPinMissing) {
+    const then = waiting.length > 0 ? next : "to go on as before";
+    return `${computer} asks for a PIN now. Enter it once ${then}.`;
+  }
   return `You were disconnected from ${computer}. Connect again${waiting.length > 0 ? ` ${next}` : ""}.`;
 }
 
