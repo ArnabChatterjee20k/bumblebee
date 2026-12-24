@@ -54,6 +54,9 @@ const MAX_ROOMS = 31;
 /** Connections and unanswered offers one device may have open here. */
 const MAX_PER_PEER = 20;
 
+const isSame = (sending: Sending, transfer: string, peer: IntroducedPeer): boolean =>
+  sending.transfer === transfer && sending.peer.id === peer.id;
+
 export class DirectMode extends Observable implements Direct {
   private readonly introducer = new Introducer({
     greeting: () => ({ name: this.name, rooms: [this.ownRoom, ...this.rooms] }),
@@ -201,7 +204,7 @@ export class DirectMode extends Observable implements Direct {
     }));
     insistPossibleSize(metas);
     const transfer = await fileListHash(metas);
-    this.replaceEarlier((earlier) => earlier.transfer === transfer && earlier.peer.id === peer.id);
+    this.replaceEarlier((earlier) => isSame(earlier, transfer, peer));
     const sending = new Sending(
       randomId(),
       { id: peer.id, name: peer.name },
@@ -260,8 +263,13 @@ export class DirectMode extends Observable implements Direct {
 
   private async startSending(sending: Sending, peer: IntroducedPeer): Promise<void> {
     const key = await this.keyKnownTo(peer, sending.transfer);
-    if (key) {
-      this.replaceEarlier(({ searchTag }) => searchTag === key.tag);
+    if (key && !sending.ended) {
+      // The earlier one is still looking, or came back to this device by itself just now.
+      this.replaceEarlier(
+        (earlier) =>
+          earlier.searchTag === key.tag ||
+          (earlier !== sending && isSame(earlier, sending.transfer, peer)),
+      );
       sending.continueWith(key);
     }
     await this.connect(sending, peer);
