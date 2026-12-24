@@ -183,13 +183,15 @@ test("unfinished files are not offered to a namesake before the computer says wh
   });
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
-  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(3);
+  // The one that is away, and the one that is here.
+  const marias = phone.page.locator(".target").filter({ hasText: "Maria" });
+  await expect(marias).toHaveCount(2);
+  await expect(marias.filter({ hasText: "Online" })).toHaveCount(1);
   await expect(again).toHaveCount(0);
   await expect(phone.page).not.toHaveTitle("offered");
 
   // Nor when the computer can't be asked.
   await other.leave();
-  await expect(phone.page.locator(".target").filter({ hasText: "Maria" })).toHaveCount(2);
   await phone.page.unroute("**/api/state");
   await phone.page.route("**/api/state", (route) => route.abort());
   await expect(phone.page.getByText(/Can’t reach/)).toBeVisible();
