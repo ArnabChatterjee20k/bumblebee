@@ -30,6 +30,10 @@ export interface Accept {
   proof?: string;
 }
 
+/** Why the receiver can't go on: it has no space left, or its storage fails for a reason it doesn't know. */
+const REASONS = ["full", "storage"] as const;
+export type Reason = (typeof REASONS)[number];
+
 export type Control =
   | Offer
   | Accept
@@ -39,7 +43,7 @@ export type Control =
   | { type: "pin"; pin: string }
   | { type: "stored"; bytes: number }
   | { type: "resend"; file: number; chunk: number }
-  | { type: "cancel"; reason?: "full" }
+  | { type: "cancel"; reason?: Reason }
   | { type: "decline" | "done" | "pause" | "resume" };
 
 export const MAX_FILES = 100_000;
@@ -149,7 +153,7 @@ function check(message: Fields): Control {
     case "resume":
       return { type };
     case "cancel":
-      return { type, reason: message.reason === "full" ? "full" : undefined };
+      return { type, reason: REASONS.find((reason) => reason === message.reason) };
     default:
       throw new ProtocolError();
   }

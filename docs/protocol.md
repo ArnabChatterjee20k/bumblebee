@@ -168,7 +168,7 @@ What the receiver does with an offer:
 
 A page of an earlier version sends no `reconnect` in its offer. Then the receiver makes the key, and the sender takes it from `accept`. It doesn't know `known` either: after a loss it sends its proof in the offer, which the receiver still takes. As the receiver it can't answer, so the sender keeps looking and says that the page there should be reloaded. What has arrived still counts then.
 
-`cancel` from the receiver has `"reason": "full"` when that device has no space left. A page of an earlier version doesn't send it and ignores it.
+`cancel` from the receiver has `"reason": "full"` when that device has no space left, or `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full). A page of an earlier version doesn't send it and ignores it.
 
 Both sides show the same 6-digit check number, made from both DTLS fingerprints, so people can see nobody sits in between.
 

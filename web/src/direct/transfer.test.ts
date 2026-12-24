@@ -26,6 +26,7 @@ beforeEach(() => {
   vi.useRealTimers();
   store = new Store(`test${++databases}`);
   downloads = [];
+  vi.restoreAllMocks();
   vi.stubGlobal("navigator", { locks: new FakeLocks() });
 });
 
@@ -647,6 +648,22 @@ test("a transfer never ends well when stored chunks are gone", async () => {
   expect(downloads).toEqual([]);
 });
 
+async function acceptWithBrokenDisk(errorName: string) {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving } = await connect(sending);
+  const put = IDBObjectStore.prototype.put;
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    ...args
+  ) {
+    if (args[0] instanceof Blob)
+      throw new DOMException("Failed to write blobs (IOError)", errorName);
+    return put.apply(this, args);
+  });
+  await receiving.accept();
+  return { sending, receiving };
+}
+
 test("full storage gives a clear message and keeps what arrived", async () => {
   const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
   const { receiving } = await connect(sending);
@@ -662,6 +679,35 @@ test("full storage gives a clear message and keeps what arrived", async () => {
   await reaches(sending, "failed");
   expect(sending.snapshot.message).toMatch(/ is out of space. Free some up there/);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
+});
+
+test("a write that fails for another reason is told in plain words on both sides", async () => {
+  const { receiving, sending } = await acceptWithBrokenDisk("DataError");
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/This device can’t store.*disk may be full/);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/Pixel can’t store.*disk may be full/);
+});
+
+test("pieces the browser deleted while saving are told on both sides", async () => {
+  const folder = new FakeFolder();
+  folder.writeError = new DOMException("could not be read", "NotReadableError");
+  const sending = await makeSending([file("a", "x")]);
+  const { receiving } = await connect(sending);
+  await receiving.accept(folder.handle);
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/This device can’t store/);
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/Pixel can’t store/);
+});
+
+test("the browser's own words are never shown", async () => {
+  const folder = new FakeFolder();
+  folder.writeError = new DOMException("An operation that depends on state", "InvalidStateError");
+  const { receiving } = await connect(await makeSending([file("a", "x")]));
+  await receiving.accept(folder.handle);
+  await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/The browser could not finish/);
 });
 
 test("a folder that can no longer be written to", async () => {
