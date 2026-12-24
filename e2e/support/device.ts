@@ -95,6 +95,18 @@ export class Device {
     return { name: download.suggestedFilename(), path: await download.path() };
   }
 
+  /** Touches the same place twice, as people do when a button seems slow. */
+  async doubleTap(button: Locator): Promise<void> {
+    await button.click({ trial: true }); // it is there, and stands still
+    const box = await button.boundingBox();
+    if (!box) throw new Error("There is nothing to tap.");
+    // Near the left end, where a shorter or longer button is as well.
+    const [x, y] = [box.x + 20, box.y + box.height / 2];
+    await this.page.touchscreen.tap(x, y);
+    await this.page.waitForTimeout(150);
+    await this.page.touchscreen.tap(x, y);
+  }
+
   async openSettings(): Promise<Locator> {
     await this.page.getByRole("button", { name: "Settings" }).click();
     return this.page.getByRole("dialog", { name: "Settings" });
