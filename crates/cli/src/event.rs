@@ -27,6 +27,11 @@ pub enum Event {
     Withdrawn {
         what: String,
     },
+    /// Someone removed files on the page that this computer offered.
+    Removed {
+        transfer: String,
+        what: String,
+    },
     /// The PIN and the link.
     InvitationChanged,
 }
@@ -55,6 +60,11 @@ impl fmt::Display for Event {
             }
             Event::Offered { what } => write!(f, "Also offering {}", tidy(what)),
             Event::Withdrawn { what } => write!(f, "No longer offering {}", tidy(what)),
+            Event::Removed { what, .. } => write!(
+                f,
+                "{} was removed on the page and is no longer offered",
+                tidy(what)
+            ),
             Event::InvitationChanged => f.write_str(
                 "The PIN and the link for new devices have changed. The settings on the page show them",
             ),
