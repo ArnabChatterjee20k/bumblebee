@@ -1,13 +1,14 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { loadName, saveName } from "../device-name";
-import { createDirect } from "../direct";
+import { createDirect, type DirectTransfer } from "../direct";
 import { directActive } from "../direct-transfers";
 import { Home } from "../home";
 import { useChanges } from "../observable";
 import { pageVersion } from "../page-version";
 import {
-  awaitHandedOver,
+  awaitFirstCode,
+  claimFirstCode,
   forgetOldCode,
   handOver,
   holdTransfer,
@@ -26,6 +27,8 @@ const RELEASES = "https://github.com/ArnabChatterjee20k/bumblebee/releases";
 /** A code from a link. A new object every time, because the same link can be opened again. */
 export interface Opened {
   code: string;
+  /** Set when other tabs may ask about it too. */
+  left?: string;
 }
 
 /** What this tab is there for. */
@@ -131,10 +134,7 @@ function Main(props: {
   useEffect(() => {
     if (!hasTransfer) return;
     const release = holdTransfer();
-    const stop = awaitHandedOver(
-      (code) => !isAnswer(code),
-      (code) => onReceived({ code }),
-    );
+    const stop = awaitFirstCode((code, left) => onReceived({ code, left }));
     return () => {
       stop();
       release();
@@ -178,7 +178,7 @@ function Main(props: {
                 (wants.purpose.is === "again" &&
                   transfers.some((one) => directActive(one) && one.direction === "send"))
               }
-              hasTransfer={hasTransfer}
+              unfinished={describe(transfers.filter(directActive))}
             />
           ),
           onClose: () => {
@@ -192,6 +192,14 @@ function Main(props: {
       <About />
     </>
   );
+}
+
+/** Two tabs may ask the same question, and only this tells them apart. */
+function describe([first, ...others]: DirectTransfer[]): string | null {
+  if (!first) return null;
+  const { label, direction, peer } = first;
+  const more = others.length > 0 ? `, and ${others.length} more` : "";
+  return `${label} ${direction === "send" ? "to" : "from"} ${peer.name}${more}`;
 }
 
 const About = () => (
@@ -237,7 +245,14 @@ function OtherTab({ code, onHere }: { code: string; onHere: () => void }) {
           it by itself, go back to that tab and tap Connect there.
           {!isTaken && " Keep this tab open until then."}
         </p>
-        <button type="button" class="button primary" onClick={onHere}>
+        <button
+          type="button"
+          class="button primary"
+          onClick={() => {
+            claimFirstCode(); // so that the other tab doesn't ask any more
+            onHere();
+          }}
+        >
           Connect here
         </button>
         <p class="hint">
