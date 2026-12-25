@@ -9,11 +9,12 @@ await say(B, "cmd wifi forget-network 0; cmd wifi connect-network beehive wpa2 h
 await say(B, "cmd wifi status | head -6; ip -o -4 addr; cmd wifi list-scan-results; cmd wifi list-networks");
 const aip = (await A.sh("ip -4 -o addr")).split("\n").filter((l) => /wlan|ap_|swlan|softap/.test(l)).map((l) => l.match(/inet ([\d.]+)/)[1])[0];
 log("A in its hotspot:", aip); await say(B, `ping -c 3 -W 2 ${aip}`);
-const fake = "--use-fake-device-for-media-stream --use-fake-ui-for-media-stream";
+const fake = "--use-fake-device-for-media-stream";
 for (const p of [A, B]) { await p.chrome(fake); log("pages:", await p.page.goto(PAGES, { timeout: 40000 }).then((x) => x.status(), (e) => e.message.split("\n")[0])); }
 for (const [ca, cb] of [[false, false], [true, false], [false, true], [true, true]]) for (const [a, b, who] of [[A, B, "A (hotspot) first"], [B, A, "B (guest) first"]]) {
   const cam = a === A ? [ca, cb] : [cb, ca];
   try {
+    await a.camera(cam[0]); await b.camera(cam[1]);
     const i = [await a.page.evaluate(gather, cam[0]), await b.page.evaluate(gather, cam[1])];
     const offer = await a.page.evaluate(describe, null), answer = await b.page.evaluate(describe, offer); await a.page.evaluate(describe, answer);
     log(`\n##### camera: hotspot ${ca}, guest ${cb}; ${who} ${JSON.stringify(i)}`); log("offers:", candidates(offer.sdp), "answers:", candidates(answer.sdp));

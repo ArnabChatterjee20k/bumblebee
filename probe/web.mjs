@@ -1,15 +1,16 @@
 import { CHROME, PAGES, Phone, candidates, describe, gather, log, permissions, serve, stats, wait } from "./lib.mjs";
 const A = new Phone(process.argv[2]), B = new Phone(process.argv[3]);
 const { seen } = await serve(8099);
-const FAKE = "--use-fake-device-for-media-stream --use-fake-ui-for-media-stream";
+const FAKE = "--use-fake-device-for-media-stream";
 export const PERM = "android.permission.ACCESS_LOCAL_NETWORK";
 const uid = (await A.sh(`pm list packages -U ${CHROME}`)).match(/uid:(\d+)/)[1];
-const bip = (await B.sh("ip -4 -o addr show wlan0")).match(/inet ([\d.]+)/)?.[1];
+const bip = await B.ip(); log("A", await A.ip());
 log("chrome uid", uid, "B", bip);
 const state = async () => log("  state:", await A.sh(`dumpsys package ${CHROME} | grep -m1 'LOCAL_NETWORK: granted'`), "| bpf:", await A.sh(`dumpsys connectivity trafficcontroller | grep '^ *${uid} '`), "| ping as Chrome:", (await A.sh(`su ${uid} ping -c 2 -W 2 ${bip} 2>&1 | tail -3`)).replaceAll("\n", " / "));
 
 export async function connect(a, b, label, cameras = [true, true]) {
   const [p, q] = [a.page, b.page];
+  await a.camera(cameras[0]); await b.camera(cameras[1]);
   const info = [await p.evaluate(gather, cameras[0]), await q.evaluate(gather, cameras[1])];
   const offer = await p.evaluate(describe, null), answer = await q.evaluate(describe, offer);
   await p.evaluate(describe, answer);

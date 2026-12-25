@@ -33,7 +33,7 @@ export class Phone {
     const port = await this.adb("forward", "tcp:0", "localabstract:chrome_devtools_remote");
     for (let i = 0; ; i++) {
       try { this.browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { noDefaults: true, timeout: 8000 }); break; }
-      catch (e) { if (i > 8) throw e; await wait(1500); }
+      catch (e) { if (i > 30) throw e; if (i % 6 === 5) await this.sh(`am start -a android.intent.action.VIEW -d about:blank ${CHROME}`); await wait(2000); }
     }
     this.page = this.browser.contexts()[0].pages()[0];
     this.page.on("console", (m) => log("  [console]", m.text().slice(0, 300)));
@@ -52,6 +52,15 @@ export class Phone {
       await wait(700);
     }
     return [];
+  }
+  /** As if the person had answered the question for the camera. */
+  async camera(allowed) {
+    const c = await this.browser.newBrowserCDPSession();
+    const r = await c.send("Browser.setPermission", { permission: { name: "camera" }, setting: allowed ? "granted" : "prompt", origin: new URL(PAGES).origin }).then(() => "ok", (e) => e.message);
+    if (r !== "ok") log("  camera:", r);
+  }
+  async ip(dev = "wlan0") {
+    for (let i = 0; i < 30; i++) { const ip = (await this.sh(`ip -4 -o addr show ${dev}`)).match(/inet ([\d.]+)/)?.[1]; if (ip) return ip; await wait(2000); }
   }
   async read() { return [...new Set((await this.screen()).map((i) => i.text))].join(" | ").slice(0, 900); }
   async tap(re) {
