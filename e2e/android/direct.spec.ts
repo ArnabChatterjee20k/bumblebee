@@ -65,7 +65,9 @@ test("a folder from Android's picker is sent directly", async ({
   await bare.device.page.evaluate(() => {
     // Whether Chrome knows the dates, or says "now" at every look (#392).
     const look = async ({ target }: Event) => {
-      const files = [...((target as HTMLInputElement).files ?? [])];
+      const { files: chosen } = target as HTMLInputElement;
+      if (!chosen) return; // who gets them is chosen after it
+      const files = [...chosen];
       const read = () => files.map(({ size, lastModified }) => ({ size, lastModified }));
       const first = read();
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -77,6 +79,7 @@ test("a folder from Android's picker is sent directly", async ({
   await bare.chooseFolder("Goa trip");
   const { path } = await laptop.accept("Goa trip");
   const looks = await bare.device.page.evaluate(() => (window as { looks?: unknown }).looks);
+  expect(looks).toMatchObject({ first: [{}, {}], second: [{}, {}] });
   console.log(`Looked twice at the files: ${JSON.stringify(looks)}`);
   expect(await unzip(path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
   await expect(bare.device.transfer("Goa trip")).toContainText(
