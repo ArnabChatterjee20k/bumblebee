@@ -1,0 +1,37 @@
+name: Try
+on:
+  push:
+    branches: [try-356-macos]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        round: [1, 2]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: The old test, with what had arrived before
+        run: |
+          cp try/old.rs crates/cli/tests/server/removed.rs
+          for i in 1 2 3 4 5 6 7 8 9 10; do cargo test -p bumblebee-share --test server -- removed::downloads --nocapture 2>&1 | grep "PROBE.*small\|^test \|^small\|^error" || true; done
+      - name: The new test, many times
+        run: |
+          cp try/new-loud.rs crates/cli/tests/server/removed.rs
+          for i in $(seq 1 40); do cargo test -p bumblebee-share --test server -- removed:: --nocapture > out.txt 2>&1 && ok=1 || ok=0; echo "RUN $i ok=$ok"; if [ $ok = 0 ] || [ $i = 1 ]; then grep "PROBE\|^test \|were there\|nothing is left\|panicked\|^error" out.txt || true; fi; done
+      - name: Broken servers have to fail
+        if: matrix.round == 1
+        run: |
+          for b in a b; do cp try/broken-$b.rs crates/cli/src/network.rs; for i in 1 2 3; do echo "BROKEN $b"; cargo test -p bumblebee-share --test server -- removed::downloads --nocapture 2>&1 | grep "PROBE\|^test \|were there\|^error" || true; done; done
