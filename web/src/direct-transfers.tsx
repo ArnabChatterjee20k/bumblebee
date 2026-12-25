@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { connectedSince } from "./connected-since";
 import { ConnectionDetails } from "./connection-details";
 import { ConnectionHints } from "./connection-hints";
 import { afterDownload, shortKeepHint } from "./device-name";
@@ -281,18 +282,23 @@ export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Di
   );
 }
 
+const nowHere = (name: string) =>
+  `Not sent yet. A device named ${name} is connected now. If it’s the right one, send this to it.`;
+
 export function DirectCard(props: {
   transfer: DirectTransfer;
   direct: Direct;
   /** People connected the devices themselves. */
   byHand: boolean;
-  onSendAgain?: (transfer: DirectTransfer) => void;
+  /** `to`: the device to send to, without another question. */
+  onSendAgain?: (transfer: DirectTransfer, to?: string) => void;
 }) {
   const { transfer, direct, byHand, onSendAgain } = props;
   const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
-  const settling = useSettling(status);
+  const here = onSendAgain && connectedSince(transfer, direct.state.peers);
+  const settling = useSettling(`${status} ${here}`);
   const isAskedLong = useAskedLong(transfer);
   const asksMe = !sending && status === "waiting";
   const isUnfinished = transfer.held > 0 && status !== "done";
@@ -348,6 +354,7 @@ export function DirectCard(props: {
             }
           : null
       }
+      {...(here ? { status: nowHere(peer.name), problem: false } : {})}
     >
       {checkNumber && (status === "waiting" || status === "pinNeeded") && (
         <CheckNumber isFolded={byHand}>
@@ -382,7 +389,7 @@ export function DirectCard(props: {
           )}
         </>
       )}
-      {transfer.unsent === "unreached" && (
+      {transfer.unsent === "unreached" && !here && (
         <>
           <ConnectionHints problem={transfer.message} other={peer.name} />
           <ConnectionDetails />
@@ -462,9 +469,9 @@ export function DirectCard(props: {
           <button
             type="button"
             class={transfer.unsent ? "button primary" : "button"}
-            onClick={() => onSendAgain(transfer)}
+            onClick={() => onSendAgain(transfer, here)}
           >
-            Connect again
+            {here ? `Send to ${peer.name}` : "Connect again"}
           </button>
         )}
         {!directActive(transfer) && !isUnfinished && (

@@ -180,7 +180,8 @@ export function Home(props: {
     if (isDeserted)
       setOpen((now) => (now && "files" in now ? { ...now, is: "code", why: HAS_LEFT } : now));
   }, [isDeserted]);
-  const sendAgain = (transfer: DirectTransfer) => {
+  const sendAgain = (transfer: DirectTransfer, to?: string) => {
+    if (to) return resend(to, transfer.id);
     // One that waits for an answer is connected, and that didn't help.
     if (!transfer.unsent || recipients.length === 0) return askAgain("code", transfer);
     const { id } = transfer.peer;
@@ -587,7 +588,7 @@ function Transfers(props: {
   handled: Handled;
   onHandled: (id: string, how: Handled[string]) => void;
   /** Connects first. Only where people do that by hand. */
-  onSendAgain?: (transfer: DirectTransfer) => void;
+  onSendAgain?: (transfer: DirectTransfer, to?: string) => void;
 }) {
   const { session, direct, directSends, saveDir, waiting, handled, onHandled } = props;
   const state = session?.state ?? null;

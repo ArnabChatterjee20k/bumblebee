@@ -658,19 +658,38 @@ test("after a reload the sender hears that the same files go on", async ({
 test("files chosen for one device never go to another that came meanwhile", async ({
   phone,
   laptop,
+  newDevice,
+  baseURL,
+  scratch,
+}) => {
+  const twin = await prepare(await newDevice("computer", LAPTOP), baseURL ?? "");
+  await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
+  await laptop.accept("one.txt");
+  await expect(phone.transfer("one.txt")).toContainText("Everything arrived");
+  const chooser = await phone.openChooser();
+  await laptop.page.close();
+  await expect(phone.page.getByText("Tap Send or Receive to connect.")).toBeVisible();
+  await connect(twin, phone, await makeFile(scratch, "two.txt", 100));
+  await chooser.setFiles(await makeFile(scratch, "three.txt", 100));
+  await expect(phone.page.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
+  await expect(phone.transfer("three.txt")).toHaveCount(0);
+  await phone.page.getByRole("dialog").getByRole("button", { name: LAPTOP }).click();
+  await expect(twin.transfer("three.txt")).toContainText("wants to send you");
+});
+
+test("files chosen for a device go to it after it was reloaded and connected again", async ({
+  phone,
+  laptop,
   scratch,
 }) => {
   await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
   await laptop.accept("one.txt");
   await expect(phone.transfer("one.txt")).toContainText("Everything arrived");
   const chooser = await phone.openChooser();
-  await laptop.page.reload(); // nothing shows that it is the same one afterwards
+  await laptop.page.reload();
   await expect(phone.page.getByText("Tap Send or Receive to connect.")).toBeVisible();
   await connect(laptop, phone, await makeFile(scratch, "two.txt", 100));
   await chooser.setFiles(await makeFile(scratch, "three.txt", 100));
-  await expect(phone.page.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
-  await expect(phone.transfer("three.txt")).toHaveCount(0);
-  await phone.page.getByRole("dialog").getByRole("button", { name: LAPTOP }).click();
   await expect(laptop.transfer("three.txt")).toContainText("wants to send you");
 });
 
@@ -1319,6 +1338,8 @@ test.describe("files, then a folder, then files again", () => {
     await page.getByRole("button", { name: "Someone else" }).click();
     await (await laptop.openChooser()).setFiles(three);
     await page.getByRole("button", { name: "Another device" }).click();
+    // Without what the first tab left there, the second one is a device of its own.
+    await phone.page.evaluate(() => localStorage.removeItem("bumblebee.secrets"));
     const tab = await phone.page.context().newPage();
     await tab.goto(await codeLink(page));
     await receiveButton(tab).click();
@@ -1358,6 +1379,30 @@ test.describe("files, then a folder, then files again", () => {
     await connectAgain(laptop, phone, three);
     await arrives(laptop, phone, "three.jpg");
     await arrives(laptop, phone, "Album");
+  });
+
+  test("while the receiver is stopped, which then scans with the camera app", async ({
+    phone,
+    laptop,
+    scratch,
+  }) => {
+    test.slow();
+    const { one, album, three } = await make(scratch);
+    await connect(laptop, phone, one);
+    await arrives(laptop, phone, "one.jpg");
+    const goOn = await stopPage(phone);
+    await (await laptop.openChooser("Choose folder")).setFiles(album);
+    const chooser = await laptop.openChooser();
+    await expect(laptop.page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 6000 });
+    await chooser.setFiles(three);
+    goOn();
+    const tab = await phone.page.context().newPage();
+    await tab.goto(await codeLink(laptop.page));
+    await receiveButton(tab).click();
+    await finishWith(laptop, tab);
+    for (const name of ["three.jpg", "Album"])
+      await expect(tab.getByRole("listitem", { name })).toContainText("wants to send");
+    await expect(laptop.page.getByText(SILENT)).toHaveCount(0);
   });
 
   test("the same folder chosen again is offered once", async ({ phone, laptop, scratch }) => {
@@ -1405,8 +1450,9 @@ test.describe("files, then a folder, then files again", () => {
     await phone.page.waitForTimeout(3000);
     await expect(twin.transfer("three.jpg")).toHaveCount(0);
     // Now the person can choose it.
-    await phone.transfer("three.jpg").getByRole("button", { name: "Connect again" }).click();
-    await phone.page.getByRole("dialog").getByRole("button", { name: LAPTOP, exact: true }).click();
+    const kept = phone.transfer("three.jpg");
+    await expect(kept).toContainText(`A device named ${LAPTOP} is connected now.`);
+    await kept.getByRole("button", { name: `Send to ${LAPTOP}` }).click();
     await expect(twin.transfer("three.jpg")).toContainText("wants to send you");
   });
 });

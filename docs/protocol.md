@@ -202,8 +202,12 @@ Each page gives every device a ticket of its own. Both keep a secret made of it:
 fingerprints of that connection as decimal bytes with commas. So a ticket that a device passes on to another one makes a different secret there. A device
 that is connected again proves that it has the secret, and only then counts as the same one: it keeps its place, stays chosen, and replaces its earlier
 connection. A proof is made in the same way, of the secret and the new connection. A hello has one for every secret that the device has, at most the 32 newest, because it doesn't know yet who is at the other
-end. They work on this connection only, and the secret itself is never sent. Later hellos can change the name, not who it is. After a reload a
-device has no secrets and is a new one.
+end. They work on this connection only, and the secret itself is never sent. Later hellos can change the name, not who it is. Of the proofs that are right,
+the first one counts.
+
+A page keeps its secrets in `localStorage` for a day, because a camera app opens each code in a new tab, and that is still the same device. The new tab
+proves them too, after its own. It doesn't while another tab of the browser has a transfer (see above), or it would push that tab out of its place. The
+page that gave the ticket remembers it only until it is reloaded. A private tab, or another browser of the same phone, is a new device.
 
 Rooms are not used and not told. When this connection ends, the devices have to be connected again; transfers then go on as after any other loss.
 
