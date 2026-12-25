@@ -67,6 +67,15 @@ test("a folder chosen in Android's picker arrives with its subfolders", async ({
   expect(await contentsOf(saveDir)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
 });
 
+test("a page that Android ends while a folder is chosen says so", async ({ android }) => {
+  await android.losePageWhileChoosing();
+  const { page } = android.device;
+  await expect(
+    page.getByText("Android closed this page while you were choosing a folder"),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Choose the folder again" })).toBeVisible();
+});
+
 test("a file and a folder from the computer end up in Downloads", async ({
   android,
   pc,
