@@ -188,6 +188,24 @@ export class AndroidPhone {
     await this.device.finishChoosing();
   }
 
+  /** Opens Android's window for folders, ends the page behind it as when memory is short, and comes back. */
+  async losePageWhileChoosing(): Promise<void> {
+    const { name, page } = this.device;
+    await page.getByRole("button", { name: "Choose folder", exact: true }).click();
+    await this.find("Pictures");
+    await this.disconnect();
+    const pages = "$(pgrep -f com.android.chrome:sandboxed_process)";
+    await this.shell(`su 0 kill -9 ${pages}`);
+    await wait(1000);
+    await this.shell("input keyevent KEYCODE_BACK");
+    await wait(2000);
+    // Chrome loads the page again by itself, or offers it.
+    const reload = (await this.screen()).find(({ text }) => /^reload$/i.test(text));
+    console.log(`After the end of the page: ${reload ? "Chrome offers Reload" : "no question"}`);
+    if (reload) await this.shell(`input tap ${reload.x} ${reload.y}`);
+    this.current = new Device(await this.connect(), name);
+  }
+
   /** SHA-256 of a file on the phone, once it is there under its own name. */
   async hashDownload(name: string, timeout = 60_000): Promise<string> {
     let hash = "";
