@@ -15,7 +15,7 @@ const lost: DirectTransfer = {
   checkNumber: null,
   numberMissing: false,
   message: null,
-  unreached: false,
+  unsent: null,
   savedTo: null,
 };
 

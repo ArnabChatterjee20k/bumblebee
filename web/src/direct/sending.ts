@@ -12,7 +12,7 @@ import {
   type Reason,
   type ReconnectKey,
 } from "./messages";
-import { CameraQuestion, WHY_CAMERA } from "./own-address";
+import { CameraQuestion, SilentError, WHY_CAMERA } from "./own-address";
 import { randomId } from "./random";
 import { isSameSecret } from "./secret";
 import { type End, prove, Session } from "./session";
@@ -51,7 +51,7 @@ export class Sending extends Session {
   constructor(
     id: string,
     peer: { id: string; name: string },
-    private readonly outgoing: OutgoingFile[],
+    readonly outgoing: OutgoingFile[],
     /** The hash of the file list. */
     readonly transfer: string,
     private readonly device: string,
@@ -143,7 +143,9 @@ export class Sending extends Session {
   }
 
   override fail(error: unknown): void {
-    if (this.stage === "connecting") this.unreached = true;
+    if (this.stage === "connecting") {
+      this.unsent = error instanceof SilentError ? "silent" : "unreached";
+    }
     this.tellLater();
     super.fail(error);
   }
@@ -196,6 +198,7 @@ export class Sending extends Session {
     if (this.accepted) return;
     this.givingUp = setTimeout(() => {
       if (this.stage !== "reconnecting") return;
+      this.unsent = "lost";
       this.end("failed", `The connection to ${this.peer.name} was lost. Send again.`);
     }, GIVE_UP_AFTER);
   }
