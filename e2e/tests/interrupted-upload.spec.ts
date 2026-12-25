@@ -421,6 +421,13 @@ test("a file without a date is never mixed with another of the same name and siz
   await phone.slowDown(SLOW);
   await phone.chooseFiles(backup);
   await isHalfWay(stored);
+  const began = Date.now();
+  const note = (what: string, request: { method(): string; url(): string }) =>
+    request.url().includes("/api/") &&
+    console.log("NOTE", Date.now() - began, what, request.method(), new URL(request.url()).pathname);
+  phone.page.on("request", (request) => note("asks", request));
+  phone.page.on("requestfailed", (request) => note("failed", request));
+  phone.page.on("response", (response) => note(String(response.status()), response.request()));
   await phone.page.reload();
   await phone.goOnline();
 
