@@ -47,6 +47,8 @@
 - When the phone closes the page while files or a folder are chosen, to free memory, the page says so afterwards and offers to choose again.
   Before, it came back as if nothing had happened.
 - A tab that waits for a code from another tab also finds it when the browser didn't tell it.
+- Files whose date the browser doesn't know can be sent directly. Before, the other device dropped them without a word.
+  When a device can't take what is offered, both now say so. A file that got longer while it was sent is no longer cut off without a word.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
 - When the camera has not read a code for a while, the page says to move closer or back, or to wipe the lens, and offers the details for a problem report.

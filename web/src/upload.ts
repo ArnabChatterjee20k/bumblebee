@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { CHUNK_SIZE, chunkLength, encodeFrame } from "./chunk";
 import type { OutgoingFile } from "./direct";
+import { detailsOf } from "./file-details";
 import { Observable } from "./observable";
 import { SpeedMeter } from "./speed";
 
@@ -115,7 +116,7 @@ export class Upload extends Observable {
     private readonly calls = uploadCalls,
   ) {
     super();
-    this.sizes = files.map(({ file }) => file.size);
+    this.sizes = files.map((file) => detailsOf(file).size);
     this.size = this.sizes.reduce((sum, size) => sum + size, 0);
   }
 
@@ -221,12 +222,7 @@ export class Upload extends Observable {
 
   private begin(): Promise<TransferProgress> {
     if (this.beginning) return this.beginning;
-    const files = this.files.map(({ path, file }) => ({
-      path,
-      size: file.size,
-      modified: file.lastModified,
-    }));
-    const beginning = this.calls.beginTransfer(this.recipient, files);
+    const beginning = this.calls.beginTransfer(this.recipient, this.files.map(detailsOf));
     beginning.then(
       ({ transfer }) => {
         if (this.beginning !== beginning) return;
@@ -319,7 +315,9 @@ export class Upload extends Observable {
     } catch {
       throw new UnreadableFile(source.path);
     }
-    if (data.length !== length) throw new UnreadableFile(source.path);
+    // Longer now: only its beginning would arrive, and look like all of it.
+    if (data.length !== length || source.file.size !== this.sizes[file])
+      throw new UnreadableFile(source.path);
     return encodeFrame(file, chunk, data);
   }
 
