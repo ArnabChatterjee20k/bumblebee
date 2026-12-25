@@ -3,12 +3,15 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import { closeOnBack } from "./back-button";
 import type { OutgoingFile } from "./direct";
+import { isBrowserError, isError } from "./direct/errors";
 import { canChooseFolder, filesFromInput } from "./files";
 import { Icon } from "./icons";
 import { useSettling } from "./settling";
 
-export const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : "Something went wrong.";
+export function errorText(error: unknown): string {
+  if (isBrowserError(error)) return "The browser could not do this. Try again.";
+  return isError(error) ? error.message : "Something went wrong.";
+}
 
 /** `copied` says whether it worked. A page on plain http has no clipboard. */
 export function useCopy(text: string) {
