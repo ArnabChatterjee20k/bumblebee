@@ -28,6 +28,10 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
   };
   const address = async (name: keyof typeof both) =>
     /inet (\S+)\//.exec(await both[name].shell("ip -4 -o addr show wlan0"))?.[1] ?? "";
+  const pings = async () => {
+    await shell("guest", `ping -c 3 -W 2 ${await address("host")} | grep packets`);
+    await shell("host", `ping -c 3 -W 2 ${await address("guest")} | grep packets`);
+  };
   const hotspotOn = async () => {
     await host.shell("su 0 cmd wifi start-softap bee-hotspot open");
     await expect.poll(() => address("host"), { timeout: 20_000 }).not.toBe("");
@@ -38,12 +42,13 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
       expect(two.split(".").slice(0, 3)).toEqual(one.split(".").slice(0, 3));
     }).toPass({ timeout: 90_000 });
     say("hotspot", `host ${await address("host")}, guest ${await address("guest")}`);
+    await pings();
   };
   const hotspotOff = async () => {
     await host.shell("su 0 cmd wifi stop-softap").catch(() => {});
     await wait(3000);
   };
-  const openPage = async (phone: AndroidPhone, version: keyof typeof PORTS, camera: boolean, near: boolean) => {
+  const openPage = async (phone: AndroidPhone, version: keyof typeof PORTS, camera: boolean, near: boolean, ask = false) => {
     const device = await phone.openChrome(phone === host ? "Host" : "Guest");
     const port = PORTS[version];
     await phone.adb("reverse", `tcp:${port}`, `tcp:${port}`);
@@ -52,7 +57,7 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
     const { page } = device;
     if (camera) await page.context().grantPermissions(["camera"], { origin });
     await expect(() => page.goto(`${origin}/bumblebee/`)).toPass();
-    if (!camera) {
+    if (!camera && !ask) {
       await page.evaluate(() => {
         navigator.mediaDevices.getUserMedia = () => Promise.reject(new Error("refused"));
       });
@@ -126,15 +131,15 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
   };
   const attempt = async (
     title: string,
-    one: { version: keyof typeof PORTS; camera: boolean; hostBegins: boolean; late?: boolean; near?: string },
+    one: { version: keyof typeof PORTS; camera: boolean; hostBegins: boolean; late?: boolean; near?: string; ask?: boolean },
   ) => {
     const near = one.near ?? "hg";
     try {
       await hotspotOff();
       if (!one.late) await hotspotOn();
       const pages = {
-        host: await openPage(host, one.version, one.camera, near.includes("h")),
-        guest: await openPage(guest, one.version, one.camera, near.includes("g")),
+        host: await openPage(host, one.version, one.camera, near.includes("h"), one.ask),
+        guest: await openPage(guest, one.version, one.camera, near.includes("g"), one.ask),
       };
       if (one.late) {
         // The page is used once, as when the first try fails, and then the hotspot is turned on.
@@ -149,8 +154,7 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
       if (result !== "CONNECTED, FILE ARRIVED" && one.version === "new") {
         say("details of the first", await details(first));
         say("details of the second", await details(second));
-        await shell("guest", `ping -c 2 -W 2 ${await address("host")}`);
-        await shell("host", `ping -c 2 -W 2 ${await address("guest")}`);
+        await pings();
         await shell("host", "dumpsys connectivity trafficcontroller | grep -iA12 'local_net' | head -60");
       }
     } catch (error) {
@@ -170,13 +174,14 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
   await shell("guest", `ping -c 3 -W 2 ${await address("host")}`);
   await shell("host", `ping -c 3 -W 2 ${await address("guest")}`);
   const base = { version: "new", camera: true, hostBegins: true } as const;
-  for (const n of [1, 2, 3]) await attempt(`untouched ${n}`, { ...base, hostBegins: n !== 2 });
-  for (const phone of [host, guest])
-    await phone.shell("pm grant com.android.chrome android.permission.ACCESS_LOCAL_NETWORK");
-  for (const n of [1, 2, 3, 4]) await attempt(`granted once ${n}`, { ...base, hostBegins: n % 2 === 1 });
-  for (const phone of [host, guest])
-    await phone.shell("pm revoke com.android.chrome android.permission.ACCESS_LOCAL_NETWORK");
-  for (const n of [1, 2]) await attempt(`revoked once ${n}`, { ...base, hostBegins: n === 1 });
+  await attempt("before", base);
+  await attempt("camera question unanswered", { ...base, camera: false, ask: true });
+  for (const n of [1, 2, 3]) await attempt(`after ${n}`, { ...base, hostBegins: n !== 2 });
+  await attempt("late, fixed", { ...base, late: true });
+  await attempt("late, before the fix", { ...base, version: "old", late: true });
+  await attempt("camera question unanswered, again", { ...base, camera: false, ask: true });
+  await attempt("late, fixed, again", { ...base, late: true, hostBegins: false });
+  await attempt("after, again", base);
   await hotspotOff();
   for (const server of servers) server.kill();
 });
