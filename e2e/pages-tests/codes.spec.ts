@@ -1114,6 +1114,39 @@ test.describe("files, then a folder, then files again", () => {
     await arrives(laptop, phone, "three.jpg");
   });
 
+  test("while the receiver, connected from two tabs, is stopped", async ({
+    phone,
+    laptop,
+    scratch,
+  }) => {
+    test.slow();
+    const { one, album, three } = await make(scratch);
+    await connect(laptop, phone, one);
+    await arrives(laptop, phone, "one.jpg");
+    const { page } = laptop;
+    await page.getByRole("button", { name: "Someone else" }).click();
+    await (await laptop.openChooser()).setFiles(three);
+    await page.getByRole("button", { name: "Another device" }).click();
+    const tab = await phone.page.context().newPage();
+    await tab.goto(await codeLink(page));
+    await receiveButton(tab).click();
+    await finishWith(laptop, tab);
+    await expect(tab.getByRole("listitem", { name: "three.jpg" })).toContainText("wants to send");
+    await laptop.transfer("three.jpg").getByRole("button", { name: "Cancel" }).click();
+    await laptop.page.getByRole("button", { name: "Stop sending?" }).click();
+    const goOn = await stopPage(phone);
+    // Behind the picker the page was out of sight, and looks who is there when it comes back.
+    const chooser = await laptop.openChooser("Choose folder");
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await chooser.setFiles(album);
+    await expect(page.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: FIRST })).toBeVisible({ timeout: 6000 });
+    await expect(page.getByRole("dialog").getByText("not connected any more")).toBeVisible();
+    goOn();
+    await connectAgain(laptop, phone, album);
+    await arrives(laptop, phone, "Album");
+  });
+
   test("never to another device that only has the same name", async ({
     phone,
     laptop,
