@@ -212,10 +212,11 @@ export function Home(props: {
       if (newest.current !== files) return;
       // A window that was about getting files is over, and so is its question.
       byHand?.onClose();
-      // The step stays, so a code that someone is scanning is still good.
+      // The step stays, so a code that someone is scanning is still good. These files replace no
+      // earlier ones, which are sent as well.
       setOpen((now) =>
         now && "files" in now
-          ? { ...now, files }
+          ? { ...now, files, insteadOf: undefined }
           : {
               is: isAnyone ? "recipient" : "code",
               files,

@@ -1067,6 +1067,27 @@ test.describe("files, then a folder, then files again", () => {
     await arrives(laptop, phone, "three.jpg");
   });
 
+  test("while the receiver is stopped and the person chooses more", async ({
+    phone,
+    laptop,
+    scratch,
+  }) => {
+    test.slow();
+    const { one, album, three } = await make(scratch);
+    await connect(laptop, phone, one);
+    await arrives(laptop, phone, "one.jpg");
+    const goOn = await stopPage(phone);
+    await (await laptop.openChooser("Choose folder")).setFiles(album);
+    const chooser = await laptop.openChooser();
+    // The code opens behind the file picker.
+    await expect(laptop.page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 6000 });
+    await chooser.setFiles(three);
+    goOn();
+    await connectAgain(laptop, phone, three);
+    await arrives(laptop, phone, "three.jpg");
+    await arrives(laptop, phone, "Album");
+  });
+
   test("never to another device that only has the same name", async ({
     phone,
     laptop,
