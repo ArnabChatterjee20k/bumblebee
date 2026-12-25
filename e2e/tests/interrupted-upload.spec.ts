@@ -406,7 +406,7 @@ test("files that changed meanwhile are sent as new ones", async ({ phone, saveDi
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
-test("a file without a date is never mixed with another of the same name and size", async ({
+for (let round = 0; round < 60; round++) test(`round ${round}: a file without a date is never mixed with another of the same name and size`, async ({
   phone,
   saveDir,
   scratch,
@@ -422,9 +422,10 @@ test("a file without a date is never mixed with another of the same name and siz
   await phone.chooseFiles(backup);
   await isHalfWay(stored);
   const began = Date.now();
+  const notes: string[] = [];
   const note = (what: string, request: { method(): string; url(): string }) =>
     request.url().includes("/api/") &&
-    console.log("NOTE", Date.now() - began, what, request.method(), new URL(request.url()).pathname);
+    notes.push(`${Date.now() - began} ${what} ${request.method()} ${new URL(request.url()).pathname}`);
   phone.page.on("request", (request) => note("asks", request));
   phone.page.on("requestfailed", (request) => note("failed", request));
   phone.page.on("response", (response) => note(String(response.status()), response.request()));
@@ -436,6 +437,8 @@ test("a file without a date is never mixed with another of the same name and siz
   const card = phone.transfer("backup.db");
   await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
   expect(await contentsOf(saveDir)).toEqual({ "backup.db": await hashFile(backup) });
+  await phone.page.waitForTimeout(1500);
+  if (notes.some((one) => / (404|failed) /.test(one))) console.log(`NOTE\n${notes.filter((one) => !one.endsWith("/chunks") || one.includes("404")).map((one) => `NOTE ${one}`).join("\n")}`);
 });
 
 test("a second tab says that the first one is sending", async ({ phone, server, scratch }) => {
