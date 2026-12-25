@@ -4,6 +4,7 @@ import { CodeError, MAX_TEXT, readCode } from "./codes";
 const KEY = "bumblebee.code";
 /** Enough to go back to the other tab, which may only wake up then. */
 const KEEP_MS = 2 * 60_000;
+const LOOK_EVERY_MS = 1000;
 
 export const codeLink = (code: string) => `${location.origin}${import.meta.env.BASE_URL}#c=${code}`;
 
@@ -90,8 +91,11 @@ export function awaitHandedOver(
   };
   addEventListener("storage", look);
   document.addEventListener("visibilitychange", look);
+  // It may miss the change, or hear of it before it can read the new value.
+  const timer = setInterval(look, LOOK_EVERY_MS);
   look();
   return () => {
+    clearInterval(timer);
     removeEventListener("storage", look);
     document.removeEventListener("visibilitychange", look);
   };
