@@ -111,6 +111,15 @@ test("devices see each other and send a file", async () => {
   expect(tablet.device.state.transfers).toEqual([]);
 });
 
+test("the same files sent twice at once are offered once", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const send = () => phone.device.send(tabletId(), [file("a.txt", 10)]);
+  await Promise.all([send(), send()]);
+  expect(phone.device.state.transfers).toHaveLength(1);
+  await eventually(() => tablet.is("waiting"));
+  expect(tablet.device.state.transfers).toHaveLength(1);
+});
+
 test("starting twice does not make a second peer that never answers", async () => {
   const { phone, tablet } = await twoDevices();
   tablet.device.stop();
