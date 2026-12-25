@@ -34,7 +34,7 @@ export function directStatus(transfer: DirectTransfer): string {
   const sending = direction === "send";
   switch (status) {
     case "connecting":
-      return `Connecting to ${peer.name}…`;
+      return message ?? `Connecting to ${peer.name}…`;
     case "waiting":
       return sending ? `Waiting for ${peer.name} to accept` : `${peer.name} wants to send you this`;
     case "pinNeeded":

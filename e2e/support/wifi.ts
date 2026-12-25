@@ -3,12 +3,12 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Everything here carries this name and the process id of the test run, and nothing else is touched. */
-const PREFIX = "bumblebee-wifi";
+export const PREFIX = "bumblebee-wifi";
 const SUBNET = "192.168.77";
 /** The name of the network card inside each device. */
 const CARD = "wlan0";
 
-const run = (command: string, ...args: string[]) =>
+export const run = (command: string, ...args: string[]) =>
   execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 const listed = () =>
@@ -50,7 +50,7 @@ export function removeAbandoned(): void {
   }
 }
 
-function remove(name: string): void {
+export function remove(name: string): void {
   // A network lives on for as long as a program runs in it.
   for (const pid of run("ip", "netns", "pids", name).split("\n").filter(Boolean)) {
     try {
@@ -168,20 +168,24 @@ export class WifiDevice {
     return { sent: card.stats64.tx.bytes, received: card.stats64.rx.bytes };
   }
 
-  /** A script that starts `program` on this device. It stays the same process, so it can be stopped. */
   startScript(program: string): string {
-    const script = join(this.folder, `${this.network}-${program.replace(/\W+/g, "-")}.sh`);
-    writeFileSync(
-      script,
-      `#!/bin/sh\nexec nsenter --net=/run/netns/${this.network} ${quote(program)} "$@"\n`,
-    );
-    chmodSync(script, 0o755);
-    return script;
+    return startScript(this.network, program, this.folder);
   }
 
   private ip(...args: string[]): void {
     run("ip", "-n", this.network, ...args);
   }
+}
+
+/** A script that starts `program` in this network. It stays the same process, so it can be stopped. */
+export function startScript(network: string, program: string, folder: string): string {
+  const script = join(folder, `${network}-${program.replace(/\W+/g, "-")}.sh`);
+  writeFileSync(
+    script,
+    `#!/bin/sh\nexec nsenter --net=/run/netns/${network} ${quote(program)} "$@"\n`,
+  );
+  chmodSync(script, 0o755);
+  return script;
 }
 
 const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;

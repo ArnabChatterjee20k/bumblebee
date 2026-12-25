@@ -13,6 +13,7 @@ import {
 import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
 import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
+import { type CameraQuestion, isAddressHidden, NO_ADDRESS } from "./own-address";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
 import { type Download, Receiving } from "./receiving";
@@ -404,27 +405,52 @@ export class DirectMode extends Observable implements Direct {
     setTimeout(() => this.unproven.delete(peer.id), DISTRUST_FOR);
   }
 
-  /** A lost signal or a hiccup of the browser stops a connection from forming. So this tries again. */
+  /**
+   * A lost signal or a hiccup of the browser stops a connection from forming. So this tries again.
+   * From the second try on the browser may ask for the camera, see `withOwnAddress`. Tries go on
+   * meanwhile, because nobody may be there to answer.
+   */
   private async reach(sending: Sending, peer: IntroducedPeer, chosen: ChosenDevice) {
-    for (let tries = 1; ; tries++) {
-      const { peers } = this.introducer;
-      // An empty list says nothing: this page may just be connecting to the server again.
-      const now = peers.length > 0 ? chosen.find(peers) : peer;
-      if (!now) {
-        throw new Error(
-          `The connection to ${peer.name} was interrupted. Choose it again, so that the files go to the right device.`,
-        );
+    let camera: CameraQuestion | null = null;
+    let opening: Connection | null = null;
+    try {
+      for (let tries = 1; ; tries++) {
+        const { peers } = this.introducer;
+        // An empty list says nothing: this page may just be connecting to the server again.
+        const now = peers.length > 0 ? chosen.find(peers) : peer;
+        if (!now) {
+          throw new Error(
+            `The connection to ${peer.name} was interrupted. Choose it again, so that the files go to the right device.`,
+          );
+        }
+        const { id, name } = now;
+        const wasAsking: boolean = camera?.isAllowed === null;
+        try {
+          const connection = this.openConnection(randomId(), now);
+          opening = connection;
+          await connection.offer();
+          await connection.opened;
+          opening = null;
+          return { connection, reached: { id, name } };
+        } catch (error) {
+          await pause(RETRY_AFTER);
+          // Only right after the person tapped, and not when a computer that both reach has told
+          // their addresses already.
+          const mayAsk = !camera && !sending.searchTag && !now.device;
+          const isHidden = mayAsk && (await isAddressHidden());
+          if (sending.ended) throw error;
+          if (isHidden) {
+            camera = sending.askForCamera();
+            // This try began without the address.
+            camera.answered.then((isAllowed) => isAllowed && opening?.drop());
+          }
+          const isRefused = camera?.isAllowed === false;
+          if (tries < CONNECT_TRIES || (wasAsking && !isRefused)) continue;
+          throw isRefused ? new Error(NO_ADDRESS) : error;
+        }
       }
-      const { id, name } = now;
-      try {
-        const connection = this.openConnection(randomId(), now);
-        await connection.offer();
-        await connection.opened;
-        return { connection, reached: { id, name } };
-      } catch (error) {
-        await pause(RETRY_AFTER);
-        if (tries === CONNECT_TRIES || sending.ended) throw error;
-      }
+    } finally {
+      camera?.end();
     }
   }
 
