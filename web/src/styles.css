@@ -1115,6 +1115,12 @@ code {
   font-weight: 500;
 }
 
+.interrupted {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+
 .notice > .button {
   display: block;
   margin-top: 8px;

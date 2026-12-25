@@ -155,8 +155,10 @@ export class DirectMode extends Observable implements Direct {
   start(): void {
     if (this.look !== undefined) return;
     this.look = setInterval(() => this.lookForLost(), LOOK_EVERY);
-    this.tabs = new Tabs((owner) =>
-      this.transfers.some((t) => t instanceof Receiving && t.owner === owner && !t.ended),
+    this.tabs = new Tabs(
+      (owner) =>
+        this.transfers.some((t) => t instanceof Receiving && t.owner === owner && !t.ended),
+      (id) => this.receiving(id)?.leaveToOtherTab(),
     );
     addEventListener("online", this.onWake);
     addEventListener("pagehide", this.onPageHide);
@@ -263,13 +265,15 @@ export class DirectMode extends Observable implements Direct {
     const chosen = this.choose(peer);
     try {
       const transfer = await fileListHash(metas);
+      const ownId = await this.deviceId();
+      // Nothing to wait for from here on, or two sends of the same files would not see each other.
       this.replaceEarlier((earlier) => isSame(earlier, transfer, peer));
       const sending = new Sending(
         randomId(),
         { id: peer.id, name: peer.name },
         files,
         transfer,
-        await this.deviceId(),
+        ownId,
         this.store,
         () => this.transferChanged(),
       );
@@ -283,6 +287,7 @@ export class DirectMode extends Observable implements Direct {
 
   async accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void> {
     await this.receiving(id)?.accept(folder);
+    this.tabs?.tellTaken(id);
   }
 
   decline(id: string): void {
