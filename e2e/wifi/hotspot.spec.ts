@@ -116,6 +116,11 @@ const codeLink = async (page: Page) =>
 /** Sends the first file. Both codes are passed on as links. */
 async function connect(first: Device, second: Device, file: string): Promise<void> {
   await (await first.openChooser()).setFiles(file);
+  await withCodes(first, second);
+}
+
+/** The first device shows its code already. */
+async function withCodes(first: Device, second: Device): Promise<void> {
   // Not a new page: the guest could not load it without the mobile data of the other.
   await second.page.evaluate(
     (link) => {
@@ -294,6 +299,28 @@ test("files still go when the browser allowed the camera only once", async ({
   }
   await sendBack(host, guest, await makeFile(scratch, "again.jpg", 3_000_000));
   await sendBack(guest, host, await makeFile(scratch, "back.jpg", 3_000_000));
+});
+
+test("a guest with a new address gets the files over new codes", async ({
+  hotspot,
+  serve,
+  newDevice,
+  scratch,
+}) => {
+  await pages(serve);
+  const [host, guest] = [await newDevice("phone", HOST), await newDevice("phone", GUEST)];
+  for (const device of [host, guest]) await open(device, `${SITE}/bumblebee/`);
+  await allowsCamera(host);
+  const there = await makeFile(scratch, "there.jpg", 1000);
+  await connect(host, guest, there);
+  await arrives(guest, there);
+  hotspot.giveGuestNewAddress();
+  const again = await makeFile(scratch, "again.jpg", 1000);
+  await (await host.openChooser()).setFiles(again);
+  const dialog = host.page.getByRole("dialog");
+  await expect(dialog.getByText("doesn’t answer")).toBeVisible({ timeout: 8000 });
+  await withCodes(host, guest);
+  await arrives(guest, again);
 });
 
 test("with a server on the internet the sender is asked when it doesn't work without", async ({
