@@ -3,10 +3,7 @@ import { freshConnection } from "./fresh-connection";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const ANDROID = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/149.0.0.0 Mobile";
-const DESKTOP_SITE = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/149.0.0.0";
-
-test.each([ANDROID, DESKTOP_SITE])("%s connects from a frame of its own", (userAgent) => {
+test("Chrome connects from a frame of its own, whatever name it gives", () => {
   const close = vi.fn();
   const frame = {
     remove: vi.fn(),
@@ -16,7 +13,7 @@ test.each([ANDROID, DESKTOP_SITE])("%s connects from a frame of its own", (userA
       },
     },
   };
-  vi.stubGlobal("navigator", { userAgent });
+  vi.stubGlobal("navigator", { connection: {}, userAgent: "X11; Linux x86_64" });
   vi.stubGlobal("document", { createElement: () => frame, body: { append: vi.fn() } });
   const connection = freshConnection();
   expect(connection).toBeInstanceOf(frame.contentWindow.RTCPeerConnection);
@@ -24,4 +21,10 @@ test.each([ANDROID, DESKTOP_SITE])("%s connects from a frame of its own", (userA
   connection.close();
   expect(close).toHaveBeenCalled();
   expect(frame.remove).toHaveBeenCalled();
+});
+
+test("other browsers need no frame", () => {
+  vi.stubGlobal("navigator", { userAgent: "Firefox" });
+  vi.stubGlobal("RTCPeerConnection", class {});
+  expect(freshConnection()).toBeInstanceOf(RTCPeerConnection);
 });
