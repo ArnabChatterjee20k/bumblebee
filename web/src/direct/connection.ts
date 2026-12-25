@@ -1,4 +1,5 @@
 import { WINDOW } from "./chunk-sender";
+import { logTry } from "./connection-log";
 import { Lane, type LaneSignal } from "./lane";
 import type { Link } from "./link";
 import { UNREACHABLE } from "./own-address";
@@ -91,8 +92,12 @@ export class Connection implements Link {
       channel.onbufferedamountlow = () => this.wakeIfRoom();
       this.data.push(data);
     }
+    const note = logTry("For files", first.rtc);
     this.opened = this.open();
-    this.opened.catch(() => this.drop());
+    this.opened.catch(() => {
+      note("gave up");
+      this.drop();
+    });
   }
 
   async offer(): Promise<void> {

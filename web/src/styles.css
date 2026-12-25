@@ -796,6 +796,13 @@ label {
   margin-left: auto;
 }
 
+.report {
+  margin: 8px 0;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .check-number {
   margin-top: 8px;
   font-size: 0.9rem;

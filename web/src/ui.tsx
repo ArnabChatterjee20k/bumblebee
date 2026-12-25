@@ -10,6 +10,20 @@ import { useSettling } from "./settling";
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Something went wrong.";
 
+/** `copied` says whether it worked. A page on plain http has no clipboard. */
+export function useCopy(text: string) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied("Copied.");
+    } catch {
+      setCopied("This browser didn’t copy it. Select the text and copy it yourself.");
+    }
+  };
+  return { copy, copied };
+}
+
 export function Dialog(props: {
   title: string;
   /** Its top edge stays when what is in it grows, and so does everything that was there. */
