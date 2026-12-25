@@ -143,6 +143,8 @@ export function ConfirmButton(props: {
   question: string;
   /** What it does to files. Shown with the question. */
   explanation?: string;
+  /** It is what the person most likely needs now. */
+  prominent?: boolean;
   onConfirm: () => void;
 }) {
   const { explanation } = props;
@@ -161,7 +163,7 @@ export function ConfirmButton(props: {
     <span class={`confirm ${settling}`}>
       <button
         type="button"
-        class={asking ? "button danger" : "button quiet"}
+        class={asking ? "button danger" : props.prominent ? "button" : "button quiet"}
         aria-describedby={asking && explanation ? explanationId : undefined}
         onClick={() => {
           setAsking(!asking);

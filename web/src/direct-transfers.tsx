@@ -3,7 +3,7 @@ import { useState } from "preact/hooks";
 import { ConnectionDetails } from "./connection-details";
 import { ConnectionHints } from "./connection-hints";
 import { afterDownload, shortKeepHint } from "./device-name";
-import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
+import type { Direct, DirectState, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
 import { formatSize, percent } from "./format";
 import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
@@ -58,7 +58,9 @@ export function directStatus(transfer: DirectTransfer): string {
     case "declined":
       return sending ? `${peer.name} said no` : "Declined";
     case "cancelled":
-      return "Cancelled";
+      return transfer.held > 0
+        ? `Cancelled. ${peer.name} can send the same files again to continue. What arrived is kept for 7 days.`
+        : "Cancelled";
     case "failed":
       return message ?? "Something went wrong.";
   }
@@ -165,6 +167,51 @@ function storedText(stored: StoredFiles): string {
   return `Not finished. ${formatSize(arrived)} of ${formatSize(size)} arrived. ${next} What arrived is kept for 7 days.`;
 }
 
+/** What else takes space in this browser and could make room for this one. */
+export const othersHolding = (
+  { transfers, stored }: Pick<DirectState, "transfers" | "stored">,
+  { id: own }: DirectTransfer,
+) => [
+  ...transfers
+    .filter(({ id, held }) => id !== own && held > 0)
+    .map(({ id, label, held }) => ({ id, label, bytes: held, isStored: false })),
+  ...stored.map(({ id, label, bytes }) => ({ id, label, bytes, isStored: true })),
+];
+
+/** The way out is on the card that says there is no space, wherever the others are in the list. */
+function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const others = othersHolding(direct.state, transfer);
+  if (others.length === 0) return null;
+  return (
+    <>
+      <p>This page still keeps files from before. Deleting them here makes space:</p>
+      <div class="actions">
+        {others.map(({ id, label, bytes, isStored }) => (
+          <ConfirmButton
+            key={id}
+            label={`Delete “${label}” (${formatSize(bytes)})`}
+            question={`Delete ${formatSize(bytes)}?`}
+            prominent
+            explanation="Only this page’s copy goes. What you saved or downloaded stays."
+            onConfirm={() => {
+              const deleting = isStored ? direct.deleteStored(id) : direct.dismiss(id);
+              deleting.catch(() => setProblem(NOT_DELETED));
+            }}
+          />
+        ))}
+      </div>
+      {problem && (
+        <p class="error" role="alert">
+          {problem}
+        </p>
+      )}
+    </>
+  );
+}
+
+const NOT_DELETED = "This could not be deleted. Close other tabs with this page and try again.";
+
 /** From before this page was reloaded. */
 export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Direct }) {
   const { id, label, from, files, size, bytes } = stored;
@@ -177,7 +224,7 @@ export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Di
   const status = {
     no: storedText(stored),
     now: "Deleting…",
-    failed: "This could not be deleted. Close other tabs with this page and try again.",
+    failed: NOT_DELETED,
   }[deleting];
   return (
     <TransferCard
@@ -192,7 +239,7 @@ export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Di
       {deleting !== "now" && (
         <div class="actions">
           <ConfirmButton
-            label={stored.downloaded ? "Delete the copy" : "Delete what arrived"}
+            label={`${stored.downloaded ? "Delete the copy" : "Delete what arrived"} (${formatSize(bytes)})`}
             question={`Delete ${formatSize(bytes)}?`}
             onConfirm={remove}
           />
@@ -214,6 +261,12 @@ export function DirectCard(props: {
   const sending = direction === "send";
   const settling = useSettling(status);
   const asksMe = !sending && status === "waiting";
+  const isUnfinished = transfer.held > 0 && status !== "done";
+  // The copy for it is deleted after an hour.
+  const canDownloadAgain =
+    status === "done" &&
+    transfer.savedTo === "downloads" &&
+    (transfer.held > 0 || transfer.size === 0);
   const started = ["active", "paused", "reconnecting", "saving"].includes(status);
 
   const accept = (folder?: FileSystemDirectoryHandle) => {
@@ -242,8 +295,15 @@ export function DirectCard(props: {
       files={transfer.files}
       size={transfer.size}
       reveal={sending}
-      status={problem ?? (asksMe ? arrivedText(transfer) : directStatus(transfer))}
-      problem={problem !== null || status === "failed" || status === "reconnecting"}
+      status={
+        problem ?? (asksMe ? (transfer.message ?? arrivedText(transfer)) : directStatus(transfer))
+      }
+      problem={
+        problem !== null ||
+        (asksMe && transfer.lacksSpace) ||
+        status === "failed" ||
+        status === "reconnecting"
+      }
       progress={
         started
           ? {
@@ -294,17 +354,24 @@ export function DirectCard(props: {
           <ConnectionDetails />
         </>
       )}
+      {!sending && transfer.lacksSpace && <MakeSpace transfer={transfer} direct={direct} />}
       <div class={`actions ${settling}`}>
         {asksMe && (
           <>
-            <button type="button" class="button primary" onClick={() => accept()}>
-              Accept
-            </button>
+            {!transfer.lacksSpace && (
+              <button type="button" class="button primary" onClick={() => accept()}>
+                Accept
+              </button>
+            )}
             <button type="button" class="button" onClick={() => direct.decline(id)}>
               Decline
             </button>
             {window.showDirectoryPicker && (
-              <button type="button" class="button" onClick={acceptIntoFolder}>
+              <button
+                type="button"
+                class={transfer.lacksSpace ? "button primary" : "button"}
+                onClick={acceptIntoFolder}
+              >
                 Accept into folder…
               </button>
             )}
@@ -324,15 +391,24 @@ export function DirectCard(props: {
           <ConfirmButton
             label="Cancel"
             question={sending ? "Stop sending?" : "Stop receiving?"}
+            explanation={sending ? undefined : "What arrived so far is deleted."}
             onConfirm={() => direct.cancel(id)}
           />
         )}
-        {status === "done" && transfer.savedTo === "downloads" && (
+        {canDownloadAgain && (
           <button type="button" class="button" onClick={() => direct.downloadAgain(id)}>
             Download again
           </button>
         )}
-        {!directActive(transfer) && (
+        {isUnfinished && (
+          <ConfirmButton
+            label={`Delete what arrived (${formatSize(transfer.held)})`}
+            question={`Delete ${formatSize(transfer.held)}?`}
+            prominent={transfer.lacksSpace}
+            onConfirm={() => direct.dismiss(id)}
+          />
+        )}
+        {!directActive(transfer) && !isUnfinished && (
           <button type="button" class="button quiet" onClick={() => direct.dismiss(id)}>
             Remove from list
           </button>

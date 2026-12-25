@@ -73,7 +73,8 @@ export async function zip(entries: ZipEntry[]): Promise<Blob> {
   return new Blob([...parts, ...directory, end], { type: "application/zip" });
 }
 
-export const sizeOf = (pieces: Blob[]) => pieces.reduce((sum, { size }) => sum + size, 0);
+export const sizeOf = (pieces: { size: number }[]) =>
+  pieces.reduce((sum, { size }) => sum + size, 0);
 
 /** Says where the directory is. The longer zip64 form only when the numbers need it. */
 export function endRecords(

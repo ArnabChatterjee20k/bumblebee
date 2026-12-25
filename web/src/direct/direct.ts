@@ -275,7 +275,9 @@ export class DirectMode extends Observable implements Direct {
   }
 
   decline(id: string): void {
-    this.receiving(id)?.decline();
+    const receiving = this.receiving(id);
+    receiving?.decline();
+    if (receiving?.status === "declined") this.freeSpaceOf(receiving);
   }
 
   submitPin(id: string, pin: string): void {
@@ -292,7 +294,19 @@ export class DirectMode extends Observable implements Direct {
   }
 
   cancel(id: string): void {
-    this.transfer(id)?.cancel();
+    const transfer = this.transfer(id);
+    transfer?.cancel();
+    if (transfer instanceof Receiving && transfer.status === "cancelled") {
+      this.freeSpaceOf(transfer);
+    }
+  }
+
+  /** The person doesn't want it, so nothing of it is needed any more. */
+  private freeSpaceOf(receiving: Receiving): void {
+    receiving
+      .free((owner) => this.isBusyElsewhere(owner))
+      .then(() => this.unlist(receiving.id))
+      .catch(() => {}); // then the card still says what it takes
   }
 
   /** For a finished one that went to the browser's downloads. */
@@ -326,6 +340,9 @@ export class DirectMode extends Observable implements Direct {
   private unlist(id: string): void {
     this.stored = this.stored.filter((stored) => stored.id !== id);
     this.changed();
+    for (const transfer of this.transfers) {
+      if (transfer instanceof Receiving) transfer.judgeSpace().catch(() => {});
+    }
   }
 
   private async findStored(): Promise<void> {
@@ -577,6 +594,7 @@ export class DirectMode extends Observable implements Direct {
     for (const old of this.transfers) {
       if (old instanceof Receiving && old.peer.id === peer.id && old.ended && !old.accepted) {
         this.hide(old);
+        if (old.snapshot.held > 0) this.findStored().catch(() => {});
       }
     }
     const receiving = new Receiving(
@@ -591,7 +609,8 @@ export class DirectMode extends Observable implements Direct {
     this.show(receiving);
     if (attempt) this.tryGuard.forgive(attempt);
     receiving.ask(control).then(() => {
-      if (!cameBack && !receiving.accepted && receiving.status !== "declined") this.countTry();
+      if (cameBack || receiving.accepted || receiving.wasAnswered) return;
+      this.countTry();
     });
   }
 

@@ -79,6 +79,12 @@ chosen over the newer private file system because it works on plain http, which 
 `http://192.168.…`. The stored pieces are themselves the record of what arrived, so data and progress can't disagree. The
 cost: for a moment, a received file needs space twice, in the browser and in the downloads.
 
+**The page asks for space first, but can't rely on the answer.** Browsers limit what one page may store, in private windows to little. So
+the page compares before anyone accepts. But the number can be far too high: Chrome 159 says 10 GB in a private window that takes 1.6 GB,
+and on plain http there is none. When the space runs out anyway, what arrived stays, because the same files can go on from it, and
+the message has a button that deletes it. So has the message of any later transfer that doesn't fit. What the receiving person cancels or
+declines is deleted at once, and the copy of a finished download after an hour. Files for a chosen folder need space here only until each is whole.
+
 **A mark in a cookie says what was stored.** When the disk is full, Chrome deletes the page's database, and with it the PIN for direct
 transfers, without a word. So the page notes in localStorage and in a cookie that there was a PIN or a connected device, never which, and
 says so when it is gone. Both, because Chrome also empties localStorage when it starts on a full disk, and Safari keeps such cookies for

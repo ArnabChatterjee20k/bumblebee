@@ -4,6 +4,7 @@ import type { OutgoingFile } from "./index";
 import type { ControlStream } from "./link";
 import {
   type Accept,
+  type Cancel,
   type Control,
   checkMissing,
   missingBytes,
@@ -15,6 +16,7 @@ import { CameraQuestion, WHY_CAMERA } from "./own-address";
 import { randomId } from "./random";
 import { isSameSecret } from "./secret";
 import { type End, prove, Session } from "./session";
+import { hasSpaceFor } from "./space";
 import type { Store } from "./store";
 import { within } from "./within";
 
@@ -180,7 +182,7 @@ export class Sending extends Session {
       case "cancel":
         // An earlier version of the page does this when it has ended the earlier try.
         if (!this.accepted && !message.reason) this.forget(this.earlierKey);
-        if (message.reason) this.end("failed", explain[message.reason](this.peer.name));
+        if (message.reason) this.end("failed", this.explainCancel(message.reason, message));
         else this.end("cancelled");
         break;
       case "pause":
@@ -188,6 +190,12 @@ export class Sending extends Session {
         this.setPaused(message.type === "pause");
         break;
     }
+  }
+
+  private explainCancel(reason: Reason, { needed, space }: Cancel): string {
+    const { name } = this.peer;
+    if (needed === undefined || space === undefined) return explain[reason](name);
+    return `${hasSpaceFor({ needed, space }, name)} The page there says what helps. Or send fewer files at once.`;
   }
 
   protected lost(): void {
