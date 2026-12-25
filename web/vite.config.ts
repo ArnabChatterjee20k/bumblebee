@@ -6,6 +6,9 @@ import { defineConfig } from "vitest/config";
 const POLICY =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
+/** Such as "25 December, 17:40 UTC (f310b91)". Only pages.yml knows it, a build needs no git. */
+const VERSION = process.env.PAGE_VERSION?.replace(/[^\w ,:()]/g, "");
+
 /** The same page, started another way: see src/pages. */
 const withoutServer: Plugin = {
   name: "without-server",
@@ -16,7 +19,9 @@ const withoutServer: Plugin = {
         .replace("/src/main.tsx", "/src/pages/main.tsx")
         .replace(
           '<meta charset="utf-8" />',
-          `$&\n    <meta http-equiv="Content-Security-Policy" content="${POLICY}" />`,
+          `$&\n    <meta http-equiv="Content-Security-Policy" content="${POLICY}" />${
+            VERSION ? `\n    <meta name="bumblebee-version" content="${VERSION}" />` : ""
+          }`,
         ),
   },
 };

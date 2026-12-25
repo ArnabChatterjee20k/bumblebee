@@ -86,6 +86,7 @@ export function Home(props: {
   session: Session | null;
   direct: Direct;
   name: string;
+  version: string | null;
   onRename: (name: string) => Promise<void>;
   /** Something to say about the name of this device. */
   nameNote?: ComponentChildren;

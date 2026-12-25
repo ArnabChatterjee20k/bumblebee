@@ -5,6 +5,7 @@ import { createDirect } from "../direct";
 import { directActive } from "../direct-transfers";
 import { Home } from "../home";
 import { useChanges } from "../observable";
+import { pageVersion } from "../page-version";
 import {
   awaitHandedOver,
   forgetOldCode,
@@ -17,6 +18,7 @@ import {
 } from "./code-link";
 import { Connect } from "./connect";
 import { HandIntroducer } from "./hand-introducer";
+import { NewVersion } from "./new-version";
 
 const RELEASES = "https://github.com/ArnabChatterjee20k/bumblebee/releases";
 
@@ -114,6 +116,7 @@ function Main(props: {
     return () => direct.stop();
   }, []);
   const { transfers } = direct.state;
+  const version = pageVersion();
   const hasTransfer = transfers.some(directActive);
   useEffect(() => {
     if (!hasTransfer) return;
@@ -146,6 +149,7 @@ function Main(props: {
         session={null}
         direct={direct}
         name={name}
+        version={version && `of ${version}`}
         onRename={async (changed) => {
           saveName(changed);
           direct.setName(changed);
@@ -173,6 +177,8 @@ function Main(props: {
           },
         }}
       />
+      {/* A reload would end these. */}
+      {transfers.length === 0 && direct.state.peers.length === 0 && <NewVersion />}
       <About />
     </>
   );
