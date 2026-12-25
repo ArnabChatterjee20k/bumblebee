@@ -7,7 +7,7 @@ import { WHY_CAMERA } from "../direct/own-address";
 import type { Connecting, Purpose } from "../home";
 import { errorText, FieldForm, StepTitle, useCopy } from "../ui";
 import type { Opened } from "./app";
-import { awaitHandedOver, codeIn, codeLink } from "./code-link";
+import { awaitFirstCodeUsed, awaitHandedOver, claimFirstCode, codeIn, codeLink } from "./code-link";
 import { CodeError, readCode } from "./codes";
 import type { HandIntroducer } from "./hand-introducer";
 import { HandLink } from "./hand-link";
@@ -47,8 +47,8 @@ export function Connect(props: {
   begins: boolean;
   /** The code of the device that began, when this page was opened with it. */
   received: Opened | null;
-  /** A transfer lost its connection, or waits for one. */
-  hasTransfer: boolean;
+  /** The transfer of this tab that lost its connection, or waits for one. */
+  unfinished: string | null;
   onConnected: (peerId: string) => void;
   onConnecting: (connecting: Connecting) => void;
   onClose: () => void;
@@ -135,6 +135,12 @@ export function Connect(props: {
       })
       .catch(failIf(isCurrent));
   };
+  const left = step.at === "asking" ? props.received?.left : undefined;
+  const agree = () => {
+    if (step.at !== "asking") return;
+    if (left) claimFirstCode(left);
+    answer(step.received);
+  };
   /** Both read the first code of the other, so now nobody scans. This one goes on as the first. */
   const goBackToOwn = () => {
     const kept = own.current;
@@ -200,6 +206,10 @@ export function Connect(props: {
     );
   }, [isWaiting]);
 
+  useEffect(() => {
+    if (left) return awaitFirstCodeUsed(left, () => latest.current.onClose());
+  }, [left]);
+
   const [hasNoCamera, setHasNoCamera] = useState(false);
   const showScanner = (code: string | null) => setStep({ at: "scan", code });
   return (
@@ -208,15 +218,16 @@ export function Connect(props: {
       {step.at === "asking" && (
         <>
           <StepTitle>
-            {props.hasTransfer ? "Connect again?" : "Get files from the other device?"}
+            {props.unfinished ? "Connect again?" : "Get files from the other device?"}
           </StepTitle>
+          {props.unfinished && <p class="untrusted">Not finished here: {props.unfinished}</p>}
           <p>
             You opened the code of another device. Go on if you just scanned it yourself, or know
             who sent it.
           </p>
           <div class="actions">
-            <button type="button" class="button primary" onClick={() => answer(step.received)}>
-              {props.hasTransfer ? "Connect" : "Receive"}
+            <button type="button" class="button primary" onClick={agree}>
+              {props.unfinished ? "Connect" : "Receive"}
             </button>
             <button type="button" class="button" onClick={props.onClose}>
               Not now
