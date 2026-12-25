@@ -472,7 +472,20 @@ test("a person may take a minute to scan the second code", async ({ phone, lapto
   const film = await makeFile(scratch, "film.mp4", 100);
   await send(phone, film);
   await openCode(phone, laptop);
-  await phone.page.waitForTimeout(60_000);
+  // On a small phone too, why it may not work is seen without scrolling past the code.
+  const { page } = laptop;
+  await page.setViewportSize({ width: 360, height: 560 });
+  await expect(page.getByRole("dialog").getByRole("alert")).toBeInViewport({
+    ratio: 1,
+    timeout: 60_000,
+  });
+  const more = page.getByText("What to try, and details to report");
+  await expect(more).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("img", { name: "QR code" })).toBeInViewport({ ratio: 1 });
+  await more.click();
+  await expect(page.getByText("The devices could not reach each other")).toBeInViewport();
+  await expect(page.getByText("Details for a problem report")).toBeVisible();
+  await page.waitForTimeout(15_000);
   await phone.page.goto(await codeLink(laptop.page));
   await isOffered(phone, laptop, film);
 });
