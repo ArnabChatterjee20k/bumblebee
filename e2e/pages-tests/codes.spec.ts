@@ -414,7 +414,7 @@ test.describe("a cut", () => {
       await expect(from.page.getByRole("heading", { name: FIRST })).toBeVisible();
       const tab = await to.page.context().newPage();
       await tab.goto(await codeLink(from.page));
-      await expect(tab.getByText("Go back to that tab")).toBeVisible();
+      await expect(tab.getByText("go back to that tab")).toBeVisible();
       await expect(tab.getByText("could not start")).toHaveCount(0);
       await connectButton(to.page).click();
       await finishWith(from, to.page);
@@ -439,9 +439,55 @@ test("the person can receive in the new tab instead", async ({ phone, laptop, sc
   await expect(laptop.page.getByRole("heading", { name: FIRST })).toBeVisible();
   const tab = await phone.page.context().newPage();
   await tab.goto(await codeLink(laptop.page));
-  await tab.getByRole("button", { name: "Connect here instead" }).click();
+  await tab.getByRole("button", { name: "Connect here" }).click();
   await receiveButton(tab).click();
   await finishWith(laptop, tab);
+  await expect(tab.getByRole("listitem", { name: "note.txt" })).toContainText("wants to send you");
+});
+
+test("a transfer that was cut off goes on in the new tab, where only the rest is sent", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", 8 * CHUNK);
+  await phone.stallDirectAfter(3.5 * CHUNK);
+  await connect(phone, laptop, film);
+  await laptop.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect.poll(() => laptop.progress("film.mp4")).toBe(37);
+  await phone.page.reload();
+  await expect(laptop.transfer("film.mp4")).toContainText("ended");
+  await send(phone, film);
+  const tab = await laptop.page.context().newPage();
+  await tab.goto(await codeLink(phone.page));
+  await tab.getByRole("button", { name: "Connect here" }).click();
+  await receiveButton(tab).click();
+  await finishWith(phone, tab);
+  const card = tab.getByRole("listitem", { name: "film.mp4" });
+  await expect(card).toContainText("37% of it is here already");
+  const download = tab.waitForEvent("download");
+  await card.getByRole("button", { name: "Accept", exact: true }).click();
+  expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
+});
+
+test("a tab with a transfer that nobody goes on with leaves later codes to new tabs", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  await laptop.page.clock.install();
+  await phone.stallDirectAfter(CHUNK);
+  await connect(phone, laptop, await makeFile(scratch, "film.mp4", 3 * CHUNK));
+  await laptop.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(laptop.transfer("film.mp4")).toContainText("Receiving");
+  await phone.page.reload();
+  await expect(laptop.transfer("film.mp4")).toContainText("ended");
+  await laptop.page.clock.fastForward(6 * 60_000);
+  await send(phone, await makeFile(scratch, "note.txt", 100));
+  const tab = await laptop.page.context().newPage();
+  await tab.goto(await codeLink(phone.page));
+  await receiveButton(tab).click();
+  await finishWith(phone, tab);
   await expect(tab.getByRole("listitem", { name: "note.txt" })).toContainText("wants to send you");
 });
 
@@ -699,7 +745,7 @@ test("a tab that passed on a second code takes a first one later", async ({
   await (await laptop.openChooser()).setFiles(film);
   await laptop.page.getByRole("button", { name: "Another device" }).click();
   await tab.goto(await codeLink(laptop.page));
-  await tab.getByRole("button", { name: "Connect here instead" }).or(receiveButton(tab)).click();
+  await tab.getByRole("button", { name: "Connect here" }).or(receiveButton(tab)).click();
 });
 
 const heading = (device: Device, name: string) => device.page.getByRole("heading", { name });

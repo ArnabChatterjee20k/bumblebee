@@ -39,6 +39,9 @@ function viewFor(code: string | null): View {
   return { is: isAnswer(code) ? "passing on" : "deciding", opened: { code } };
 }
 
+/** A transfer that nobody went on with. Codes for new files must not end up at it. */
+const LEFT_AFTER = 5 * 60_000;
+
 /** The page without a server: people connect two devices with two codes. */
 export function App() {
   const [view, setView] = useState(() => viewFor(takeCode()));
@@ -115,8 +118,17 @@ function Main(props: {
   }, []);
   const { transfers } = direct.state;
   const hasTransfer = transfers.some(directActive);
+  const isCutOff = transfers.every((one) => !directActive(one) || one.status === "reconnecting");
+  const [isLeft, setLeft] = useState(false);
   useEffect(() => {
-    if (!hasTransfer) return;
+    setLeft(false);
+    if (!isCutOff) return;
+    const timer = setTimeout(() => setLeft(true), LEFT_AFTER);
+    return () => clearTimeout(timer);
+  }, [isCutOff]);
+  const takesCodes = hasTransfer && !isLeft;
+  useEffect(() => {
+    if (!takesCodes) return;
     const release = holdTransfer();
     const stop = awaitHandedOver(
       (code) => !isAnswer(code),
@@ -126,7 +138,7 @@ function Main(props: {
       stop();
       release();
     };
-  }, [hasTransfer]);
+  }, [takesCodes]);
   const { lost } = introducer;
   return (
     <>
@@ -217,14 +229,17 @@ function OtherTab({ code, onHere }: { code: string; onHere: () => void }) {
     <Splash>
       <div class="splash-text pass-on">
         <p role="status">
-          bumblebee is open in another tab here, with a transfer that isn’t finished. Go back to
-          that tab and tap Connect there, so that it goes on.
+          bumblebee is open in another tab here, with a transfer that isn’t finished. To go on with
+          it by itself, go back to that tab and tap Connect there.
           {!isTaken && " Keep this tab open until then."}
         </p>
-        <button type="button" class="button" onClick={onHere}>
-          Connect here instead
+        <button type="button" class="button primary" onClick={onHere}>
+          Connect here
         </button>
-        <p class="hint">Then the transfer in the other tab doesn’t go on by itself.</p>
+        <p class="hint">
+          For other files, or when you can’t find that tab. What has arrived there is not lost: when
+          the same files are sent again, you accept them here, and only the rest is sent.
+        </p>
       </div>
     </Splash>
   );
