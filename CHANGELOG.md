@@ -29,6 +29,8 @@
   the page still said "To …", tried for 20 seconds, blamed the Wi-Fi, and did the same for every next try. Now it notices within 3 seconds
   that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
 - Files chosen while a new code opens by itself no longer replace the ones that the code was for. The same device gets both.
+- A device that comes back in a new tab, as after scanning with the camera app, is still the same one, and gets the files that were kept for it.
+  When that can't be proven, those files say that a device of that name is connected, and one tap sends them.
 - When every device in the list of who gets the files has left, a code shows by itself. Before, the list stayed with rows that did nothing.
 - When the other device gets lost while files are on their way to it, for example because the hotspot was off for a moment, a new code shows
   at once. Before, the page went on trying for up to 20 seconds.

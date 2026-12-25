@@ -46,6 +46,14 @@ function make(name: string) {
   return { introducer, signals, device };
 }
 
+/** From here on, pages are tabs of this browser. */
+function useBrowser(kept: Map<string, string>): void {
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, text: string) => kept.set(key, text),
+  });
+}
+
 const add = (introducer: HandIntroducer, link: FakeLink) =>
   introducer.add(link as unknown as HandLink);
 
@@ -282,4 +290,54 @@ test("a page of an earlier version is not asked, because it doesn't answer", asy
   const { id } = await adding;
   expect(await phone.introducer.isThere(id)).toBe(true);
   expect(phone.introducer.peers).toHaveLength(1);
+});
+
+/** The laptop sends. The other one is a phone, whose camera app opens every code in a new tab. */
+async function connectIn(browser: Map<string, string>, laptop: ReturnType<typeof make>) {
+  useBrowser(browser);
+  const tab = make("Phone");
+  const [a, b] = linked();
+  const [peer] = await Promise.all([add(laptop.introducer, a), add(tab.introducer, b)]);
+  await settled();
+  return { id: peer.id, tab };
+}
+
+test("a new tab of the same browser is the same device, another browser is not", async () => {
+  const laptop = make("Laptop");
+  const browser = new Map<string, string>();
+  const { id } = await connectIn(browser, laptop);
+  expect((await connectIn(new Map(), laptop)).id).not.toBe(id);
+  expect((await connectIn(browser, laptop)).id).toBe(id);
+  expect(laptop.introducer.peers).toHaveLength(2);
+});
+
+test("a new tab is a new device after a day, or while another tab has a transfer", async () => {
+  const laptop = make("Laptop");
+  const browser = new Map<string, string>();
+  const { id } = await connectIn(browser, laptop);
+
+  const held = [{ name: "bumblebee.transfer" }];
+  vi.stubGlobal("navigator", { userAgent: "", locks: { query: async () => ({ held }) } });
+  browser.set("bumblebee.connected", String(Date.now()));
+  const second = await connectIn(browser, laptop);
+  expect(second.id).not.toBe(id);
+  expect(laptop.introducer.peers).toHaveLength(2);
+  held.pop();
+
+  // It keeps its own place, although it could now prove that it is the first one too.
+  const [a, b] = linked();
+  await Promise.all([add(laptop.introducer, a), add(second.tab.introducer, b)]);
+  expect(laptop.introducer.peers.map((peer) => peer.id).sort()).toEqual([id, second.id].sort());
+
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 25 * 60 * 60_000);
+  expect([id, second.id]).not.toContain((await connectIn(browser, laptop)).id);
+  vi.restoreAllMocks();
+});
+
+test("what is kept in the browser can be anything", async () => {
+  const laptop = make("Laptop");
+  for (const kept of ["{", "null", "7", '[null,7,["x"],[1,2],[{},"y"]]'])
+    await connectIn(new Map([["bumblebee.secrets", kept]]), laptop);
+  expect(laptop.introducer.peers).toHaveLength(4);
 });
