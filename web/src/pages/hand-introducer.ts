@@ -12,8 +12,17 @@ interface Hello {
   computer: boolean;
   /** One for every secret this device has, with whomever. Only the first hello counts. */
   proofs: string[];
+  /** It wants to hear at once whether this page is still running. */
+  asks?: boolean;
+  /** Its page answers when it is asked. One of an earlier version doesn't. */
+  answers?: boolean;
 }
 type Message = Hello | { type: "ticket"; ticket: string } | { type: "signal"; data: unknown };
+
+interface Question {
+  reply: Promise<boolean>;
+  heard: () => void;
+}
 
 interface Guest {
   link: HandLink;
@@ -22,12 +31,17 @@ interface Guest {
   /** It was told the name of this device. */
   isTold: boolean;
   gaveTicket: boolean;
+  answers: boolean;
+  /** While it is asked whether it is there. */
+  question: Question | null;
 }
 
 /** More devices than anybody connects by hand. */
 const MAX_GUESTS = 8;
 /** A page that connected but doesn't say who it is. */
 const HELLO_TIMEOUT = 10_000;
+/** A page that is running needs much less. */
+const ANSWER_TIME = 3000;
 const MAX_TICKETS = 32;
 const TICKET = /^[0-9a-f]{32}$/;
 const PROOF = /^[0-9a-f]{64}$/;
@@ -63,7 +77,10 @@ export class HandIntroducer implements Introducing {
       link.close();
       return Promise.reject(new Error("Too many devices are connected. Reload the page first."));
     }
-    const guest: Guest = { link, peer: null, isTold: false, gaveTicket: false };
+    const guest: Guest = {
+      ...{ link, peer: null, isTold: false, gaveTicket: false },
+      ...{ answers: false, question: null },
+    };
     this.guests.add(guest);
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => link.close(), HELLO_TIMEOUT);
@@ -75,7 +92,10 @@ export class HandIntroducer implements Introducing {
       const receive = async (text: string) => {
         const message = readMessage(text);
         if (!message) return link.close(); // not our page
+        guest.question?.heard();
         if (message.type === "hello") {
+          guest.answers ||= message.answers === true;
+          if (message.asks && guest.isTold) this.tell(link, this.hello([]));
           const peer = await this.greeted(guest, message);
           clearTimeout(timeout);
           if (peer) resolve(peer);
@@ -114,6 +134,16 @@ export class HandIntroducer implements Introducing {
     if (guest) this.tell(guest.link, { type: "signal", data });
   }
 
+  isThere(id: string): Promise<boolean> {
+    const guest = [...this.guests].find(({ peer }) => peer?.id === id);
+    if (!guest) return Promise.resolve(false);
+    if (!guest.answers) return Promise.resolve(true);
+    guest.question ??= this.ask(guest);
+    return guest.question.reply.finally(() => {
+      guest.question = null;
+    });
+  }
+
   explainLoss({ direction, peer }: DirectTransfer): string {
     const { id, name } = peer;
     if (!this.peers.some((other) => other.id === id || other.name === name)) {
@@ -143,9 +173,26 @@ export class HandIntroducer implements Introducing {
     this.tell(guest.link, this.hello(proofs));
   }
 
+  /** The connection of a page that a phone has stopped can stay open for long. */
+  private ask({ link }: Guest): Question {
+    let heard = () => {};
+    const reply = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        resolve(false);
+        link.close();
+      }, ANSWER_TIME);
+      heard = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+    });
+    this.tell(link, { ...this.hello([]), asks: true });
+    return { reply, heard };
+  }
+
   private hello(proofs: string[]): Hello {
     const { name } = this.handlers.greeting();
-    return { type: "hello", name, computer: !isHandheld(), proofs };
+    return { type: "hello", name, computer: !isHandheld(), proofs, answers: true };
   }
 
   /** One for each connection, so that nobody can push out those of others. */
@@ -223,7 +270,7 @@ function readMessage(text: string): Message | null {
     return null;
   }
   if (typeof message !== "object" || message === null) return null;
-  const { type, name, data, computer, ticket, proofs } = message;
+  const { type, name, data, computer, ticket, proofs, asks, answers } = message;
   if (type === "signal") return { type, data };
   if (type === "ticket") {
     return typeof ticket === "string" && TICKET.test(ticket) ? { type, ticket } : null;
@@ -231,7 +278,10 @@ function readMessage(text: string): Message | null {
   if (type !== "hello" || typeof name !== "string") return null;
   if (!Array.isArray(proofs) || proofs.length > MAX_TICKETS) return null;
   if (!proofs.every((proof) => typeof proof === "string" && PROOF.test(proof))) return null;
-  return { type, name: cleanName(name) || "Device", computer: computer === true, proofs };
+  return {
+    ...{ type, name: cleanName(name) || "Device", computer: computer === true, proofs },
+    ...{ asks: asks === true, answers: answers === true },
+  };
 }
 
 /** Of use on one connection only. From a ticket it makes the secret, from the secret a proof. */
