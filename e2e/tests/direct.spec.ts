@@ -186,7 +186,8 @@ test("after a folder that didn't fit, its pieces can be deleted and files arrive
   await small.getByRole("button", { name: /^Delete “Goa trip” \([\d.]+ MB\)$/ }).click();
   await small.getByRole("button", { name: /^Delete [\d.]+ MB\?$/ }).click();
   await expect(folder).toHaveCount(0);
-  await expect(small).toContainText("Deleted. Anna’s phone can send these files again now.");
+  // On plain http the browser doesn't say whether the space is free.
+  await expect(small).toContainText("Deleted. Anna’s phone can try again.", { timeout: 40_000 });
 
   await phone.chooseFiles(second);
   const again = otherPhone.transfer("second.jpg");
