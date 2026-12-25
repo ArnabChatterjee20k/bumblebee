@@ -219,6 +219,16 @@ test("a film larger than what Chrome says is free can be accepted", async ({
   phone.sendTo(COMPUTER, "Directly");
   await phone.chooseFiles(film);
   const card = pc.transfer("film.mp4");
+  const samples = await pc.page.evaluate(async () => {
+    const all = [];
+    for (let i = 0; i < 20; i++) {
+      const { quota = 0, usage = 0 } = await navigator.storage.estimate();
+      all.push(`${quota}-${usage}=${quota - usage}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return [...new Set(all)];
+  });
+  console.log("SAMPLES", free, pc.page.context().browser()?.version(), samples.join(" "));
   await expect(phone.transfer("film.mp4")).toContainText(/Waiting for .* to accept/);
   await pc.page.waitForTimeout(1000); // it may still be compared
   const said = `Chrome says ${free} bytes are free`;
