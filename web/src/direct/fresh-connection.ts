@@ -4,7 +4,7 @@
  * a hotspot that was turned on later. For an empty frame it looks again.
  */
 export function freshConnection(): RTCPeerConnection {
-  if (!/Android.*Chrome/.test(navigator.userAgent)) return new RTCPeerConnection();
+  if (navigator) return new RTCPeerConnection();
   const frame = document.createElement("iframe");
   frame.hidden = true;
   document.body.append(frame);
