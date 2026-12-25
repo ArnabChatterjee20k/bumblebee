@@ -441,6 +441,40 @@ for (let round = 0; round < 60; round++) test(`round ${round}: a file without a 
   if (notes.some((one) => / (404|failed) /.test(one))) console.log(`NOTE\n${notes.filter((one) => !one.endsWith("/chunks") || one.includes("404")).map((one) => `NOTE ${one}`).join("\n")}`);
 });
 
+test("what replaces an unfinished file is the only one in the list, also when the computer is slow", async ({
+  phone,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  // The connection is bad just after the reload, so the list of files comes only the second time.
+  let asked = 0;
+  await phone.page.route("**/files", (route) => {
+    asked++;
+    return asked === 1 ? route.abort() : route.continue();
+  });
+  await phone.page.reload();
+  await phone.goOnline();
+  await expect(phone.page.getByRole("button", { name: "Choose the same files" })).toBeEnabled();
+  // Longer than the page waits before it draws again, so it shows what it knows meanwhile.
+  await phone.page.route("**/api/transfers", async (route) => {
+    const answer = await route.fetch();
+    await phone.page.waitForTimeout(400);
+    await route.fulfill({ response: answer });
+  });
+  // The page goes on with the list from before.
+  await phone.page.route("**/api/state", (route) => route.abort());
+  await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  await phone.chooseAgain(film, "Choose the same files");
+  const card = phone.transfer("film.mp4");
+  await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
+  expect(await card.count()).toBe(1);
+  expect(asked).toBe(2);
+});
+
 test("a second tab says that the first one is sending", async ({ phone, server, scratch }) => {
   const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
   const stored = countStored(phone);
