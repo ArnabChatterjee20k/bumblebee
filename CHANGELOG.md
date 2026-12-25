@@ -36,6 +36,8 @@
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
 - A tab that waits for a code from another tab also finds it when the browser didn't tell it.
+- Files whose date the browser doesn't know can be sent directly, and go on after a break. Before, the other device dropped them without a word.
+  When a device can't take what is offered, both now say so.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
 - When the camera has not read a code for a while, the page says to move closer or back, or to wipe the lens, and offers the details for a problem report.

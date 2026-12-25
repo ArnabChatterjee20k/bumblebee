@@ -1,3 +1,4 @@
+import { detailsOf } from "../file-details";
 import { CheckNumber } from "./check-number";
 import { ChunkSender } from "./chunk-sender";
 import type { OutgoingFile } from "./index";
@@ -57,7 +58,7 @@ export class Sending extends Session {
     private readonly store: Store,
     changed: () => void,
   ) {
-    super(id, peer, describe(outgoing), outgoing.map(toMeta), changed);
+    super(id, peer, describe(outgoing), outgoing.map(detailsOf), changed);
   }
 
   protected get numberMissing() {
@@ -259,7 +260,7 @@ export class Sending extends Session {
     if (this.paused) control.send({ type: "pause" });
     this.chunks = new ChunkSender(
       control.link,
-      this.outgoing.map(({ file }) => file),
+      this.outgoing.map(({ file }, i) => ({ file, size: this.files[i]?.size ?? 0 })),
       accept.missing,
     );
     this.chunks.setPaused(this.paused);
@@ -273,14 +274,12 @@ const explain: Record<Reason, (name: string) => string> = {
     `${name} can’t store anything right now. Its disk may be full: free some up there and send the same files again.`,
   tries: (name) =>
     `${name} takes no new files right now, because too many offers are waiting there or disappeared unanswered. The page there says more.`,
+  unclear: (name) =>
+    `${name} can’t take these files, because something about them is unclear. Reload the page on both devices, then send them again. If that doesn’t help, send them as a zip.`,
 };
 
 const notKnown = (name: string) =>
   `Still looking for ${name}. If it doesn't come back, reload the page there.`;
-
-function toMeta({ path, file }: OutgoingFile) {
-  return { path, size: file.size, modified: file.lastModified };
-}
 
 function describe(files: OutgoingFile[]): string {
   const tops = new Set(files.map(({ path }) => path.split("/")[0]));

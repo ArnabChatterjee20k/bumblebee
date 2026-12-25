@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { type Browser, chromium, firefox, type Locator, type Page } from "@playwright/test";
 import type { Device } from "../support/device";
 import {
@@ -843,6 +843,39 @@ test("a camera that reads nothing gets a hint and details, and still works", asy
   await expect(camera).toBeVisible();
   await look(phone, laptop);
   await isOffered(phone, laptop, film);
+});
+
+test("a folder whose files have no date arrives", async ({ phone, laptop, scratch }) => {
+  const { page } = phone;
+  // As Chrome does when the phone doesn't say when a file was changed.
+  await page.evaluate(() => {
+    Object.defineProperty(File.prototype, "lastModified", { get: () => Date.now() });
+  });
+  const album = join(scratch, "Goa trip");
+  await makeFiles(album, { "beach.jpg": 300_000, "day 1/boat.jpg": 200_000 });
+  await (await phone.openChooser("Choose folder")).setFiles(album);
+  await page.locator(".code-link").waitFor({ state: "attached" });
+  await openCode(phone, laptop);
+  await phone.page.goto(await codeLink(laptop.page));
+  await expect(laptop.transfer("Goa trip")).toContainText("wants to send you");
+  const saved = await laptop.accept("Goa trip");
+  expect(await unzip(saved.path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(album)));
+});
+
+test("both people hear of an offer that can't be right", async ({ phone, laptop, scratch }) => {
+  await phone.page.evaluate(() => {
+    const { stringify } = JSON;
+    JSON.stringify = (value, ...others: []) =>
+      stringify(value, ...others)?.replace(/"modified":\d+/, '"modified":7');
+  });
+  await send(phone, await makeFile(scratch, "film.mp4", 100));
+  await openCode(phone, laptop);
+  await phone.page.goto(await codeLink(laptop.page));
+  await expect(phone.transfer("film.mp4")).toContainText("Laptop can’t take these files");
+  // Where the person looks: this window waits for the files.
+  await expect(laptop.page.getByRole("dialog").getByRole("alert")).toContainText(
+    "Riya’s phone tried to send something that this page can’t take.",
+  );
 });
 
 test("the hint at the camera waits for the picture, and moves nothing", async ({ phone }) => {
