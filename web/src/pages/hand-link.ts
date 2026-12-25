@@ -1,5 +1,15 @@
+import { NO_ADDRESS, UNREACHABLE, withOwnAddress } from "../direct/own-address";
 import { randomId } from "../direct/random";
-import { type Code, CodeError, type CodeKind, ID_BYTES, readCode, writeCode } from "./codes";
+import {
+  type Code,
+  CodeError,
+  type CodeKind,
+  ID_BYTES,
+  isHidden,
+  isUsable,
+  readCode,
+  writeCode,
+} from "./codes";
 import { candidatesIn, fromSdp, toSdp } from "./sdp";
 
 /** Some browsers never say that they are done looking for their own addresses. */
@@ -10,9 +20,6 @@ const GATHER_QUIET = 700;
 const CONNECT_TIMEOUT = 20_000;
 /** As the server allows. */
 const MAX_MESSAGE = 64 * 1024;
-
-export const UNREACHABLE =
-  "The devices could not reach each other. Check that both are on the same Wi-Fi and that both pages are still open, then start again. Some networks, like guest Wi-Fi, stop devices from talking to each other.";
 
 /**
  * The first connection between two devices, made with one code each. It only carries the messages
@@ -25,6 +32,9 @@ export class HandLink {
   /** Resolves when messages can be sent. */
   readonly opened: Promise<void>;
 
+  /** Of the other device, when its code or the connection tells it. */
+  address: string | null = null;
+
   private readonly fingerprints = { offer: "", answer: "" };
   private readonly rtc = new RTCPeerConnection();
   private readonly channel = this.rtc.createDataChannel("introduce", { negotiated: true, id: 0 });
@@ -32,11 +42,16 @@ export class HandLink {
   private isClosed = false;
   private failOpening: (error: Error) => void = () => {};
 
-  private constructor(private readonly id: string) {
+  private constructor(
+    private readonly id: string,
+    /** The browser knows more addresses than it tells. */
+    private readonly isHiding: boolean,
+  ) {
     this.opened = new Promise((resolve, reject) => {
       this.failOpening = reject;
       this.channel.onopen = () => {
         this.isOpen = true;
+        this.address = this.addressInUse() ?? this.address;
         resolve();
       };
     });
@@ -55,19 +70,29 @@ export class HandLink {
     };
   }
 
-  /** The first device: shows this code, and waits for `finish`. */
-  static async offer(): Promise<{ link: HandLink; code: string }> {
-    const link = new HandLink(randomId().slice(0, 2 * ID_BYTES));
-    return { link, code: await link.describe("offer") };
+  /**
+   * The first device: shows this code, and waits for `finish`. `onAsk` is called when the browser is
+   * about to ask for the camera.
+   */
+  static offer(onAsk?: () => void): Promise<{ link: HandLink; code: string }> {
+    return withOwnAddress(async (isHidden) => {
+      const link = new HandLink(randomId().slice(0, 2 * ID_BYTES), isHidden);
+      return { link, code: await link.describe("offer") };
+    }, onAsk);
   }
 
   /** The second device: reads the code of the first one, and shows one of its own. */
-  static async answer(text: string): Promise<{ link: HandLink; code: string }> {
+  static async answer(text: string, onAsk?: () => void): Promise<{ link: HandLink; code: string }> {
     const offer = readCode(text);
     if (offer.kind !== "offer") throw new CodeError(WRONG_CODE);
-    const link = new HandLink(offer.id);
-    await link.take(offer);
-    return { link, code: await link.describe("answer") };
+    const make = async (isHidden: boolean) => {
+      const link = new HandLink(offer.id, isHidden);
+      await link.take(offer);
+      return { link, code: await link.describe("answer") };
+    };
+    // One of the two has to tell its address. If the first did, this one need not ask.
+    if (openAddress(offer)) return make(true);
+    return withOwnAddress(make, onAsk);
   }
 
   /** Whether this code answers the one that was made here. */
@@ -99,17 +124,30 @@ export class HandLink {
     if (this.channel.readyState === "open" && text.length <= MAX_MESSAGE) this.channel.send(text);
   }
 
+  /** For people, when no connection comes about. */
+  get whyUnreachable(): string {
+    return this.isHiding && !this.address ? NO_ADDRESS : UNREACHABLE;
+  }
+
   close(): void {
     if (this.isClosed) return;
     this.isClosed = true;
     this.rtc.close();
-    this.failOpening(new Error(UNREACHABLE));
+    this.failOpening(new Error(this.whyUnreachable));
     if (this.isOpen) this.onClose();
   }
 
   private async take(code: Code): Promise<void> {
     await this.rtc.setRemoteDescription({ type: code.kind, sdp: toSdp(code) });
     this.fingerprints[code.kind] = code.fingerprint.join();
+    this.address = openAddress(code);
+  }
+
+  /** Not every browser can say. */
+  private addressInUse(): string | null {
+    const pair = this.rtc.sctp?.transport.iceTransport.getSelectedCandidatePair?.();
+    const address = pair?.remote?.address ?? "";
+    return isUsable(address) && !isHidden(address) ? address : null;
   }
 
   private async describe(kind: CodeKind): Promise<string> {
@@ -117,10 +155,11 @@ export class HandLink {
     await this.gathered();
     const described = fromSdp(this.rtc.localDescription?.sdp ?? "");
     if (described.candidates.length === 0) {
-      this.close();
-      throw new CodeError(
-        "This device is not on a network that others can reach. Connect it to your Wi-Fi, then try again.",
-      );
+      // It can still work when the other device tells its address, because one is enough.
+      if (!this.isHiding || (kind === "answer" && !this.address)) {
+        this.close();
+        throw new CodeError(this.isHiding ? NO_ADDRESS : NO_NETWORK);
+      }
     }
     this.fingerprints[kind] = described.fingerprint.join();
     return writeCode({ kind, id: this.id, ...described });
@@ -149,6 +188,11 @@ export class HandLink {
   }
 }
 
+const openAddress = ({ candidates }: Code) =>
+  candidates.find(({ address }) => !isHidden(address))?.address ?? null;
+
+const NO_NETWORK =
+  "This device is not on a network. Connect it to Wi-Fi or turn on its hotspot, then try again.";
 const WRONG_CODE =
   "This is the second code. The device that shows the first code has to scan it, not this one.";
 const OWN_CODE =

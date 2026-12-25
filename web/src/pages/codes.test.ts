@@ -96,6 +96,11 @@ test("foreign and invented codes are refused", () => {
   });
 });
 
+test("a code may come without an address, because one of the two devices is enough", () => {
+  const without = code({ candidates: [] });
+  expect(readCode(writeCode(without))).toEqual(without);
+});
+
 test("addresses that are nobody else's device are refused", () => {
   for (const address of ["169.254.7.7", "127.0.0.1", "0.0.0.0", "224.0.0.251", "255.255.255.255"]) {
     const text = writeCode(code({ candidates: [{ address, port: 9 }] }));

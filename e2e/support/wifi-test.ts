@@ -20,7 +20,7 @@ interface WifiFixtures {
   downloads: string;
 }
 
-const missing = whyNoWifi();
+export const missing = whyNoWifi();
 /** The phone that sends can run Firefox, to see that different browsers understand each other. */
 export const phoneIsFirefox = process.env.WIFI_PHONE === "firefox";
 const PHONE = "Anna’s phone";
@@ -80,7 +80,7 @@ export const test = base.extend<WifiOptions & WifiFixtures>({
  * Without this computer's proxy, which these networks can't reach, and without the folder of the
  * person who used sudo, with which Firefox refuses to start.
  */
-function browserEnv(): Record<string, string> {
+export function browserEnv(): Record<string, string> {
   const env: Record<string, string> = { LC_ALL: "C.UTF-8" };
   for (const [name, value] of Object.entries(process.env)) {
     if (value !== undefined && !/_proxy$|^XDG_RUNTIME_DIR$/i.test(name) && name !== "LC_ALL")

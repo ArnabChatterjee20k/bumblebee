@@ -13,6 +13,7 @@ import {
 import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
 import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
+import { NO_ADDRESS, WHY_CAMERA, withOwnAddress } from "./own-address";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
 import { type Download, Receiving } from "./receiving";
@@ -416,11 +417,21 @@ export class DirectMode extends Observable implements Direct {
         );
       }
       const { id, name } = now;
-      try {
+      const open = async () => {
         const connection = this.openConnection(randomId(), now);
         await connection.offer();
         await connection.opened;
         return { connection, reached: { id, name } };
+      };
+      try {
+        // On most networks nobody has to be asked for the camera. A computer that both reach has told
+        // their addresses already.
+        if (tries === 1 || now.device) return await open();
+        const openOrExplain = (isHidden: boolean) =>
+          open().catch((error) => {
+            throw isHidden ? new Error(NO_ADDRESS) : error;
+          });
+        return await withOwnAddress(openOrExplain, () => sending.explainWait(WHY_CAMERA));
       } catch (error) {
         await pause(RETRY_AFTER);
         if (tries === CONNECT_TRIES || sending.ended) throw error;
