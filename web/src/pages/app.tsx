@@ -166,6 +166,7 @@ function Main(props: {
           setName(changed);
         }}
         byHand={{
+          ownMarks: introducer.ownMarks,
           wanted: received ? "receive" : isAgain ? "again" : null,
           codes: (wants) => (
             <Connect

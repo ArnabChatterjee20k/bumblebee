@@ -4,6 +4,7 @@ import type { DirectTransfer } from "../direct";
 import type { IntroducedPeer, IntroducerHandlers, Introducing } from "../direct/introducer";
 import { randomId } from "../direct/random";
 import { isSameSecret } from "../direct/secret";
+import { mark, namesakes } from "../targets";
 import type { HandLink } from "./hand-link";
 import { secretsOfBrowser, shareSecret } from "./known-secrets";
 
@@ -15,6 +16,8 @@ interface Hello {
   proofs: string[];
   /** It wants to hear at once whether this page is still running. */
   asks?: boolean;
+  /** What tells the device that gets this apart from another one of its name here. */
+  mark?: string;
   /** Its page answers when it is asked. One of an earlier version doesn't. */
   answers?: boolean;
 }
@@ -31,6 +34,10 @@ interface Guest {
   peer: IntroducedPeer | null;
   /** It was told the name of this device. */
   isTold: boolean;
+  /** The mark it was told that it has here. */
+  toldMark: string | undefined;
+  /** The mark that this device has there. */
+  ownMark: string | undefined;
   gaveTicket: boolean;
   answers: boolean;
   /** While it is asked whether it is there. */
@@ -45,6 +52,7 @@ const HELLO_TIMEOUT = 10_000;
 const ANSWER_TIME = 5000;
 const MAX_TICKETS = 32;
 const TICKET = /^[0-9a-f]{32}$/;
+const MARK = /^#[0-9A-F]{4}$/;
 const PROOF = /^[0-9a-f]{64}$/;
 
 const NO_CODES = () => Promise.reject(new Error("This page has no codes to type."));
@@ -64,12 +72,18 @@ export class HandIntroducer implements Introducing {
   private readonly given = new Map<string, string>();
   /** The secrets that this device has with others, newest last. */
   private readonly secrets = new Set<string>();
-  private count = 0;
 
   constructor(private readonly handlers: IntroducerHandlers) {}
 
   get peers(): IntroducedPeer[] {
     return [...this.guests].flatMap(({ peer }) => peer ?? []);
+  }
+
+  /** Where another device has the name of this one, and what tells this one apart there. */
+  get ownMarks(): { at: string; mark: string }[] {
+    return [...this.guests].flatMap(({ peer, ownMark }) =>
+      peer && ownMark ? { at: peer.name, mark: ownMark } : [],
+    );
   }
 
   /** Takes over a link that is open. Resolves when the other device said who it is. */
@@ -80,7 +94,7 @@ export class HandIntroducer implements Introducing {
     }
     const guest: Guest = {
       ...{ link, peer: null, isTold: false, gaveTicket: false },
-      ...{ answers: false, question: null },
+      ...{ answers: false, question: null, toldMark: undefined, ownMark: undefined },
     };
     this.guests.add(guest);
     return new Promise((resolve, reject) => {
@@ -96,7 +110,8 @@ export class HandIntroducer implements Introducing {
         guest.question?.heard();
         if (message.type === "hello") {
           guest.answers ||= message.answers === true;
-          if (message.asks && guest.isTold) this.tell(link, this.hello([]));
+          guest.ownMark = message.mark;
+          if (message.asks && guest.isTold) this.greetOne(guest);
           const peer = await this.greeted(guest, message);
           clearTimeout(timeout);
           if (peer) resolve(peer);
@@ -127,7 +142,7 @@ export class HandIntroducer implements Introducing {
 
   /** Only the name. Rooms are secrets between the tabs of one browser, or mean something to a server. */
   greet(): void {
-    for (const { link, isTold } of this.guests) if (isTold) this.tell(link, this.hello([]));
+    for (const guest of this.guests) if (guest.isTold) this.greetOne(guest);
   }
 
   signal(to: string, data: unknown): void {
@@ -174,11 +189,12 @@ export class HandIntroducer implements Introducing {
     const secrets = [...new Set([...own, ...(await secretsOfBrowser())])].slice(0, MAX_TICKETS);
     const proofs = await Promise.all(secrets.map((secret) => prove(secret, binding)));
     guest.isTold = true;
-    this.tell(guest.link, this.hello(proofs));
+    this.greetOne(guest, { proofs });
   }
 
   /** The connection of a page that a phone has stopped can stay open for long. */
-  private ask({ link }: Guest): Question {
+  private ask(guest: Guest): Question {
+    const { link } = guest;
     let heard = () => {};
     const reply = new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
@@ -190,13 +206,29 @@ export class HandIntroducer implements Introducing {
         resolve(true);
       };
     });
-    this.tell(link, { ...this.hello([]), asks: true });
+    this.greetOne(guest, { asks: true });
     return { reply, heard };
   }
 
-  private hello(proofs: string[]): Hello {
+  private hello(): Hello {
     const { name } = this.handlers.greeting();
-    return { type: "hello", name, computer: !isHandheld(), proofs, answers: true };
+    return { type: "hello", name, computer: !isHandheld(), proofs: [], answers: true };
+  }
+
+  private greetOne(guest: Guest, more: Partial<Hello> = {}): void {
+    guest.toldMark = this.markOf(guest);
+    this.tell(guest.link, { ...this.hello(), mark: guest.toldMark, ...more });
+  }
+
+  private markOf({ peer }: Guest): string | undefined {
+    return peer && namesakes(this.peers, peer.name).length > 1 ? mark(peer.id) : undefined;
+  }
+
+  private changed(): void {
+    for (const guest of this.guests) {
+      if (guest.isTold && guest.toldMark !== this.markOf(guest)) this.greetOne(guest);
+    }
+    this.handlers.onChange();
   }
 
   /** One for each connection, so that nobody can push out those of others. */
@@ -235,7 +267,7 @@ export class HandIntroducer implements Introducing {
     };
     guest.peer = peer;
     this.lost = this.lost.filter((lost) => lost !== name);
-    this.handlers.onChange();
+    this.changed();
     return peer;
   }
 
@@ -251,9 +283,17 @@ export class HandIntroducer implements Introducing {
       }
     }
     const ticket = randomId();
-    const id = `hand-${++this.count}`;
+    const id = this.newId();
     this.given.set(await prove(ticket, link.binding), id);
     this.tell(link, { type: "ticket", ticket });
+    return id;
+  }
+
+  /** With a mark that no other device has here. */
+  private newId(): string {
+    const taken = new Set([...this.given.values()].map(mark));
+    let id = randomId();
+    while (taken.has(mark(id))) id = randomId();
     return id;
   }
 
@@ -261,7 +301,7 @@ export class HandIntroducer implements Introducing {
     if (!this.guests.delete(guest)) return;
     const { peer } = guest;
     if (peer) this.lost = [...this.lost.filter((name) => name !== peer.name), peer.name];
-    this.handlers.onChange();
+    this.changed();
   }
 
   /** So that the other device hears of it at once. */
@@ -278,7 +318,7 @@ function readMessage(text: string): Message | null {
     return null;
   }
   if (typeof message !== "object" || message === null) return null;
-  const { type, name, data, computer, ticket, proofs, asks, answers } = message;
+  const { type, name, data, computer, ticket, proofs, asks, answers, mark } = message;
   if (type === "signal") return { type, data };
   if (type === "ticket") {
     return typeof ticket === "string" && TICKET.test(ticket) ? { type, ticket } : null;
@@ -289,6 +329,7 @@ function readMessage(text: string): Message | null {
   return {
     ...{ type, name: cleanName(name) || "Device", computer: computer === true, proofs },
     ...{ asks: asks === true, answers: answers === true },
+    mark: typeof mark === "string" && MARK.test(mark) ? mark : undefined,
   };
 }
 
