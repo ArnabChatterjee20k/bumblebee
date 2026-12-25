@@ -62,9 +62,9 @@ export class Device {
 
   /** Drops files and folders on the page, as from a file manager. */
   async drop(paths: string[]): Promise<void> {
-    const before = await this.beforeChoosing();
+    await this.beforeChoosing();
     await this.dropOnly(paths);
-    await this.finishChoosing(before);
+    await this.finishChoosing();
   }
 
   /** Drops them, and stops where the page asks something. */
@@ -88,26 +88,34 @@ export class Device {
     if (await other.isVisible()) await other.click({ timeout: 1000 }).catch(() => {});
   }
 
-  /** What the page shows before files are chosen, for `finishChoosing`. */
-  async beforeChoosing(): Promise<{ cards: number; isNamed: boolean }> {
-    const isNamed = await this.page.getByRole("button", { name: "Someone else" }).isVisible();
-    return { cards: await this.page.locator(".card").count(), isNamed };
+  /** Notes whether somebody is named when the person begins to choose, for `finishChoosing`. */
+  async beforeChoosing(): Promise<void> {
+    await this.page.evaluate(() => {
+      window.wasNamed = undefined;
+      const note = () => {
+        const buttons = [...document.querySelectorAll(".recipient button")];
+        window.wasNamed ??= buttons.some(({ textContent }) => textContent === "Someone else");
+      };
+      for (const type of ["click", "drop"]) {
+        addEventListener(type, note, { capture: true, once: true });
+      }
+    });
   }
 
   /** The page asks who gets the files, or sends them to the only one, whom it named before. */
-  async finishChoosing({ cards, isNamed }: { cards: number; isNamed: boolean }): Promise<void> {
-    // The list may still come, when another device connected in between.
+  async finishChoosing(): Promise<void> {
+    const isNamed = await this.page.evaluate(() => window.wasNamed);
+    // It still asks when that one has left since.
     if (isNamed) await this.page.waitForTimeout(300);
-    const isSent = async () => isNamed || (await this.page.locator(".card").count()) > cards;
-    await expect.poll(async () => (await this.sendDialog.isVisible()) || isSent()).toBe(true);
+    else await expect(this.sendDialog).toBeVisible();
     if (await this.sendDialog.isVisible()) await this.chooseRecipient();
   }
 
   private async choose(files: string | string[], button?: string): Promise<void> {
     if (this.to.route || this.to.target !== COMPUTER) await this.wantsList();
-    const before = await this.beforeChoosing();
+    await this.beforeChoosing();
     await (await this.openChooser(button)).setFiles(files);
-    await this.finishChoosing(before);
+    await this.finishChoosing();
   }
 
   /** Chooses files, and stops where the page asks who gets them. */
