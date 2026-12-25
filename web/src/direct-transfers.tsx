@@ -86,15 +86,15 @@ export function UnfinishedSendCard(props: {
   const peerId = receiver?.peerId;
   const isHere = findReceiver(unfinished, shownTargets)?.peerId;
   const kind = chosenAs === "folder" ? "folder" : "files";
-  const byHand = `Not finished. To continue, choose ${to}${inServerMode ? " and “Directly”" : ""} under “Send to”, then ${
+  const byHand = `Not finished. To continue, ${
     chosenAs === "mixed"
-      ? "drop the same files and folders on this page"
-      : `choose the same ${kind}`
-  } again.`;
+      ? "drop the same files and folders on this page again"
+      : `choose the same ${kind} again under “Send”`
+  }, then ${inServerMode ? "“Directly” and " : ""}${to}.`;
   const status = () => {
     if (problem) return problem;
     if (props.connectsByHand && !shownTargets.some(({ name }) => name === to)) {
-      return `Not finished. To continue, connect to ${to} again. Then choose the same files again.`;
+      return `Not finished. To continue, choose the same files again under “Send”, and connect ${to} again.`;
     }
     if (receiver && !isHere) return `Not finished. To continue, open bumblebee on ${to} too.`;
     if (!peerId || chosenAs === "mixed") return byHand;
@@ -104,7 +104,7 @@ export function UnfinishedSendCard(props: {
     const size = files.reduce((sum, { file }) => sum + file.size, 0);
     if (!peerId || files.length !== unfinished.files || size !== unfinished.size) {
       return setProblem(
-        `Those are different files. Choose “${label}” again, or send them with the buttons under “Send to”.`,
+        `Those are different files. Choose “${label}” again, or send them with the buttons under “Send”.`,
       );
     }
     onSend(peerId, files).catch((error) => setProblem(errorText(error)));

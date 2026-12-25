@@ -17,29 +17,9 @@
   list-style: disc;
 }
 
-.step {
-  font-size: 1.15rem;
-}
-
-.step span {
-  display: block;
-  color: var(--muted);
-  font-size: 0.9rem;
-  letter-spacing: 0;
-}
-
 /* These codes are finer than others. */
 .qr.by-hand {
   width: min(320px, 100%);
-}
-
-.camera {
-  justify-self: center;
-  width: min(320px, 100%);
-  aspect-ratio: 1;
-  border-radius: 12px;
-  background: var(--ink);
-  object-fit: cover;
 }
 
 .code-link {

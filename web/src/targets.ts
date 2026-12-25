@@ -97,56 +97,6 @@ export function ownName({ me, devices }: ServerState): string {
   return named(devices, me.name).length > 1 ? `${me.name} ${mark(me.id)}` : me.name;
 }
 
-/** Who files go to. */
-export interface Choice {
-  target: Target;
-  /** The person picked the direct way, or a device that was only there directly. */
-  direct: boolean;
-  /** Nobody chose it yet, so something else may be offered when it is removed. */
-  isDefault?: boolean;
-}
-
-export interface CurrentChoice {
-  choice: Choice;
-  /** The list to show. */
-  targets: Target[];
-  /** Files can go there right now. */
-  ready: boolean;
-  /** It is not in the list any more, so the person has to choose again. */
-  removed: boolean;
-}
-
-/** Only when the person wants it, or when no computer can pass the files on. */
-export const goesDirectly = ({ target, direct }: Choice) => direct || target.recipient === null;
-
-export const choose = (target: Target, direct = false): Choice => ({
-  target,
-  direct,
-});
-
-/** Finds the choice in a newer list. Files must never go to someone else than on the screen. */
-export function follow(choice: Choice, targets: Target[]): CurrentChoice {
-  const target = targets.find(({ key }) => key === choice.target.key);
-  if (!target) return { choice, targets, ready: false, removed: true };
-  return {
-    choice: { ...choice, target },
-    targets,
-    ready: (goesDirectly({ ...choice, target }) ? target.peerId : target.recipient) !== null,
-    removed: false,
-  };
-}
-
-/** What is chosen now. `first` is the default. */
-export function currentChoice(
-  chosen: Choice | null,
-  targets: Target[],
-  first: Target | undefined,
-): CurrentChoice | null {
-  const current = chosen && follow(chosen, targets);
-  if (current && !(current.removed && chosen.isDefault)) return current;
-  return first ? follow({ ...choose(first), isDefault: true }, targets) : null;
-}
-
 /**
  * The key of a device that the computer knows. Without it a device has a new id after every
  * connection. Then nothing shows that it is the same one, because anyone can have its name.
@@ -154,44 +104,39 @@ export function currentChoice(
 export const lastingKey = ({ key }: Target): string | undefined =>
   key.startsWith(PEER) ? undefined : key;
 
-/** Files go to the computer unless the person chose someone. Another person is never a default. */
-export const defaultTarget = (targets: Target[]): Target | undefined =>
-  targets.find(({ key }) => key === COMPUTER);
-
 export const onlyTarget = (targets: Target[]): Target | undefined =>
   targets.length === 1 ? targets[0] : undefined;
 
-/**
- * Devices that are away share one row, or the list pushes everything else off a phone's screen.
- * The chosen one stays out of it, because people have to see who gets the files.
- */
-export function foldAway(targets: Target[], chosen: string | undefined): Target[] {
+/** Devices that are away share one row, or the list pushes everything else off a phone's screen. */
+export function foldAway(targets: Target[]): Target[] {
   const away = targets.filter(({ online }) => !online);
   const devices = targets.filter(({ key, kind }) => key !== COMPUTER && kind !== "everyone");
   // The row would take as much room as the device.
-  if (away.length === 1 && devices.length === 1) return [];
-  return away.filter(({ key }) => key !== chosen);
+  return away.length === 1 && devices.length === 1 ? [] : away;
 }
 
-const CHOICE_KEY = "bumblebee.recipient";
-
-/** Who was chosen in this tab before it was reloaded. */
-export interface EarlierChoice {
-  /** Missing when it can't be found again for certain. */
-  key?: string;
-  name: string;
-  direct: boolean;
+export interface Row {
+  target: Target;
+  /** It is not in the list any more. */
+  isGone: boolean;
 }
 
-export function rememberChoice({ target, direct }: Choice): void {
-  const earlier: EarlierChoice = { key: lastingKey(target), name: target.name, direct };
-  sessionStorage.setItem(CHOICE_KEY, JSON.stringify(earlier));
+/** While the list is open every row stays where it is, and new ones come after them. */
+export function keepPlaces(rows: Row[], targets: Target[]): Row[] {
+  const known = new Set(rows.map(({ target }) => target.key));
+  return [
+    ...rows.map(({ target }) => {
+      const now = targets.find(({ key }) => key === target.key);
+      return { target: now ?? target, isGone: now === undefined };
+    }),
+    ...targets.filter(({ key }) => !known.has(key)).map((target) => ({ target, isGone: false })),
+  ];
 }
 
-export const earlierChoice = (): EarlierChoice | null =>
-  JSON.parse(sessionStorage.getItem(CHOICE_KEY) ?? "null");
+const WAY_KEY = "bumblebee.way";
 
-export function findEarlier(earlier: EarlierChoice, targets: Target[]): Choice | undefined {
-  const target = targets.find(({ key }) => key === earlier.key);
-  return target && choose(target, earlier.direct);
-}
+/** Whether the person sent directly before, in this tab. */
+export const wayBefore = (): boolean => sessionStorage.getItem(WAY_KEY) === "direct";
+
+export const rememberWay = (isDirect: boolean): void =>
+  sessionStorage.setItem(WAY_KEY, isDirect ? "direct" : "computer");

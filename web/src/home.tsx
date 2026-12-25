@@ -1,8 +1,10 @@
 import type { ComponentChildren, Ref } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AddDevice } from "./add-device";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
-import type { Direct, Peer } from "./direct";
+import { ChooseComputer } from "./choose-computer";
+import { ChooseRecipient, describeFiles } from "./choose-recipient";
+import { onComputer } from "./device-name";
+import type { Direct, OutgoingFile } from "./direct";
 import {
   DirectCard,
   directActive,
@@ -17,6 +19,7 @@ import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
 import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
+import { CodeForOther, Receive, useNewcomer } from "./other-device";
 import { useScreenOn } from "./screen-on";
 import { SendPanel } from "./send-panel";
 import {
@@ -31,9 +34,28 @@ import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
 import { useStandstill } from "./standstill";
-import { listTargets, ownName, type Target } from "./targets";
-import { errorText } from "./ui";
+import { COMPUTER, listTargets, onlyTarget, ownName, type Target } from "./targets";
+import { Dialog, errorText, StepTitle } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
+
+/** Why two devices get connected: to send these files, to get some, or to go on with a transfer. */
+export type Purpose = { is: "send"; what: string } | { is: "receive" } | { is: "again" };
+
+export interface ByHand {
+  codes: (props: {
+    purpose: Purpose;
+    onConnected: (peerId: string) => void;
+    onClose: () => void;
+  }) => ComponentChildren;
+  /** What the page around this one wants to be opened. */
+  wanted: "receive" | "again" | null;
+  onClose: () => void;
+}
+
+type Open =
+  { is: "recipient" | "code"; files: OutgoingFile[] } | { is: "receive" | "again" | "settings" };
+
+const TITLES = { recipient: "Send", code: "Send", receive: "Receive", again: "Connect again" };
 
 export function Home(props: {
   /** null when the server only introduces devices to each other. */
@@ -44,16 +66,16 @@ export function Home(props: {
   /** Something to say about the name of this device. */
   nameNote?: ComponentChildren;
   /** On the page without a server, where people connect devices by hand and none are remembered. */
-  byHand?: {
-    connect: () => void;
-    chooseFor: { current: ((peer: Peer) => void) | null };
-  };
+  byHand?: ByHand;
 }) {
   const { session, direct, name, byHand } = props;
   useChanges(session);
   useChanges(direct);
   useKnownDevices(direct.state.peers);
-  const [open, setOpen] = useState<"add" | "settings" | null>(null);
+  const [open, setOpen] = useState<Open | null>(null);
+  const [choosingComputer, setChoosingComputer] = useState(false);
+  /** The one device that is connected is not the one that gets the files. */
+  const [wantsOther, setWantsOther] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsProblem, setSettingsProblem] = useState<string | null>(null);
   const isOwner = session?.state?.me.owner ?? false;
@@ -61,7 +83,7 @@ export function Home(props: {
     if (!isOwner) return;
     setSettingsProblem(null);
     getSettings().then(setSettings, (error) => setSettingsProblem(errorText(error)));
-  }, [isOwner, open]);
+  }, [isOwner, open?.is]);
 
   const isSending =
     session?.uploads.some((upload) => upload.active || upload.status === "paused") ||
@@ -94,6 +116,47 @@ export function Home(props: {
   const peers = useSettledPeers(session, direct.state.peers);
   const targets = listTargets(session?.state ?? null, peers.known);
   const directSends = useDirectSends(direct, targets);
+  const shownTargets = listTargets(session?.state ?? null, peers.shown);
+  // On the computer itself its files are already there.
+  const recipients = shownTargets.filter(({ key }) => !(onComputer() && key === COMPUTER));
+  // People have just connected it themselves, and it still asks before it takes anything.
+  const only = byHand && !wantsOther ? onlyTarget(recipients) : undefined;
+
+  const wanted = byHand?.wanted ?? null;
+  useEffect(() => {
+    if (wanted) setOpen({ is: wanted });
+  }, [wanted]);
+  const close = () => {
+    setOpen(null);
+    setWantsOther(false);
+    byHand?.onClose();
+  };
+  const [sendProblem, setSendProblem] = useState<string | null>(null);
+  const sendDirectly = (peerId: string, files: OutgoingFile[]) => {
+    close();
+    setSendProblem(null);
+    directSends.send(peerId, files).catch((error) => setSendProblem(errorText(error)));
+  };
+  const chosen = (files: OutgoingFile[]) => {
+    setSendProblem(null);
+    if (only?.peerId) sendDirectly(only.peerId, files);
+    else setOpen({ is: recipients.length > 0 ? "recipient" : "code", files });
+  };
+  const newcomer = useNewcomer(session, open?.is === "code");
+  useEffect(() => {
+    if (!newcomer || open?.is !== "code") return;
+    if (!newcomer.isInvited) return setOpen({ is: "recipient", files: open.files });
+    session?.send({ kind: "device", id: newcomer.id }, open.files);
+    close();
+  }, [newcomer?.id, newcomer?.isInvited]);
+  const askedBefore = useRef(asking.map(({ key }) => key));
+  useEffect(() => {
+    const isNew = asking.some(({ key }) => !askedBefore.current.includes(key));
+    askedBefore.current = asking.map(({ key }) => key);
+    // What the window was open for has come.
+    if (isNew && open?.is === "receive") close();
+  }, [asking.map(({ key }) => key).join()]);
+
   const title = asking[0] ? `(${asking.length}) ${asking[0].text}` : "bumblebee";
   useEffect(() => {
     document.title = title;
@@ -102,7 +165,6 @@ export function Home(props: {
     };
   }, [title]);
 
-  const close = () => setOpen(null);
   return (
     <>
       {incoming.bar && asking[0] && (
@@ -117,15 +179,11 @@ export function Home(props: {
           bumblebee
         </p>
         <div class="top-buttons">
-          <button type="button" class="button" onClick={byHand?.connect ?? (() => setOpen("add"))}>
-            <Icon name="add" />
-            Add device
-          </button>
           <button
             type="button"
             class="icon-button"
             aria-label="Settings"
-            onClick={() => setOpen("settings")}
+            onClick={() => setOpen({ is: "settings" })}
           >
             <Icon name="settings" />
           </button>
@@ -168,11 +226,41 @@ export function Home(props: {
         )}
         <div class="sending">
           <SendPanel
-            session={session}
-            peers={peers.shown}
-            onSendDirectly={directSends.send}
-            chooseFor={byHand?.chooseFor}
+            to={
+              only && (
+                <>
+                  <span class="untrusted">
+                    To <strong>{only.name}</strong>
+                  </span>{" "}
+                  <button type="button" class="button" onClick={() => setWantsOther(true)}>
+                    Someone else
+                  </button>
+                </>
+              )
+            }
+            onChoose={chosen}
+            onReceive={() => setOpen({ is: "receive" })}
           />
+          {sendProblem && (
+            <p class="error" role="alert">
+              {sendProblem}
+            </p>
+          )}
+          {session?.state && (
+            <p class="relay">
+              <span>
+                Computer in use <strong>{session.state.computer}</strong>
+              </span>
+              <button
+                type="button"
+                class="button"
+                aria-label="Change computer"
+                onClick={() => setChoosingComputer(true)}
+              >
+                Change
+              </button>
+            </p>
+          )}
           <p class="own-name">
             Others see this device as{" "}
             <strong>{session?.state ? ownName(session.state) : name}</strong>
@@ -184,7 +272,7 @@ export function Home(props: {
           direct={direct}
           directSends={directSends}
           targets={targets}
-          shownTargets={listTargets(session?.state ?? null, peers.shown)}
+          shownTargets={shownTargets}
           section={incoming.below}
           saveDir={settings?.saveDir ?? null}
           connectsByHand={byHand !== undefined}
@@ -193,16 +281,63 @@ export function Home(props: {
           onHandled={handle}
         />
       </main>
-      {open === "add" && (
-        <AddDevice
-          session={session}
-          direct={direct}
-          settings={settings}
-          settingsProblem={settingsProblem}
-          onClose={close}
+      {/* One window for all steps: closing it goes back in the history, and would close the next. */}
+      {open && open.is !== "settings" && (
+        <Dialog title={TITLES[open.is]} onClose={close}>
+          {open.is === "recipient" && (
+            <ChooseRecipient
+              files={open.files}
+              targets={recipients}
+              state={session?.state ?? null}
+              newcomer={newcomer?.name ?? null}
+              onSend={(target, isDirect) => {
+                if (isDirect && target.peerId) return sendDirectly(target.peerId, open.files);
+                if (!target.recipient) return;
+                session?.send(target.recipient, open.files);
+                close();
+              }}
+              onOther={() => setOpen({ is: "code", files: open.files })}
+            />
+          )}
+          {open.is === "code" && !byHand && (
+            <div class="invite">
+              <StepTitle>Open this page on the other device</StepTitle>
+              <p class="untrusted">Then it gets {describeFiles(open.files)}.</p>
+              <CodeForOther
+                {...{ session, direct, settings, settingsProblem }}
+                onUsed={({ id }) => sendDirectly(id, open.files)}
+              />
+            </div>
+          )}
+          {open.is === "receive" && !byHand && (
+            <Receive
+              {...{ session, direct, settings, settingsProblem, name }}
+              othersAreHere={recipients.some(({ kind, online }) => kind === "device" && online)}
+            />
+          )}
+          {open.is !== "recipient" &&
+            byHand?.codes({
+              purpose:
+                open.is === "code"
+                  ? { is: "send", what: describeFiles(open.files) }
+                  : { is: open.is },
+              onConnected: (id) => {
+                if (open.is === "code") sendDirectly(id, open.files);
+                else if (open.is === "again") close();
+              },
+              onClose: close,
+            })}
+        </Dialog>
+      )}
+      {session?.state && choosingComputer && (
+        <ChooseComputer
+          current={session.state.computer}
+          ownName={session.state.me.name}
+          nearby={session.state.nearby}
+          onClose={() => setChoosingComputer(false)}
         />
       )}
-      {open === "settings" && (
+      {open?.is === "settings" && (
         <SettingsDialog
           {...props}
           settings={settings}

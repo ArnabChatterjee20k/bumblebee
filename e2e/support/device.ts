@@ -1,8 +1,14 @@
 import type { CDPSession, FileChooser, Locator, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
 
+type Route = "Through a computer" | "Directly";
+
+/** What the computer in the tests is called. */
+export const COMPUTER = "office-pc";
+
 /** The browser of one person, and what they do with it. */
 export class Device {
+  private to: { target: string; route?: Route } = { target: COMPUTER };
   private network: Promise<CDPSession> | null = null;
 
   constructor(
@@ -20,16 +26,21 @@ export class Device {
   }
 
   async isReady(): Promise<void> {
-    await expect(this.page.getByRole("heading", { name: "Send to" })).toBeVisible();
+    await expect(this.page.getByRole("heading", { name: "Send", exact: true })).toBeVisible();
   }
 
-  async sendTo(
-    target: string,
-    route?: "Save it there" | "Through a computer" | "Directly",
-  ): Promise<void> {
-    await this.page.getByRole("radio", { name: target, exact: true }).check();
+  /** Who gets the files that are chosen or dropped from now on. */
+  sendTo(target: string, route?: Route): void {
+    this.to = { target, route };
+  }
+
+  /** The files are chosen, and the page asks who gets them. */
+  async chooseRecipient({ target, route } = this.to): Promise<void> {
+    const dialog = this.page.getByRole("dialog", { name: "Send" });
     // A device that just arrived may be known in one way only, so wait for the choice.
-    if (route) await this.page.getByRole("radio", { name: route }).check();
+    if (route) await dialog.getByRole("radio", { name: route }).check();
+    await dialog.getByRole("button", { name: target, exact: true }).click();
+    await expect(dialog).toHaveCount(0);
   }
 
   /** Opens the browser's own window and leaves it open. */
@@ -52,14 +63,23 @@ export class Device {
       await session.send("Input.dispatchDragEvent", { type, x: 100, y: 100, data });
     }
     await session.detach();
+    await this.chooseRecipient();
   }
 
-  async chooseFiles(files: string | string[], button = "Choose files"): Promise<void> {
+  /** Chooses files with the button, and then who gets them. */
+  async chooseFiles(files: string | string[]): Promise<void> {
+    await (await this.openChooser()).setFiles(files);
+    await this.chooseRecipient();
+  }
+
+  async chooseFolder(folder: string): Promise<void> {
+    await (await this.openChooser("Choose folder")).setFiles(folder);
+    await this.chooseRecipient();
+  }
+
+  /** With a button of a transfer, which knows who gets them. */
+  async chooseAgain(files: string | string[], button: string): Promise<void> {
     await (await this.openChooser(button)).setFiles(files);
-  }
-
-  chooseFolder(folder: string, button = "Choose folder"): Promise<void> {
-    return this.chooseFiles(folder, button);
   }
 
   /** The entry of one transfer in the list. */

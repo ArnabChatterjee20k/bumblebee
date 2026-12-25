@@ -22,6 +22,8 @@ export class HandLink {
   onMessage: (text: string) => void = () => {};
   /** Only called when it was open. */
   onClose: () => void = () => {};
+  /** The other device has read the code of this one, and tries to get here. */
+  onReached: () => void = () => {};
   /** Resolves when messages can be sent. */
   readonly opened: Promise<void>;
 
@@ -48,6 +50,7 @@ export class HandLink {
     this.channel.onclose = () => this.close();
     this.rtc.onconnectionstatechange = () => {
       const { connectionState } = this.rtc;
+      if (connectionState === "connecting") this.onReached();
       // Before it was open this says nothing: the other device may still have to read a code.
       if (this.isOpen && (connectionState === "failed" || connectionState === "closed")) {
         this.close();

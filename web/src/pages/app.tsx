@@ -1,10 +1,9 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { loadName, saveName } from "../device-name";
-import { createDirect, type Peer } from "../direct";
+import { createDirect } from "../direct";
 import { directActive } from "../direct-transfers";
 import { Home } from "../home";
-import { waitingFiles } from "../incoming";
 import { useChanges } from "../observable";
 import {
   awaitHandedOver,
@@ -108,7 +107,7 @@ function Main(props: {
   const { received, onReceived } = props;
   const [name, setName] = useState(loadName);
   const [{ direct, introducer }] = useState(() => start(name));
-  const [isConnecting, setConnecting] = useState(false);
+  const [isAgain, setAgain] = useState(false);
   useChanges(direct);
   useEffect(() => {
     direct.start();
@@ -128,17 +127,19 @@ function Main(props: {
       release();
     };
   }, [hasTransfer]);
-  const chooseFor = useRef<((peer: Peer) => void) | null>(null);
   const { lost } = introducer;
   return (
     <>
       {lost.length > 0 && (
         <p class="banner" role="alert">
           The connection to <span class="untrusted">{lost.join(", ")}</span> ended. What has arrived
-          is kept. To go on, connect the devices again.
-          <button type="button" class="button" onClick={() => setConnecting(true)}>
-            Connect again
-          </button>
+          is kept.{" "}
+          {hasTransfer ? "To go on, connect the devices again." : "Tap Send or Receive to connect."}
+          {hasTransfer && (
+            <button type="button" class="button" onClick={() => setAgain(true)}>
+              Connect again
+            </button>
+          )}
         </p>
       )}
       <Home
@@ -150,25 +151,29 @@ function Main(props: {
           direct.setName(changed);
           setName(changed);
         }}
-        byHand={{ connect: () => setConnecting(true), chooseFor }}
+        byHand={{
+          wanted: received ? "receive" : isAgain ? "again" : null,
+          codes: (wants) => (
+            <Connect
+              key={wants.purpose.is}
+              {...wants}
+              introducer={introducer}
+              received={received}
+              begins={
+                wants.purpose.is === "send" ||
+                (wants.purpose.is === "again" &&
+                  transfers.some((one) => directActive(one) && one.direction === "send"))
+              }
+              hasTransfer={hasTransfer}
+            />
+          ),
+          onClose: () => {
+            setAgain(false);
+            onReceived(null);
+          },
+        }}
       />
       <About />
-      {(isConnecting || received) && (
-        <Connect
-          introducer={introducer}
-          received={received}
-          hasTransfer={hasTransfer}
-          isAsked={waitingFiles(transfers, null, {}).some(({ asks }) => asks)}
-          onSend={(id) => {
-            const peer = direct.state.peers.find((one) => one.id === id);
-            if (peer) chooseFor.current?.(peer);
-          }}
-          onClose={() => {
-            setConnecting(false);
-            onReceived(null);
-          }}
-        />
-      )}
     </>
   );
 }

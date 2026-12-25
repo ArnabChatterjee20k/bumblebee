@@ -288,7 +288,7 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
     }
     if (problem) return problem;
     if (chosenAs === "mixed") {
-      return `Not finished. To continue, choose ${recipient} under “Send to”, then drop the same files and folders on this page again.`;
+      return `Not finished. To continue, drop the same files and folders on this page again, then choose ${recipient}.`;
     }
     return `Not finished. Choose the same ${isFolder ? "folder" : "files"} again to continue.`;
   };
