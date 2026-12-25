@@ -172,6 +172,11 @@ export function Home(props: {
     sendDirectly(peerId, direct.filesOf(id));
     void direct.dismiss(id);
   };
+  const isDeserted = byHand && open?.is === "recipient" && recipients.length === 0;
+  useEffect(() => {
+    if (isDeserted)
+      setOpen((now) => (now && "files" in now ? { ...now, is: "code", why: HAS_LEFT } : now));
+  }, [isDeserted]);
   const sendAgain = (transfer: DirectTransfer) => {
     // One that waits for an answer is connected, and that didn't help.
     if (!transfer.unsent || recipients.length === 0) return askAgain("code", transfer);

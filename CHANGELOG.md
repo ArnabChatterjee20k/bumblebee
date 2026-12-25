@@ -24,6 +24,7 @@
 - Devices connected by codes can send again after one of them was away, for example while a folder was chosen or its screen was off. Before,
   the page still said "To …", tried for 20 seconds, blamed the Wi-Fi, and did the same for every next try. Now it notices within 3 seconds
   that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
+- When every device in the list of who gets the files has left, a code shows by itself. Before, the list stayed with rows that did nothing.
 - When nobody answers an offer for a while, the sender hears what to do: the other page may be out of sight.
 - When two devices are connected but no files come, the one that waits says so, and what to do.
 - Making a code, or connecting, no longer fails now and then with a technical message of the browser.
