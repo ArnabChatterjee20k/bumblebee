@@ -137,7 +137,30 @@ export function holdTransfer(): () => void {
   return release;
 }
 
+/** When a transfer was last connected, for new tabs. A tab that the phone stopped can't let go itself. */
+const CONNECTED = "bumblebee.connected";
+/** After that nobody goes on with it, and codes for new files must not end up at it. */
+const LEFT_AFTER = 5 * 60_000;
+
+export function noteTransfer(): void {
+  try {
+    localStorage.setItem(CONNECTED, String(Date.now()));
+  } catch {
+    // Then new tabs connect by themselves.
+  }
+}
+
+function wasConnectedLately(): boolean {
+  try {
+    const age = Date.now() - Number(localStorage.getItem(CONNECTED));
+    return age >= 0 && age < LEFT_AFTER;
+  } catch {
+    return false;
+  }
+}
+
 export async function isTransferElsewhere(): Promise<boolean> {
+  if (!wasConnectedLately()) return false;
   const locks = await navigator.locks?.query().catch(() => null);
   return locks?.held?.some(({ name }) => name === WORKING) ?? false;
 }
