@@ -904,3 +904,144 @@ test("without a camera the other way is there at once", async ({ phone, laptop }
   await expect(app(phone)).toBeVisible();
   await expect(app(laptop)).toHaveCount(0);
 });
+
+const SILENT = "doesn’t answer";
+
+/** Stops the page as phones do when it is out of sight. Returns how it goes on. */
+async function stopPage({ page }: Device): Promise<() => void> {
+  const session = await page.context().browser()?.newBrowserCDPSession();
+  const { processInfo = [] } = (await session?.send("SystemInfo.getProcessInfo")) ?? {};
+  await session?.detach();
+  const pages = processInfo.filter(({ type }) => type === "renderer").map(({ id }) => id);
+  const tell = (signal: NodeJS.Signals) => {
+    for (const id of pages) process.kill(id, signal);
+  };
+  tell("SIGSTOP");
+  return () => tell("SIGCONT");
+}
+
+/** Both cameras, after the first code shows by itself. */
+async function connectAgain(from: Device, to: Device, file: string): Promise<void> {
+  await expect(from.page.getByRole("heading", { name: FIRST })).toBeVisible();
+  await to.page.getByRole("button", { name: "Receive", exact: true }).click();
+  await look(to, from);
+  await expect(to.page.getByRole("heading", { name: SECOND })).toBeVisible();
+  await expect(from.page.getByLabel("What the camera sees")).toBeVisible();
+  await look(from, to);
+  await isOffered(from, to, file);
+}
+
+async function arrives(from: Device, to: Device, name: string): Promise<void> {
+  await to.accept(name);
+  await expect(from.transfer(name)).toContainText("Everything arrived");
+}
+
+test.describe("files, then a folder, then files again", () => {
+  test.use({ connectionLossExpected: true });
+  test.beforeEach(({ browserName: _ }, { project }) => {
+    test.skip(project.name !== "chromium", "Only Chromium tells its processes.");
+  });
+
+  const make = async (scratch: string) => {
+    const [one, three] = [
+      await makeFile(scratch, "one.jpg", 300_000),
+      await makeFile(scratch, "three.jpg", 300_000),
+    ];
+    const album = `${scratch}/Album`;
+    await makeFiles(album, { "a.jpg": 200_000, "b.jpg": 200_000, "more/c.jpg": 1000 });
+    return { one, album, three };
+  };
+
+  test("while the sender is stopped behind the folder picker", async ({
+    phone,
+    laptop,
+    scratch,
+  }) => {
+    test.slow();
+    const { one, album, three } = await make(scratch);
+    await connect(phone, laptop, one);
+    await arrives(phone, laptop, "one.jpg");
+    const chooser = await phone.openChooser("Choose folder");
+    const goOn = await stopPage(phone);
+    await laptop.page.waitForTimeout(40_000);
+    goOn();
+    await chooser.setFiles(album);
+    await connectAgain(phone, laptop, album);
+    await arrives(phone, laptop, "Album");
+    await (await phone.openChooser()).setFiles(three);
+    await arrives(phone, laptop, "three.jpg");
+  });
+
+  test("while the receiver is stopped", async ({ phone, laptop, scratch }) => {
+    test.slow();
+    const { one, album, three } = await make(scratch);
+    await connect(laptop, phone, one);
+    await arrives(laptop, phone, "one.jpg");
+    const goOn = await stopPage(phone);
+    await (await laptop.openChooser("Choose folder")).setFiles(album);
+    const { page } = laptop;
+    await expect(page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 6000 });
+    await expect(page.getByText(`To ${phone.name}`, { exact: true })).toHaveCount(0);
+    // Without the window the files are still there.
+    await laptop.closeDialog();
+    await expect(laptop.transfer("Album")).toContainText(SILENT);
+    goOn();
+    await laptop.transfer("Album").getByRole("button", { name: "Connect again" }).click();
+    await connectAgain(laptop, phone, album);
+    await expect(page.getByText(SILENT)).toHaveCount(0);
+    await arrives(laptop, phone, "Album");
+    await (await laptop.openChooser()).setFiles(three);
+    await arrives(laptop, phone, "three.jpg");
+  });
+});
+
+test("an offer that nobody answers says what to do, and can go over a new code", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  test.slow();
+  const film = await makeFile(scratch, "film.mp4", 1000);
+  await connect(phone, laptop, film);
+  const card = phone.transfer("film.mp4");
+  await expect(card).toContainText(`Does ${laptop.name} show no question?`, { timeout: 25_000 });
+  await card.getByRole("button", { name: "Connect again" }).click();
+  await expect(phone.page.getByRole("heading", { name: FIRST })).toBeVisible();
+  await openInWindow(laptop, phone);
+  await finishWith(phone, laptop.page);
+  // The earlier offer is gone by then, on both.
+  await expect(phone.page.getByRole("dialog")).toHaveCount(0);
+  await expect(card).toContainText("Waiting for");
+  await expect(card).toHaveCount(1);
+  await arrives(phone, laptop, "film.mp4");
+});
+
+test("devices connect again and again, however people come back", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  test.slow();
+  const ways = {
+    "nobody left": async () => {},
+    "the receiver reloaded": () => laptop.page.reload(),
+    "the sender reloaded": () => phone.page.reload(),
+    "both reloaded": () => Promise.all([phone.page.reload(), laptop.page.reload()]),
+    "the receiver reloaded again": () => laptop.page.reload(),
+  };
+  await connect(phone, laptop, await makeFile(scratch, "0.jpg", 100_000));
+  await arrives(phone, laptop, "0.jpg");
+  for (const [i, [way, comeBack]] of Object.entries(ways).entries()) {
+    await test.step(way, async () => {
+      await comeBack();
+      const name = `${i + 1}.jpg`;
+      const file = await makeFile(scratch, name, 100_000);
+      if (way === "nobody left") await (await phone.openChooser()).setFiles(file);
+      else {
+        await expect(phone.page.getByText(`To ${laptop.name}`, { exact: true })).toHaveCount(0);
+        await connect(phone, laptop, file);
+      }
+      await arrives(phone, laptop, name);
+    });
+  }
+});
