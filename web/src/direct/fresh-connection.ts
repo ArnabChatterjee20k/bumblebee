@@ -18,3 +18,14 @@ export function freshConnection(): RTCPeerConnection {
   };
   return connection;
 }
+
+/**
+ * Offers or answers. Left to do both steps at once, Chrome sometimes takes its description before
+ * the certificate that belongs to it is ready, and fails. Trying again on the same connection fails
+ * too.
+ */
+export async function describeSelf(connection: RTCPeerConnection): Promise<void> {
+  const isAnswer = connection.signalingState === "have-remote-offer";
+  const description = await (isAnswer ? connection.createAnswer() : connection.createOffer());
+  await connection.setLocalDescription(description);
+}

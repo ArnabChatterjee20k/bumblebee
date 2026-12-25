@@ -274,14 +274,25 @@ export class FakePeerConnection {
     return channel;
   }
 
-  async setLocalDescription(): Promise<void> {
+  get signalingState(): string {
+    return this.remoteDescription?.type === "offer" ? "have-remote-offer" : "stable";
+  }
+
+  createOffer = () => this.describe("offer");
+  createAnswer = () => this.describe("answer");
+
+  private async describe(type: RTCSdpType): Promise<RTCSessionDescriptionInit> {
+    return { type, sdp: `v=0\r\na=fingerprint:sha-256 AB:${this.number}\r\n` };
+  }
+
+  async setLocalDescription(description?: RTCSessionDescriptionInit): Promise<void> {
+    // Real ones only fail now and then without a description.
+    if (!description) throw new Error("Fingerprint provided but no identity available.");
     if (FakePeerConnection.startsToFail > 0) {
       FakePeerConnection.startsToFail--;
       throw new Error("Failed to execute 'setLocalDescription'");
     }
-    const type = this.remoteDescription ? "answer" : "offer";
-    const sdp = `v=0\r\na=fingerprint:sha-256 AB:${this.number}\r\n`;
-    this.localDescription = { type, sdp, toJSON: () => ({ type, sdp }) };
+    this.localDescription = { ...description, toJSON: () => description };
   }
 
   async setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {

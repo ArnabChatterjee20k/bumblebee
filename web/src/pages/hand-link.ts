@@ -1,5 +1,5 @@
 import { logTry } from "../direct/connection-log";
-import { freshConnection } from "../direct/fresh-connection";
+import { describeSelf, freshConnection } from "../direct/fresh-connection";
 import { NO_ADDRESS, UNREACHABLE, withOwnAddress } from "../direct/own-address";
 import { randomId } from "../direct/random";
 import {
@@ -159,7 +159,7 @@ export class HandLink {
   }
 
   private async describe(kind: CodeKind): Promise<string> {
-    await this.rtc.setLocalDescription();
+    await describeSelf(this.rtc);
     await this.gathered();
     const described = fromSdp(this.rtc.localDescription?.sdp ?? "");
     if (described.candidates.length === 0) {
