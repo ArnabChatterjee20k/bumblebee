@@ -31,6 +31,11 @@ photos don't become a thousand requests.
 transfer that is all of them. There is no separate resume to forget or get wrong: reload, choose the same files again, and it
 goes on. The page has to ask for the files again because a browser forgets them when it is reloaded.
 
+**A download that stands still is not cut.** Chrome keeps the connection of a paused download open and reads nothing from it. After
+7 minutes, it went on over the same connection. To the server, that looks the same as a phone that is gone. Linux can be told to
+give up sooner (`TCP_USER_TIMEOUT`), but then it also cut a paused connection. So `send` says what it waits for after two minutes
+and leaves the end to the system: about 18 minutes on Linux when the phone doesn't answer any more.
+
 **The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
 pieces themselves. A file gets its final name only when it is complete.
 

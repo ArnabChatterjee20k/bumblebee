@@ -355,6 +355,92 @@ async fn removing_the_last_offer_lets_running_transfers_finish() {
     assert!(server.wait().success());
 }
 
+/// The browser may have paused it, or the phone is gone: that looks the same for a long time.
+#[tokio::test(flavor = "multi_thread")]
+async fn send_says_which_download_it_waits_for() {
+    let (dir, source) = (folder(), folder());
+    let film = source.path().join("film");
+    fs::write(&film, vec![1; 30_000_000]).unwrap();
+    let (film, dir) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::launch(&["send", film, "--dir", dir], |command| {
+        command.env("BUMBLEBEE_MAX_PAUSE_SECONDS", "1");
+    });
+    let (tablet, cookie) = tablet(&server).await;
+    let owner = server.owner().await;
+    let offer = tablet.state().await["transfers"][0]["id"].clone();
+    let offer = offer.as_str().unwrap();
+    // This one was cancelled, so nobody waits for it.
+    let phone = server.device("phone").await;
+    let path = format!("/api/transfers/{offer}/files/0");
+    assert!(phone.get(&path).await.chunk().await.unwrap().is_some());
+    let mut downloading = begin_download(&server, &cookie, offer);
+    owner.delete(&format!("/api/transfers/{offer}")).await;
+    while !server
+        .next_line()
+        .starts_with("Nothing is offered any more. ")
+    {}
+
+    let still = "tablet's download of film stands still. It may be paused, or tablet lost its connection. bumblebee keeps waiting; Ctrl-C stops it";
+    assert_eq!(server.next_line(), still);
+    // It is said only once.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    server.device("laptop").await;
+    assert_eq!(server.next_line(), "laptop connected");
+    // Going on still works. This client waits for the server to close the connection, which can
+    // count as standing still with this short limit.
+    downloading.read_to_end(&mut Vec::new()).unwrap();
+    drop(downloading);
+    let mut line = server.next_line();
+    while line == still {
+        line = server.next_line();
+    }
+    assert_eq!(line, "tablet downloaded film");
+    assert!(server.next_line().starts_with("phone did not get all"));
+    assert!(server.next_line().ends_with("so bumblebee stops"));
+    assert!(server.wait().success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_does_not_say_that_a_device_misses_what_it_has() {
+    let (dir, source) = (folder(), folder());
+    let film = source.path().join("film");
+    fs::write(&film, vec![1; 30_000_000]).unwrap();
+    let (film, dir) = (film.to_str().unwrap(), dir.path().to_str().unwrap());
+    let mut server = Server::launch(&["send", film, "--dir", dir], |command| {
+        command.env("BUMBLEBEE_MAX_PAUSE_SECONDS", "1");
+    });
+    let (tablet, cookie) = tablet(&server).await;
+    let owner = server.owner().await;
+    let offer = tablet.state().await["transfers"][0]["id"].clone();
+    let offer = offer.as_str().unwrap();
+    // The first connection hangs, and the browser goes on over another one.
+    let hanging = begin_download(&server, &cookie, offer);
+    let rest = reqwest::Client::new()
+        .get(format!("{}/api/transfers/{offer}/files/0", server.url))
+        .header("cookie", &cookie)
+        .header("range", "bytes=700-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rest.bytes().await.unwrap().len(), 29_999_300);
+    while server.next_line() != "tablet downloaded film" {}
+    owner.delete(&format!("/api/transfers/{offer}")).await;
+    while !server
+        .next_line()
+        .starts_with("Nothing is offered any more. ")
+    {}
+    assert_eq!(
+        server.next_line(),
+        "tablet has all of film, but one more download of it is open and stands still. bumblebee keeps waiting; Ctrl-C stops it"
+    );
+    drop(hanging);
+    assert_eq!(
+        server.next_line(),
+        "All transfers are finished, so bumblebee stops"
+    );
+    assert!(server.wait().success());
+}
+
 /// The end of `send` with a film, after `meanwhile` and removing the film on the page.
 async fn end_of_send(size: usize, meanwhile: impl AsyncFnOnce(&Server, &str, &str)) -> Vec<String> {
     let (dir, source) = (folder(), folder());

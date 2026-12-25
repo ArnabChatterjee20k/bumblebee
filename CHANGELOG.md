@@ -6,6 +6,8 @@
 
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
+- After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
+  download, which may only be paused. Ctrl-C stops bumblebee.
 
 ## 1.0.0
 

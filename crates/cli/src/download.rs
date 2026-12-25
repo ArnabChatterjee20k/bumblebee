@@ -3,18 +3,22 @@
 use std::io::{self, ErrorKind, Read};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::mpsc;
+use tokio::time::sleep;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::network::TakesItsTime;
 
 const BLOCK: u64 = 1024 * 1024;
+/// How often to say that the next block is still being read.
+const STILL_READING: Duration = Duration::from_millis(500);
 /// Characters RFC 8187 allows as they are.
 const PLAIN: AsciiSet = NON_ALPHANUMERIC
     .remove(b'-')
@@ -62,6 +66,10 @@ impl Download {
                 last.into_iter().for_each(|last| sent(Sent::Taken(last)));
             }
         };
+        let reading = {
+            let sent = sent.clone();
+            move || sent(Sent::Nothing)
+        };
         let end = start + length;
         let on_its_way = move |bytes: Range<u64>| match bytes.end == end {
             true => {
@@ -80,7 +88,7 @@ impl Download {
                 (header::ETAG, etag),
                 (header::CACHE_CONTROL, "private, no-cache".to_string()),
             ],
-            stream(open(start)?, start, length, on_its_way),
+            stream(open(start)?, start, length, reading, on_its_way),
         )
             .into_response();
         response
@@ -100,6 +108,9 @@ impl Download {
 /// A piece of a download. The end of an answer stays with the system for a while, so all of a file
 /// is not said too early.
 pub enum Sent {
+    /// The browser waits for this computer. The start of a large file in a zip takes long, because
+    /// its checksum comes first.
+    Nothing,
     /// The end of an answer, when it goes out.
     OnItsWay(Range<u64>),
     /// Anything before, and the end when the browser has it.
@@ -159,18 +170,26 @@ fn stream(
     mut reader: impl Read + Send + 'static,
     mut start: u64,
     mut left: u64,
+    reading: impl Fn() + Send + 'static,
     sent: impl Fn(Range<u64>) + Send + 'static,
 ) -> Body {
     let (sender, blocks) = mpsc::channel(2);
     tokio::spawn(async move {
         while left > 0 {
             let want = left.min(BLOCK);
-            let read = tokio::task::spawn_blocking(move || {
+            let mut read = tokio::task::spawn_blocking(move || {
                 let mut block = Vec::with_capacity(want as usize);
                 let result = (&mut reader).take(want).read_to_end(&mut block);
                 (reader, result.map(|_| Bytes::from(block)))
             });
-            let Ok((back, block)) = read.await else {
+            let read = loop {
+                tokio::select! {
+                    read = &mut read => break read,
+                    () = sender.closed() => return,
+                    () = sleep(STILL_READING) => reading(),
+                }
+            };
+            let Ok((back, block)) = read else {
                 return;
             };
             reader = back;
@@ -206,7 +225,9 @@ pub struct Coverage {
 
 impl Coverage {
     pub fn add(&mut self, sent: Sent) {
-        let (Sent::OnItsWay(new) | Sent::Taken(new)) = &sent;
+        let (Sent::OnItsWay(new) | Sent::Taken(new)) = &sent else {
+            return;
+        };
         // A connection that breaks doesn't tell how much of its end arrived. The browser does, by
         // going on from there.
         let broken = self
@@ -217,7 +238,7 @@ impl Coverage {
         arrived.into_iter().for_each(|part| self.take(part));
         match sent {
             Sent::OnItsWay(end) if !self.on_their_way.contains(&end) => self.on_their_way.push(end),
-            Sent::OnItsWay(_) => {}
+            Sent::OnItsWay(_) | Sent::Nothing => {}
             Sent::Taken(part) => self.take(part),
         }
     }
@@ -286,6 +307,38 @@ mod tests {
         assert!(!parts.is_all_of(10));
         parts.add(Sent::Taken(9..10));
         assert!(parts.is_all_of(10));
+    }
+
+    struct SlowDisk;
+
+    impl Read for SlowDisk {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(STILL_READING * 3);
+            buffer.fill(1);
+            Ok(buffer.len())
+        }
+    }
+
+    #[tokio::test]
+    async fn it_says_that_the_browser_waits_for_this_computer() {
+        let download = Download {
+            name: "film".into(),
+            content_type: "video/mp4".into(),
+            size: 10,
+            etag: "film".into(),
+        };
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let hear = said.clone();
+        let answer = download.respond(
+            &HeaderMap::new(),
+            |_| Ok(SlowDisk),
+            move |sent| hear.lock().unwrap().push(matches!(sent, Sent::Nothing)),
+        );
+        let body = axum::body::to_bytes(answer.unwrap().into_body(), 10).await;
+        assert_eq!(body.unwrap().len(), 10);
+        let said = said.lock().unwrap();
+        assert!(said.len() > 1 && said[0], "{said:?}");
+        assert!(!said[said.len() - 1], "{said:?}");
     }
 
     #[test]
