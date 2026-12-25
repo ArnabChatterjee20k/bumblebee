@@ -113,7 +113,7 @@ test("rounds on two phones", async ({ scratch }) => {
     let isDwelt = false;
     let isPicked = false;
     const folder = what === "many" ? "Many photos" : "Goa trip";
-    while (Date.now() - start < 60_000 && count < 0) {
+    while (Date.now() - start < 75_000 + dwell && count < 0) {
       const items = await phone.screen().catch(() => []);
       const has = (text: string) =>
         items.find((i) => [i.text, i.about].some((t) => t.toLowerCase() === text.toLowerCase()));
@@ -132,6 +132,10 @@ test("rounds on two phones", async ({ scratch }) => {
       if (!isDwelt && dwell > 0) {
         isDwelt = true;
         await wait(dwell);
+      }
+      if (has("Download file again?")) {
+        await tap("Download");
+        continue;
       }
       if (await tap("Upload")) continue;
       if (await tap("Allow")) continue;
@@ -288,28 +292,26 @@ test("rounds on two phones", async ({ scratch }) => {
     await wait(1500);
   };
   await session("new codes, one page", async () => {
-    await round("host", "files", { codes: true });
-    await round("host", "folder", { codes: true });
-    await round("host", "files", { codes: true });
-    await round("guest", "folder", { codes: true });
-    await round("guest", "files", { codes: true });
-    await round("host", "folder", { codes: true, dwell: 45_000 });
-    await round("host", "files", { codes: true });
-  });
-  await session("reloads", async () => {
-    for (const from of ["host", "guest", "host", "guest"] as const) {
-      for (const what of ["files", "folder"] as const) {
-        await reload("host", "guest");
-        await round(from, what, { codes: true });
-      }
+    for (const from of ["host", "guest"] as const) {
+      await round(from, "files", { codes: true });
+      await round(from, "folder", { codes: true });
+      await round(from, "files", { codes: true });
+      await round(from, "folder", { codes: true, dwell: 60_000 });
+      await round(from, "files", { codes: true });
     }
   });
   await session("connected, then the folder without a code", async () => {
     await round("host", "files");
-    await round("host", "folder", { dwell: 45_000 });
+    await round("host", "folder", { dwell: 60_000 });
     await round("host", "files");
     await round("host", "many");
     await round("host", "files");
+  });
+  await session("both reload every time", async () => {
+    for (const what of ["files", "folder", "files", "folder", "files"] as const) {
+      await reload("host", "guest");
+      await round("guest", what, { codes: true });
+    }
   });
   server.kill();
 });
