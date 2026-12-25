@@ -22,6 +22,7 @@ export abstract class Session {
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
   checkNumber: string | null = null;
+  protected unreached = false;
   private readonly speed = new SpeedMeter();
 
   constructor(
@@ -63,6 +64,7 @@ export abstract class Session {
       checkNumber: this.checkNumber,
       numberMissing: this.numberMissing,
       message: this.message,
+      unreached: this.unreached,
       savedTo: this.savedTo,
     };
   }

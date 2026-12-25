@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
 import { ConnectionDetails } from "../connection-details";
+import { ConnectionHints } from "../connection-hints";
 import { isHandheld } from "../device-name";
 import { WHY_CAMERA } from "../direct/own-address";
 import type { Connecting, Purpose } from "../home";
@@ -321,6 +322,7 @@ export function Connect(props: {
             <details class="not-yet">
               <summary>Scanned, but nothing happens?</summary>
               <p>{step.late} Then start again there with a new code.</p>
+              <ConnectionHints problem={step.late} />
             </details>
           )}
           <CodeImage code={step.code} />
@@ -366,6 +368,7 @@ export function Connect(props: {
           >
             {props.begins ? "Start again with a new code" : "Scan again"}
           </button>
+          <ConnectionHints problem={step.message} />
           <ConnectionDetails />
         </>
       )}
