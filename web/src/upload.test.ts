@@ -140,6 +140,16 @@ test("after a lost connection only what is missing is sent again", async () => {
   expect(server.requests.flat().sort()).toEqual(["0:0", "0:1", "0:2"]);
 });
 
+test("a file that got longer is not cut off", async () => {
+  const log = file("log.txt", 10);
+  const { server, upload } = setup([log]);
+  Object.defineProperty(log.file, "size", { value: 30 });
+  await upload.start();
+  expect(upload.status).toBe("failed");
+  expect(upload.message).toMatch(/“log.txt” was changed/);
+  expect(server.received.size).toBe(0);
+});
+
 test("damaged data is sent again at once, but not forever", async () => {
   const damaged = () => new ApiError(422, "checksum_mismatch", "damaged");
   const once = setup([file("a", 10)]);

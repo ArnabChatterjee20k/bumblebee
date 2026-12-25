@@ -55,8 +55,6 @@ const TOO_MANY =
   "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don’t expect. Sending through a computer still works.";
 const UNREADABLE =
   "This browser can’t read what this page has stored here, perhaps because the disk is full. Free some space. Until then, no files can be sent directly to or from this device.";
-const unclearFrom = (name: string) =>
-  `${name} tried to send something that this page can’t take. Reload the page on both devices, then send it again. If that doesn’t help, send the files as a zip.`;
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 /** Time for a device to say that it knows a key. */
@@ -104,8 +102,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly keptMark: KeptMark;
   private lost: Kept = { pin: false, paired: false };
   private isUnreadable = false;
-  /** Whose offer could not be shown, because something in it can't be right. */
-  private unclear: { name: string } | null = null;
+  private refusedFrom: string | null = null;
+  private refusedAt = Number.NEGATIVE_INFINITY;
   private stored: StoredFiles[] = [];
   private readAgain: ReturnType<typeof setTimeout> | undefined;
   private rooms: string[] = [];
@@ -149,6 +147,7 @@ export class DirectMode extends Observable implements Direct {
       ),
       warning: this.warning,
       stored: this.stored.filter(({ id }) => !this.transfer(id)),
+      refusedFrom: this.refusedFrom,
       lost: lostText(this.lost),
     };
   }
@@ -193,6 +192,11 @@ export class DirectMode extends Observable implements Direct {
     await saved(this.store.setSetting("pin", pin));
     this.keptMark.set({ pin: pin !== null });
     await this.lookForLoss();
+  }
+
+  confirmRefused(): void {
+    this.refusedFrom = null;
+    this.changed();
   }
 
   confirmLost(): void {
@@ -596,7 +600,7 @@ export class DirectMode extends Observable implements Direct {
       known?.key ?? null,
       () => this.transferChanged(),
     );
-    this.unclear = null;
+    this.refusedFrom = null;
     this.show(receiving);
     if (attempt) this.tryGuard.forgive(attempt);
     receiving.ask(control).then(() => {
@@ -608,13 +612,11 @@ export class DirectMode extends Observable implements Direct {
   private refuse({ name }: IntroducedPeer, control: ControlStream): void {
     control.send({ type: "cancel", reason: "unclear" });
     control.close();
-    const unclear = { name };
-    this.unclear = unclear;
+    // Any device can do this, under any name. So it can't bring the message up again and again.
+    if (Date.now() - this.refusedAt < FORGET_AFTER) return;
+    this.refusedAt = Date.now();
+    this.refusedFrom = name;
     this.changed();
-    setTimeout(() => {
-      if (this.unclear === unclear) this.unclear = null;
-      this.changed();
-    }, FORGET_AFTER);
   }
 
   /**
@@ -791,8 +793,7 @@ export class DirectMode extends Observable implements Direct {
   private get warning(): string | null {
     if (this.isUnreadable) return UNREADABLE;
     if (this.takesNoMore) return TOO_MANY;
-    if (this.tryGuard.isSuspicious) return VANISHING;
-    return this.unclear && unclearFrom(this.unclear.name);
+    return this.tryGuard.isSuspicious ? VANISHING : null;
   }
 
   private peer(id: string): IntroducedPeer | undefined {

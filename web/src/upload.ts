@@ -315,7 +315,9 @@ export class Upload extends Observable {
     } catch {
       throw new UnreadableFile(source.path);
     }
-    if (data.length !== length) throw new UnreadableFile(source.path);
+    // Longer now: only its beginning would arrive, and look like all of it.
+    if (data.length !== length || source.file.size !== this.sizes[file])
+      throw new UnreadableFile(source.path);
     return encodeFrame(file, chunk, data);
   }
 

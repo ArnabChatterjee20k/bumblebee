@@ -12,6 +12,12 @@ interface Reading {
   frame: Promise<Uint8Array>;
 }
 
+interface Outgoing {
+  file: File;
+  /** As it was offered. */
+  size: number;
+}
+
 /** Streams the missing chunks over one link. */
 export class ChunkSender {
   private readonly missing: Iterator<[number, number], undefined>;
@@ -26,8 +32,7 @@ export class ChunkSender {
 
   constructor(
     private readonly link: Link,
-    /** With the size that was offered. */
-    private readonly files: { file: File; size: number }[],
+    private readonly files: Outgoing[],
     missing: Missing,
   ) {
     this.missing = positions(missing);
@@ -66,7 +71,7 @@ export class ChunkSender {
   }
 
   resend(file: number, chunk: number): void {
-    const length = chunkLength(this.files[file]?.size ?? 0, chunk);
+    const length = this.lengthOf(file, chunk);
     if (length === 0) throw new ProtocolError();
     this.sent -= length;
     this.resends.push([file, chunk]);
@@ -83,16 +88,18 @@ export class ChunkSender {
     this.wake();
   }
 
+  private lengthOf(file: number, chunk: number): number {
+    return chunkLength(this.files[file]?.size ?? 0, chunk);
+  }
+
   private readNext(): Reading | null {
     const position = this.resends.shift() ?? this.missing.next().value;
     if (!position) return null;
     const [index, chunk] = position;
-    const { file, size } = this.files[index] as { file: File; size: number };
-    const length = chunkLength(size, chunk);
-    const frame = readFrame(file, index, chunk, length);
+    const frame = readFrame(this.files[index] as Outgoing, index, chunk);
     // The error shows up again when this frame's turn comes.
     frame.catch(() => {});
-    return { length, frame };
+    return { length: this.lengthOf(index, chunk), frame };
   }
 
   /** Joins small frames and cuts big ones into full messages. */
@@ -123,12 +130,12 @@ export class ChunkSender {
 }
 
 async function readFrame(
-  file: File,
+  { file, size }: Outgoing,
   index: number,
   chunk: number,
-  length: number,
 ): Promise<Uint8Array> {
   const start = chunk * CHUNK_SIZE;
+  const length = chunkLength(size, chunk);
   const gone = () =>
     new Error(`“${file.name}” can no longer be read. Choose it again to continue.`);
   let data: ArrayBuffer;
@@ -137,7 +144,8 @@ async function readFrame(
   } catch {
     throw gone();
   }
-  if (data.byteLength !== length) throw gone();
+  // Longer now: only its beginning would arrive, and look like all of it.
+  if (data.byteLength !== length || file.size !== size) throw gone();
   return encodeFrame(index, chunk, new Uint8Array(data));
 }
 

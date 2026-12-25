@@ -246,7 +246,7 @@ A page of an earlier version sends no `reconnect` in its offer. Then the receive
 
 A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and after the proofs sends its offer followed by `cancel`. A receiver that knew already answers with `cancel`.
 
-`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), `"tries"`, see the check number below, or `"unclear"` when the offer can't be right: `transfer` doesn't fit the files, or a path, size or time is not allowed. Then both pages tell people. A page of an earlier version doesn't send it and ignores it.
+`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), `"tries"`, see the check number below, or `"unclear"` when the offer can't be right: `transfer` doesn't fit the files, or a path, size or time is not allowed. Then both pages tell people, the receiver's at most once in 10 minutes. A page of an earlier version doesn't send it and ignores it.
 
 Both sides show the same 6-digit check number, so people notice others in between. It protects only while both run the real page: whoever delivers the page, or can change it on plain http, can show any number.
 
@@ -266,7 +266,7 @@ Because the sender's part is fixed before it sees the other one, someone in betw
 
 Sizes in an offer are claims. Showing it needs no memory for them, and a transfer has at most 1,000,000 chunks, about 8 TB, so that the list in `accept` stays small. Neither side starts a bigger one.
 
-`modified` is 0 when a device doesn't know when a file was changed. Chrome says "now" then, at every look, so the sender looks at each file only once.
+For a file without a date Chrome says "now", at every look. So the sender looks at each file only once. When such files are chosen again they count as other ones, and are sent from the beginning, because their content may have changed.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.

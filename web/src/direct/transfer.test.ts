@@ -963,14 +963,17 @@ test("a file that disappears on the sender", async () => {
   await reaches(receiving, "cancelled");
 });
 
-test("a file that got shorter since it was offered", async () => {
-  const shorter = file("a", "12345");
-  const sending = await makeSending([shorter]);
-  shorter.file.slice = () => new Blob(["123"]);
+test.each(["123", "12345678"])("a file that is %s by the time it is sent", async (content) => {
+  const changed = file("a", "12345");
+  const sending = await makeSending([changed]);
+  const now = new Blob([content]);
+  Object.defineProperty(changed.file, "size", { value: now.size });
+  changed.file.slice = (from, to) => now.slice(from, to);
   const { receiving } = await connect(sending);
   await receiving.accept();
   await reaches(sending, "failed");
   expect(sending.snapshot.message).toMatch(/“a” can no longer be read/);
+  expect(downloads).toEqual([]);
 });
 
 const frame = (index: number, chunk: number, size: number) =>

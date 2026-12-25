@@ -21,14 +21,14 @@ test("a file with a date keeps it", () => {
   });
 });
 
-test("a file without a date is the same one whenever it is looked at or chosen again", () => {
+test("a file without a date stays the same one until it is chosen again", () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 });
   const file = undated();
   const first = detailsOf({ path: "beach.jpg", file });
-  expect(first.modified).toBe(0);
   vi.advanceTimersByTime(5000);
   expect(detailsOf({ path: "beach.jpg", file })).toEqual(first);
-  expect(detailsOf({ path: "beach.jpg", file: undated() })).toEqual(first);
+  // It may have other content now.
+  expect(detailsOf({ path: "beach.jpg", file: undated() })).not.toEqual(first);
 });
 
 test("a file is only read once", () => {

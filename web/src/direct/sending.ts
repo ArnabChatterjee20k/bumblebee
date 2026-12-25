@@ -275,7 +275,7 @@ const explain: Record<Reason, (name: string) => string> = {
   tries: (name) =>
     `${name} takes no new files right now, because too many offers are waiting there or disappeared unanswered. The page there says more.`,
   unclear: (name) =>
-    `${name} can’t take these files, because something about them is unclear. Reload the page on both devices, then send them again. If that doesn’t help, send them as a zip.`,
+    `${name} can’t take these files, because something about them is unclear. Send them as a zip. If that doesn’t help, reload the page on both devices once nothing else is being sent.`,
 };
 
 const notKnown = (name: string) =>

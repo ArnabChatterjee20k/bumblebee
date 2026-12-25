@@ -243,6 +243,7 @@ export function Home(props: {
           {direct.state.warning}
         </p>
       )}
+      <RefusedOffer direct={direct} class="banner" />
       {direct.state.lost && (
         <p class="banner" role="alert">
           {direct.state.lost}{" "}
@@ -380,10 +381,8 @@ export function Home(props: {
               onClose: close,
             })}
           {/* The banner is behind this window. */}
-          {(open.is === "receive" || open.is === "again") && direct.state.warning && (
-            <p class="error" role="alert">
-              {direct.state.warning}
-            </p>
+          {(open.is === "receive" || open.is === "again") && (
+            <RefusedOffer direct={direct} class="notice" />
           )}
           {(open.is === "receive" || open.is === "again") && asking[0] && (
             <p class="untrusted also-waiting" role="status">
@@ -420,6 +419,21 @@ export function Home(props: {
         />
       )}
     </>
+  );
+}
+
+function RefusedOffer({ direct, ...props }: { direct: Direct; class: string }) {
+  const { refusedFrom, transfers } = direct.state;
+  if (refusedFrom === null) return null;
+  return (
+    <p {...props} role="alert">
+      <strong class="untrusted">{refusedFrom}</strong> tried to send something that this page can’t
+      take. Ask for the files as a zip.
+      {!transfers.some(directActive) && " If that doesn’t help, reload the page on both devices."}{" "}
+      <button type="button" class="button" onClick={() => direct.confirmRefused()}>
+        Got it
+      </button>
+    </p>
   );
 }
 
