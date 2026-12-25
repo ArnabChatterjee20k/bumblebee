@@ -376,64 +376,106 @@ test("rounds on two phones", async ({ scratch }) => {
       screenOf(page).catch(String),
       wait(4000).then(() => "no answer, the page is stopped"),
     ]);
-  /** The receiver has another app in front, or its screen off, while the sender chooses. */
-  const receiverAway = async (what: What, how: "home" | "screen off", seconds: number) => {
-    const title = `${++number} host sends ${what}, receiver ${how} ${seconds} s before`;
+  const PICKING = 27_000;
+  const settle = async (
+    page: Page,
+    title: string,
+    who: string,
+    start: number,
+    last: { text: string },
+  ) => {
+    const now = (await short(page)).slice(0, 420);
+    if (now.replace(/\d+/g, "") !== last.text.replace(/\d+/g, "")) {
+      say(`${title}, ${who} after ${Math.round((Date.now() - start) / 1000)} s`, now);
+    }
+    last.text = now;
+  };
+  const leave = async (how: "app" | "screen off") => {
+    await guest.shell(
+      how === "app" ? "am start -a android.settings.SETTINGS" : "input keyevent KEYCODE_SLEEP",
+    );
+  };
+  /** The receiver has another app in front, or its screen off, from about so long before the files are chosen. */
+  const receiverAway = async (what: What, how: "app" | "screen off", seconds: number) => {
+    const title = `${++number} host sends ${what}, receiver ${how} ${seconds} s`;
     const sender = host.device.page;
     const receiver = guest.device.page;
+    let left = 0;
+    let isArrived = false;
+    let isCode = false;
     try {
       const before = await receiver.getByText(/^Arrived/).count();
-      await guest.shell(
-        how === "home" ? "input keyevent KEYCODE_HOME" : "input keyevent KEYCODE_SLEEP",
-      );
-      await wait(seconds * 1000);
+      const go = async () => {
+        await leave(how);
+        left = Date.now();
+      };
+      const late = PICKING - seconds * 1000;
+      if (late > 0) void wait(late).then(go);
+      else await go().then(() => wait(-late));
       await pick("host", what);
       const start = Date.now();
-      let last = "";
-      while (Date.now() - start < 45_000) {
-        const now = (await short(sender)).slice(0, 420);
-        const isNew = now.replace(/\d+/g, "") !== last.replace(/\d+/g, "");
-        if (isNew) say(`${title}, sender after ${Math.round((Date.now() - start) / 1000)} s`, now);
-        last = now;
+      say(
+        `${title}, away when chosen`,
+        left ? `${Math.round((start - left) / 1000)} s` : "not yet",
+      );
+      const last = { text: "" };
+      while (Date.now() - start < 40_000) {
+        await settle(sender, title, "sender", start, last);
         await wait(1000);
       }
-      const link = await sender.locator(".code-link").count();
-      say(`RESULT ${title}`, `code by itself: ${link > 0}`);
+      isCode = (await sender.locator(".code-link").count()) > 0;
       say(`${title}, receiver away`, (await short(receiver)).slice(0, 300));
       await guest.shell("input keyevent KEYCODE_WAKEUP");
       await guest.shell("wm dismiss-keyguard");
       await guest.shell(
         "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.android.chrome",
       );
-      await wait(5000);
-      say(`${title}, receiver back`, (await short(receiver)).slice(0, 400));
-      say(`${title}, sender then`, (await short(sender)).slice(0, 400));
-      if (link > 0) {
-        await withCodes(sender, receiver);
-        await receiver
-          .getByRole("button", { name: "Accept", exact: true })
-          .first()
-          .click({ timeout: 45_000 });
+      const back = Date.now();
+      const seen = { text: "" };
+      const accept = receiver.getByRole("button", { name: "Accept", exact: true });
+      while (Date.now() - back < 15_000) {
+        await settle(receiver, title, "back, receiver", back, seen);
+        await settle(sender, title, "back, sender", back, last);
+        if (
+          await accept
+            .first()
+            .isVisible()
+            .catch(() => false)
+        )
+          break;
+        await wait(1000);
       }
+      if (!(await accept.first().isVisible())) {
+        const again = sender.getByRole("button", { name: "Connect again" }).first();
+        const code = sender.locator(".code-link");
+        if ((await code.count()) === 0 && (await again.isVisible())) await again.click();
+        await wait(1500);
+        say(`${title}, way on`, (await short(sender)).slice(0, 420));
+        if (await sender.getByRole("heading", { name: "Who gets it?" }).isVisible()) {
+          await sender.getByRole("button", { name: "Another device" }).click();
+        }
+        await withCodes(sender, receiver);
+      }
+      await accept.first().click({ timeout: 45_000 });
       await expect
         .poll(() => receiver.getByText(/^Arrived/).count(), { timeout: 60_000 })
         .toBeGreaterThan(before);
-      say(`RESULT ${title}`, "ARRIVED");
+      isArrived = true;
     } catch (error) {
-      say(`RESULT ${title}`, `NOT ARRIVED ${String(error).slice(0, 200)}`);
+      say(`${title} error`, String(error).slice(0, 200));
       say(`${title}, sender at the end`, (await short(sender)).slice(0, 500));
+      say(`${title}, receiver at the end`, (await short(receiver)).slice(0, 500));
       await guest.shell("input keyevent KEYCODE_WAKEUP").catch(() => {});
     }
+    say(`RESULT ${title}`, `${isArrived ? "ARRIVED" : "NOT ARRIVED"}, code by itself: ${isCode}`);
   };
-  for (const [how, seconds] of [
-    ["home", 0],
-    ["home", 70],
-    ["screen off", 70],
-  ] as const) {
-    await session(`receiver ${how} ${seconds}`, async () => {
-      await round("host", "files");
-      await receiverAway("folder", how, seconds);
-    });
+  for (const how of ["app", "screen off"] as const) {
+    for (const seconds of [10, 30, 120]) {
+      await session(`receiver ${how} ${seconds}`, async () => {
+        await round("host", "files");
+        await receiverAway("folder", how, seconds);
+      });
+    }
   }
   server.kill();
 });
