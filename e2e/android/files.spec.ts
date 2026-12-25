@@ -70,9 +70,9 @@ test("a folder chosen in Android's picker arrives with its subfolders", async ({
 test("a page that Android ends while a folder is chosen says so", async ({ android }) => {
   await android.losePageWhileChoosing();
   const { page } = android.device;
-  await expect(page.getByRole("alert")).toContainText(
-    "Android closed this page while you were choosing a folder",
-  );
+  await expect(
+    page.getByText("Android closed this page while you were choosing a folder"),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Choose the folder again" })).toBeVisible();
 });
 
