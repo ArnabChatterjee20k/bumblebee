@@ -1,4 +1,5 @@
 import { fileListHash } from "../chunk";
+import { detailsOf } from "../file-details";
 import { Observable } from "../observable";
 import { agreeOnNumber } from "./check-number";
 import { ChosenDevice } from "./chosen-device";
@@ -12,7 +13,13 @@ import {
 } from "./introducer";
 import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
-import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
+import {
+  insistPossibleSize,
+  MAX_FILES,
+  type Offer,
+  OfferError,
+  type ReconnectKey,
+} from "./messages";
 import { type CameraQuestion, isAddressHidden, NO_ADDRESS, SilentError } from "./own-address";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
@@ -101,6 +108,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly keptMark: KeptMark;
   private lost: Kept = { pin: false, paired: false };
   private isUnreadable = false;
+  private refusedFrom: string | null = null;
+  private refusedAt = Number.NEGATIVE_INFINITY;
   private stored: StoredFiles[] = [];
   private readAgain: ReturnType<typeof setTimeout> | undefined;
   private rooms: string[] = [];
@@ -144,6 +153,7 @@ export class DirectMode extends Observable implements Direct {
       ),
       warning: this.warning,
       stored: this.stored.filter(({ id }) => !this.transfer(id)),
+      refusedFrom: this.refusedFrom,
       lost: lostText(this.lost),
     };
   }
@@ -151,8 +161,10 @@ export class DirectMode extends Observable implements Direct {
   start(): void {
     if (this.look !== undefined) return;
     this.look = setInterval(() => this.lookForLost(), LOOK_EVERY);
-    this.tabs = new Tabs((owner) =>
-      this.transfers.some((t) => t instanceof Receiving && t.owner === owner && !t.ended),
+    this.tabs = new Tabs(
+      (owner) =>
+        this.transfers.some((t) => t instanceof Receiving && t.owner === owner && !t.ended),
+      (id) => this.receiving(id)?.leaveToOtherTab(),
     );
     addEventListener("online", this.onWake);
     addEventListener("pagehide", this.onPageHide);
@@ -188,6 +200,11 @@ export class DirectMode extends Observable implements Direct {
     await saved(this.store.setSetting("pin", pin));
     this.keptMark.set({ pin: pin !== null });
     await this.lookForLoss();
+  }
+
+  confirmRefused(): void {
+    this.refusedFrom = null;
+    this.changed();
   }
 
   confirmLost(): void {
@@ -248,23 +265,21 @@ export class DirectMode extends Observable implements Direct {
         `Send at most ${MAX_FILES.toLocaleString()} files at once. A zip of them works too.`,
       );
     }
-    const metas = files.map(({ path, file }) => ({
-      path,
-      size: file.size,
-      modified: file.lastModified,
-    }));
+    const metas = files.map(detailsOf);
     insistPossibleSize(metas);
     // Before waiting for anything: it may leave meanwhile, and another one must not pass for it.
     const chosen = this.choose(peer);
     try {
       const transfer = await fileListHash(metas);
+      const ownId = await this.deviceId();
+      // Nothing to wait for from here on, or two sends of the same files would not see each other.
       this.replaceEarlier((earlier) => isSame(earlier, transfer, peer));
       const sending = new Sending(
         randomId(),
         { id: peer.id, name: peer.name },
         files,
         transfer,
-        await this.deviceId(),
+        ownId,
         this.store,
         () => this.transferChanged(),
       );
@@ -278,6 +293,7 @@ export class DirectMode extends Observable implements Direct {
 
   async accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void> {
     await this.receiving(id)?.accept(folder);
+    this.tabs?.tellTaken(id);
   }
 
   decline(id: string): void {
@@ -543,7 +559,8 @@ export class DirectMode extends Observable implements Direct {
       if (error instanceof StorageError) {
         control?.send({ type: "cancel", reason: "storage" });
         control?.close();
-      } else connection?.drop(); // a stranger that does not follow the rules gets no attention
+      } else if (error instanceof OfferError && control) this.refuse(peer, control);
+      else connection?.drop(); // a stranger that does not follow the rules gets no attention
     } finally {
       const left = (this.arriving.get(peer.id) ?? 1) - 1;
       if (left > 0) this.arriving.set(peer.id, left);
@@ -559,7 +576,7 @@ export class DirectMode extends Observable implements Direct {
   ): Promise<void> {
     // The name of the transfer must fit its files, or stored chunks could be mixed up.
     if (offer.transfer !== (await fileListHash(offer.files))) {
-      control.close();
+      this.refuse(peer, control);
       return;
     }
     const { proof } = offer; // on a connection that came back only from an earlier version
@@ -609,11 +626,23 @@ export class DirectMode extends Observable implements Direct {
       known?.key ?? null,
       () => this.transferChanged(),
     );
+    this.refusedFrom = null;
     this.show(receiving);
     if (attempt) this.tryGuard.forgive(attempt);
     receiving.ask(control).then(() => {
       if (!cameBack && !receiving.accepted && receiving.status !== "declined") this.countTry();
     });
+  }
+
+  /** Tells both people, because otherwise both would wait. */
+  private refuse({ name }: IntroducedPeer, control: ControlStream): void {
+    control.send({ type: "cancel", reason: "unclear" });
+    control.close();
+    // Any device can do this, under any name. So it can't bring the message up again and again.
+    if (Date.now() - this.refusedAt < FORGET_AFTER) return;
+    this.refusedAt = Date.now();
+    this.refusedFrom = name;
+    this.changed();
   }
 
   /**

@@ -126,6 +126,11 @@ export class Receiving extends Session {
     this.background(this.begin(this.control));
   }
 
+  /** The same files were accepted there. */
+  leaveToOtherTab(): void {
+    if (this.stage === "reconnecting") this.end("failed", "This goes on in another tab.");
+  }
+
   decline(): void {
     if (this.stage !== "waiting") return;
     this.control?.send({ type: "decline" });

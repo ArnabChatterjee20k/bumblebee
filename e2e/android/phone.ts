@@ -160,7 +160,15 @@ export class AndroidPhone {
     await this.device.beforeChoosing();
     await this.device.page.getByRole("button", { name: "Choose files", exact: true }).click();
     // Chrome asks for the camera first, because one could also take a photo now (#152).
-    await this.tap("Don’t allow");
+    // The question slides in, and a tap can come too early.
+    await this.find("Don’t allow");
+    await expect(async () => {
+      const no = (await this.screen()).find(({ text }) => text === "Don’t allow");
+      if (!no) return;
+      await this.shell(`input tap ${no.x} ${no.y}`);
+      await wait(1000);
+      expect(await this.readScreen()).not.toContain("Don’t allow");
+    }).toPass({ timeout: 90_000 });
     const [first = "", ...others] = names;
     // The list of places slides in, and a tap can come too early.
     await expect(async () => {
@@ -186,6 +194,27 @@ export class AndroidPhone {
     // Chrome asks once more: “Upload 4 files to this site?”
     await this.tap("Upload");
     await this.device.finishChoosing();
+  }
+
+  /** Opens Android's window for folders, ends the page behind it as when memory is short, and comes back. */
+  async losePageWhileChoosing(): Promise<void> {
+    const { name, page } = this.device;
+    await page.getByRole("button", { name: "Choose folder", exact: true }).click();
+    await this.find("Pictures");
+    await this.disconnect();
+    const processes = await this.shell("ps -A -o PID,NAME");
+    const pages = [...processes.matchAll(/(\d+) com\.android\.chrome:sandboxed\S*/g)];
+    expect(pages, `the page among\n${processes}`).not.toEqual([]);
+    // One may be gone already.
+    for (const [, id] of pages) await this.shell(`su 0 kill -9 ${id} || true`);
+    await wait(1000);
+    await this.shell("input keyevent KEYCODE_BACK");
+    await wait(2000);
+    // Chrome loads the page again by itself, or offers it.
+    const reload = (await this.screen()).find(({ text }) => /^reload$/i.test(text));
+    console.log(`After the end of the page: ${reload ? "Chrome offers Reload" : "no question"}`);
+    if (reload) await this.shell(`input tap ${reload.x} ${reload.y}`);
+    this.current = new Device(await this.connect(), name);
   }
 
   /** SHA-256 of a file on the phone, once it is there under its own name. */

@@ -97,6 +97,7 @@ test("another computer opens next to this page, and gets this device's name", as
   await tab.close();
 
   const settings = await phone.openSettings();
+  await expect(settings.getByText(/^Version \d+\.\d+\.\d+/)).toBeVisible();
   await settings.getByLabel("This device’s name").fill("Red phone");
   await settings.getByRole("button", { name: "Save" }).click();
   await expect(settings.getByText("Saved", { exact: true })).toBeVisible();

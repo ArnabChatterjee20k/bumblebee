@@ -5,6 +5,7 @@ import { createDirect } from "../direct";
 import { directActive } from "../direct-transfers";
 import { Home } from "../home";
 import { useChanges } from "../observable";
+import { pageVersion } from "../page-version";
 import {
   awaitHandedOver,
   forgetOldCode,
@@ -13,10 +14,12 @@ import {
   isAnswer,
   isTransferElsewhere,
   leave,
+  noteTransfer,
   takeCode,
 } from "./code-link";
 import { Connect } from "./connect";
 import { HandIntroducer } from "./hand-introducer";
+import { NewVersion } from "./new-version";
 
 const RELEASES = "https://github.com/ArnabChatterjee20k/bumblebee/releases";
 
@@ -38,6 +41,8 @@ function viewFor(code: string | null): View {
   if (code === null) return { is: "main", opened: null };
   return { is: isAnswer(code) ? "passing on" : "deciding", opened: { code } };
 }
+
+const NOTE_EVERY = 60_000;
 
 /** The page without a server: people connect two devices with two codes. */
 export function App() {
@@ -114,7 +119,15 @@ function Main(props: {
     return () => direct.stop();
   }, []);
   const { transfers } = direct.state;
+  const version = pageVersion();
   const hasTransfer = transfers.some(directActive);
+  const isCutOff = transfers.every((one) => !directActive(one) || one.status === "reconnecting");
+  useEffect(() => {
+    if (isCutOff) return;
+    noteTransfer();
+    const timer = setInterval(noteTransfer, NOTE_EVERY);
+    return () => clearInterval(timer);
+  }, [isCutOff]);
   useEffect(() => {
     if (!hasTransfer) return;
     const release = holdTransfer();
@@ -146,6 +159,7 @@ function Main(props: {
         session={null}
         direct={direct}
         name={name}
+        version={version && `of ${version}`}
         onRename={async (changed) => {
           saveName(changed);
           direct.setName(changed);
@@ -173,6 +187,8 @@ function Main(props: {
           },
         }}
       />
+      {/* A reload would end these. */}
+      {transfers.length === 0 && direct.state.peers.length === 0 && <NewVersion />}
       <About />
     </>
   );
@@ -217,14 +233,17 @@ function OtherTab({ code, onHere }: { code: string; onHere: () => void }) {
     <Splash>
       <div class="splash-text pass-on">
         <p role="status">
-          bumblebee is open in another tab here, with a transfer that isn’t finished. Go back to
-          that tab and tap Connect there, so that it goes on.
+          bumblebee is open in another tab here, with a transfer that isn’t finished. To go on with
+          it by itself, go back to that tab and tap Connect there.
           {!isTaken && " Keep this tab open until then."}
         </p>
-        <button type="button" class="button" onClick={onHere}>
-          Connect here instead
+        <button type="button" class="button primary" onClick={onHere}>
+          Connect here
         </button>
-        <p class="hint">Then the transfer in the other tab doesn’t go on by itself.</p>
+        <p class="hint">
+          For other files, or when you can’t find that tab. What has arrived there is not lost: when
+          the same files are sent again, you accept them here, and only the rest is sent.
+        </p>
       </div>
     </Splash>
   );

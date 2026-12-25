@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
 import { ChooseComputer } from "./choose-computer";
 import { ChooseRecipient, describeFiles } from "./choose-recipient";
+import { ClosedWhileChoosing } from "./closed-while-choosing";
 import { onComputer } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import {
@@ -16,6 +17,7 @@ import { goneText } from "./gone";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
 import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
+import { forgetInterruptedChoice, interruptedChoice, noteConnected } from "./interrupted-choice";
 import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
@@ -86,6 +88,7 @@ export function Home(props: {
   session: Session | null;
   direct: Direct;
   name: string;
+  version: string | null;
   onRename: (name: string) => Promise<void>;
   /** Something to say about the name of this device. */
   nameNote?: ComponentChildren;
@@ -172,6 +175,11 @@ export function Home(props: {
     sendDirectly(peerId, direct.filesOf(id));
     void direct.dismiss(id);
   };
+  const isDeserted = byHand && open?.is === "recipient" && recipients.length === 0;
+  useEffect(() => {
+    if (isDeserted)
+      setOpen((now) => (now && "files" in now ? { ...now, is: "code", why: HAS_LEFT } : now));
+  }, [isDeserted]);
   const sendAgain = (transfer: DirectTransfer) => {
     // One that waits for an answer is connected, and that didn't help.
     if (!transfer.unsent || recipients.length === 0) return askAgain("code", transfer);
@@ -200,10 +208,18 @@ export function Home(props: {
       if (unsent && peer.id === peerId) resend(peerId, id);
     }
   };
+  const [interrupted, setInterrupted] = useState(interruptedChoice);
+  const byHandNames = byHand ? direct.state.peers.map((peer) => peer.name) : [];
+  useEffect(() => noteConnected(byHandNames), [byHandNames.join()]);
+  const forgetInterrupted = () => {
+    forgetInterruptedChoice();
+    setInterrupted(null);
+  };
   const newest = useRef<OutgoingFile[]>(undefined);
   /** `to`: who was named when the person began to choose. Without it, or when it left, the page asks. */
   const chosen = (files: OutgoingFile[], to?: string) => {
     setSendProblem(null);
+    forgetInterrupted();
     const target = to === undefined ? undefined : recipients.find(({ key }) => key === to);
     if (target) return sendTo(target, byHand !== undefined, files);
     newest.current = files;
@@ -211,10 +227,11 @@ export function Home(props: {
       if (newest.current !== files) return;
       // A window that was about getting files is over, and so is its question.
       byHand?.onClose();
-      // The step stays, so a code that someone is scanning is still good.
+      // The step stays, so a code that someone is scanning is still good. These files replace no
+      // earlier ones, which are sent as well.
       setOpen((now) =>
         now && "files" in now
-          ? { ...now, files }
+          ? { ...now, files, insteadOf: undefined }
           : {
               is: isAnyone ? "recipient" : "code",
               files,
@@ -295,6 +312,7 @@ export function Home(props: {
           {direct.state.warning}
         </p>
       )}
+      <RefusedOffer direct={direct} class="banner" />
       {direct.state.lost && (
         <p class="banner" role="alert">
           {direct.state.lost}{" "}
@@ -327,6 +345,14 @@ export function Home(props: {
           </section>
         )}
         <div class="sending">
+          {interrupted && (
+            <ClosedWhileChoosing
+              {...interrupted}
+              onChoose={chosen}
+              onProblem={setSendProblem}
+              onClose={forgetInterrupted}
+            />
+          )}
           <SendPanel
             named={only}
             onSomeoneElse={() => setWantsOther(true)}
@@ -441,6 +467,10 @@ export function Home(props: {
               onConnecting: setConnecting,
               onClose: close,
             })}
+          {/* The banner is behind this window. */}
+          {(open.is === "receive" || open.is === "again") && (
+            <RefusedOffer direct={direct} class="notice" />
+          )}
           {(open.is === "receive" || open.is === "again") && asking[0] && (
             <p class="untrusted also-waiting" role="status">
               {asking[0].text}. It waits until this window is closed.
@@ -476,6 +506,21 @@ export function Home(props: {
         />
       )}
     </>
+  );
+}
+
+function RefusedOffer({ direct, ...props }: { direct: Direct; class: string }) {
+  const { refusedFrom, transfers } = direct.state;
+  if (refusedFrom === null) return null;
+  return (
+    <p {...props} role="alert">
+      <strong class="untrusted">{refusedFrom}</strong> tried to send something that this page can’t
+      take. Ask for the files as a zip.
+      {!transfers.some(directActive) && " If that doesn’t help, reload the page on both devices."}{" "}
+      <button type="button" class="button" onClick={() => direct.confirmRefused()}>
+        Got it
+      </button>
+    </p>
   );
 }
 

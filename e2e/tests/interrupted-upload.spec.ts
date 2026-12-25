@@ -406,6 +406,31 @@ test("files that changed meanwhile are sent as new ones", async ({ phone, saveDi
   expect(await contentsOf(saveDir)).toEqual({ "film.mp4": await hashFile(film) });
 });
 
+test("a file without a date is never mixed with another of the same name and size", async ({
+  phone,
+  saveDir,
+  scratch,
+}) => {
+  // Chrome says "now" when nobody knows when a file was changed.
+  await phone.page.context().addInitScript(() => {
+    Object.defineProperty(File.prototype, "lastModified", { get: () => Date.now() });
+  });
+  await phone.page.reload();
+  const backup = await makeFile(scratch, "backup.db", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(backup);
+  await isHalfWay(stored);
+  await phone.page.reload();
+  await phone.goOnline();
+
+  await makeFile(scratch, "backup.db", PIECES * CHUNK);
+  await phone.chooseAgain(backup, "Choose the same files");
+  const card = phone.transfer("backup.db");
+  await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
+  expect(await contentsOf(saveDir)).toEqual({ "backup.db": await hashFile(backup) });
+});
+
 test("a second tab says that the first one is sending", async ({ phone, server, scratch }) => {
   const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
   const stored = countStored(phone);
