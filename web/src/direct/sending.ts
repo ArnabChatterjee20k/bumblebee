@@ -116,14 +116,16 @@ export class Sending extends Session {
     return true;
   }
 
-  /** While it connects for the first time. Says why until the person has answered. */
+  /** What it waits for while it connects for the first time. */
+  explain(message: string | null): void {
+    if (this.stage === "connecting") this.setStage("connecting", message);
+  }
+
+  /** Says why until the person has answered. */
   askForCamera(): CameraQuestion {
-    const explain = (message: string | null) => {
-      if (this.stage === "connecting") this.setStage("connecting", message);
-    };
-    explain(WHY_CAMERA);
+    this.explain(WHY_CAMERA);
     this.camera = new CameraQuestion();
-    this.camera.answered.then(() => explain(null));
+    this.camera.answered.then(() => this.explain(null));
     return this.camera;
   }
 

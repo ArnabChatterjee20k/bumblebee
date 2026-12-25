@@ -5,6 +5,7 @@ import type { IntroducedPeer, IntroducerHandlers, Introducing } from "../direct/
 import { randomId } from "../direct/random";
 import { isSameSecret } from "../direct/secret";
 import type { HandLink } from "./hand-link";
+import { secretsOfBrowser, shareSecret } from "./known-secrets";
 
 interface Hello {
   type: "hello";
@@ -40,8 +41,8 @@ interface Guest {
 const MAX_GUESTS = 8;
 /** A page that connected but doesn't say who it is. */
 const HELLO_TIMEOUT = 10_000;
-/** A page that is running needs much less. */
-const ANSWER_TIME = 3000;
+/** A page that is running needs much less, unless its phone is busy. */
+const ANSWER_TIME = 5000;
 const MAX_TICKETS = 32;
 const TICKET = /^[0-9a-f]{32}$/;
 const PROOF = /^[0-9a-f]{64}$/;
@@ -134,11 +135,11 @@ export class HandIntroducer implements Introducing {
     if (guest) this.tell(guest.link, { type: "signal", data });
   }
 
-  isThere(id: string, patience = ANSWER_TIME): Promise<boolean> {
+  isThere(id: string): Promise<boolean> {
     const guest = [...this.guests].find(({ peer }) => peer?.id === id);
     if (!guest) return Promise.resolve(false);
     if (!guest.answers) return Promise.resolve(true);
-    guest.question ??= this.ask(guest, patience);
+    guest.question ??= this.ask(guest);
     return guest.question.reply.finally(() => {
       guest.question = null;
     });
@@ -168,19 +169,22 @@ export class HandIntroducer implements Introducing {
    */
   private async introduce(guest: Guest): Promise<void> {
     const { binding } = guest.link;
-    const proofs = await Promise.all([...this.secrets].map((secret) => prove(secret, binding)));
+    // Its own first: with those it keeps the place that this tab has.
+    const own = [...this.secrets].reverse();
+    const secrets = [...new Set([...own, ...(await secretsOfBrowser())])].slice(0, MAX_TICKETS);
+    const proofs = await Promise.all(secrets.map((secret) => prove(secret, binding)));
     guest.isTold = true;
     this.tell(guest.link, this.hello(proofs));
   }
 
   /** The connection of a page that a phone has stopped can stay open for long. */
-  private ask({ link }: Guest, patience: number): Question {
+  private ask({ link }: Guest): Question {
     let heard = () => {};
     const reply = new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         resolve(false);
         link.close();
-      }, patience);
+      }, ANSWER_TIME);
       heard = () => {
         clearTimeout(timer);
         resolve(true);
@@ -200,6 +204,7 @@ export class HandIntroducer implements Introducing {
     if (guest.gaveTicket) return;
     guest.gaveTicket = true;
     this.secrets.add(secret);
+    shareSecret(secret, MAX_TICKETS);
     const [oldest] = this.secrets;
     if (oldest && this.secrets.size > MAX_TICKETS) this.secrets.delete(oldest);
   }
@@ -237,9 +242,12 @@ export class HandIntroducer implements Introducing {
   /** The id that it had, when it proves that it has the secret, or else a new one. */
   private async idOf(link: HandLink, proofs: string[]): Promise<string> {
     if (proofs.length > 0) {
-      for (const [secret, id] of this.given) {
-        const expected = await prove(secret, link.binding);
-        if (proofs.some((proof) => isSameSecret(proof, expected))) return id;
+      const expected: [string, string][] = [];
+      for (const [secret, id] of this.given) expected.push([await prove(secret, link.binding), id]);
+      // A device can have been two, in two tabs. The first proof is for the place it had last.
+      for (const proof of proofs) {
+        const known = expected.find(([right]) => isSameSecret(proof, right));
+        if (known) return known[1];
       }
     }
     const ticket = randomId();

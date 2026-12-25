@@ -187,22 +187,27 @@ The connection has one negotiated data channel, id 0, with JSON text messages of
 
 - `{"type": "hello", "name", "computer": bool, "proofs": ["<64 hex digits>", …]}` first, and again when the name changes, then without proofs.
   `"answers": true` says that the page answers a hello with `"asks": true` at once with one of its own. A page asks before it sends files and when it
-  comes back into view, and closes the connection when nothing at all comes within 3 seconds: phones stop pages that are out of sight, and their
+  comes back into view, and closes the connection when nothing at all comes within 5 seconds: phones stop pages that are out of sight, and their
   connections can look alive for long. Pages that don't say `answers` are not asked.
 - `{"type": "ticket", "ticket": "<32 random hex digits>"}`: the answer to a device that proved nothing. It is a new one, and this is only for it.
 - `{"type": "signal", "data": any}`: the signals of direct mode, below.
 
 A camera app opens a first code in a new tab. When another tab of the browser has a transfer, which it says with the web lock
 `bumblebee.transfer`, the new tab leaves the code for it in `localStorage` in the same way as a second code, because only there the transfer
-goes on by itself. It notes the time in
+goes on by itself. When several tabs have one, all of them ask, each with the name of its transfer. The first one where the person agrees takes the code
+away and notes when it was left there, as `bumblebee.code-used`, and the others stop asking. A tab with a transfer notes the time in
 `localStorage` every minute while a transfer is connected. When that is older than 5 minutes, a new tab ignores the lock and connects by itself.
 
 Each page gives every device a ticket of its own. Both keep a secret made of it: blake3 hex of `<ticket>:returns:<fingerprint of the offer>:<of the answer>`, the
 fingerprints of that connection as decimal bytes with commas. So a ticket that a device passes on to another one makes a different secret there. A device
 that is connected again proves that it has the secret, and only then counts as the same one: it keeps its place, stays chosen, and replaces its earlier
 connection. A proof is made in the same way, of the secret and the new connection. A hello has one for every secret that the device has, at most the 32 newest, because it doesn't know yet who is at the other
-end. They work on this connection only, and the secret itself is never sent. Later hellos can change the name, not who it is. After a reload a
-device has no secrets and is a new one.
+end. They work on this connection only, and the secret itself is never sent. Later hellos can change the name, not who it is. Of the proofs that are right,
+the first one counts.
+
+A page keeps its secrets in `localStorage` for a day, because a camera app opens each code in a new tab, and that is still the same device. The new tab
+proves them too, after its own. It doesn't while another tab of the browser has a transfer (see above), or it would push that tab out of its place. The
+page that gave the ticket remembers it only until it is reloaded. A private tab, or another browser of the same phone, is a new device.
 
 Rooms are not used and not told. When this connection ends, the devices have to be connected again; transfers then go on as after any other loss.
 
