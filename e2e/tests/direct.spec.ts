@@ -202,8 +202,17 @@ test("what the browser has no space for goes into a folder, or is refused at onc
   await expect(pc.transfer("film.mp4")).toContainText("Private windows get little");
 });
 
-test("a film larger than what Chrome says is free can be accepted", async ({
-  pc,
+/** With a profile on disk, as people have. Playwright's usual pages are private windows. */
+async function laptopWithProfile(browser: Browser, address: string, scratch: string) {
+  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
+  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
+  await laptop.pair(address.replace(/\/\/[^:]+/, "//localhost"), PIN);
+  return { profile, laptop };
+}
+
+test("a film larger than the 10 GiB that Chrome tells every page can be accepted", async ({
+  browser,
+  server,
   phone,
   scratch,
 }) => {
@@ -211,35 +220,21 @@ test("a film larger than what Chrome says is free can be accepted", async ({
   const film = join(scratch, "film.mp4");
   await writeFile(film, "");
   await truncate(film, 12_000_000_000);
-  const free = await pc.page.evaluate(async () => {
+  const { profile, laptop } = await laptopWithProfile(browser, server.address, scratch);
+  const free = await laptop.page.evaluate(async () => {
     const { quota = 0, usage = 0 } = await navigator.storage.estimate();
     return quota - usage;
   });
-  expect(free).toBeLessThan(12_000_000_000);
-  phone.sendTo(COMPUTER, "Directly");
+  // Otherwise this test shows nothing, and the page may have to look at the number in another way.
+  expect(free).toBe(10 * 2 ** 30);
+  phone.sendTo(laptop.name, "Directly");
   await phone.chooseFiles(film);
-  const card = pc.transfer("film.mp4");
-  const profile = await phone.page
-    .context()
-    .browser()
-    ?.browserType()
-    .launchPersistentContext(join(scratch, "profile"));
-  const normal = await profile?.newPage();
-  await normal?.goto(pc.page.url());
-  for (const page of [pc.page, normal]) {
-    if (!page) continue;
-    const session = await page.context().newCDPSession(page);
-    const { origin } = new URL(page.url());
-    const real = await session.send("Storage.getUsageAndQuota", { origin });
-    const said = await page.evaluate(() => navigator.storage.estimate());
-    console.log("SAMPLES", JSON.stringify([said.quota, said.usage, real.quota, real.usage]));
-  }
-  await profile?.close();
   await expect(phone.transfer("film.mp4")).toContainText(/Waiting for .* to accept/);
-  await pc.page.waitForTimeout(1000); // it may still be compared
-  const said = `Chrome says ${free} bytes are free`;
-  await expect(card, said).not.toContainText("This needs");
+  await laptop.page.waitForTimeout(1000); // it may still be compared
+  const card = laptop.transfer("film.mp4");
+  await expect(card).not.toContainText("This needs");
   await expect(card.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+  await profile.close();
 });
 
 test("thousands of files go into a folder of choice", async ({
@@ -249,10 +244,8 @@ test("thousands of files go into a folder of choice", async ({
   scratch,
 }) => {
   test.setTimeout(240_000);
-  // With a profile on disk, as people have: only then Chrome ended the page in the middle.
-  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
-  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
-  await laptop.pair(server.address.replace(/\/\/[^:]+/, "//localhost"), PIN);
+  // Only with a profile on disk Chrome ended the page in the middle.
+  const { profile, laptop } = await laptopWithProfile(browser, server.address, scratch);
   await useBrowserFolder(laptop);
   const folder = join(scratch, "Notes");
   const names = Array.from({ length: 1500 }, (_, i) => `note ${i}.txt`);

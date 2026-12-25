@@ -5,7 +5,7 @@ import { within } from "./within";
 const ANSWER_TIME = 2000;
 /** After an accept the other device hears it too, and need not know it to the byte. */
 const TOLD_IN = 100_000;
-/** Chrome 159 tells every page that this much is free, whatever the real limit is. */
+/** Chrome tells a page at most this much, whatever the real limit is. */
 const SAID_TO_ALL = 10 * 2 ** 30;
 
 /** How much something needs, and how much of it the browser can keep for this page. */
@@ -33,7 +33,8 @@ export class PageFullError extends Error {
 
 /**
  * What the browser says that this page may still store. Null when it doesn't say, as on plain http
- * and mostly in Chrome. Then only trying shows it: a normal window may take 160 GB, a private one 1.6.
+ * and mostly in Chrome. Then only trying shows it. A smaller number of Chrome is still more than fits:
+ * version 153 says 3 GiB in a private window that takes 0.9 GB.
  */
 export async function freeSpace(): Promise<number | null> {
   try {
