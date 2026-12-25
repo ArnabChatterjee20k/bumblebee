@@ -694,6 +694,24 @@ test("files chosen for one device never go to another that came meanwhile", asyn
   await expect(twin.transfer("three.txt")).toContainText("wants to send you");
 });
 
+/** The name of a device with its mark, as it says it itself. */
+async function markedName({ page }: Device): Promise<string> {
+  const line = page.getByText(/ #[0-9A-F]{4} to send to this device/);
+  return /choose (.+ #[0-9A-F]{4}) to send/.exec((await line.textContent()) ?? "")?.[1] ?? "";
+}
+
+/** Two computers of one name, connected to the phone, and offered one.txt and two.txt. */
+async function connectTwins(phone: Device, laptop: Device, twin: Device, scratch: string) {
+  await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
+  await phone.page.getByRole("button", { name: "Someone else" }).click();
+  await (await phone.openChooser()).setFiles(await makeFile(scratch, "two.txt", 100));
+  await phone.page.getByRole("button", { name: "Another device" }).click();
+  await openInWindow(twin, phone);
+  await finishWith(phone, twin.page);
+  await expect(twin.transfer("two.txt")).toContainText("wants to send you");
+  return [await markedName(laptop), await markedName(twin)] as const;
+}
+
 test("two devices of the same name can be told apart", async ({
   phone,
   laptop,
@@ -702,26 +720,49 @@ test("two devices of the same name can be told apart", async ({
   scratch,
 }) => {
   const twin = await prepare(await newDevice("computer", LAPTOP), baseURL ?? "");
-  await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
-  const mark = ({ page }: Device) => page.getByText(`choose ${LAPTOP} #`);
-  await expect(mark(laptop)).toHaveCount(0);
-  await phone.page.getByRole("button", { name: "Someone else" }).click();
-  await (await phone.openChooser()).setFiles(await makeFile(scratch, "two.txt", 100));
-  await phone.page.getByRole("button", { name: "Another device" }).click();
-  await openInWindow(twin, phone);
-  await finishWith(phone, twin.page);
-  await expect(twin.transfer("two.txt")).toContainText("wants to send you");
-
-  const nameOf = async (device: Device) =>
-    /choose (.+ #[0-9A-F]{4}) to send/.exec((await mark(device).textContent()) ?? "")?.[1] ?? "";
-  const names = [await nameOf(laptop), await nameOf(twin)];
-  expect(new Set(names).size).toBe(2);
+  const [first, second] = await connectTwins(phone, laptop, twin, scratch);
+  expect(first).not.toBe(second);
+  await expect(phone.transfer("one.txt")).toContainText(`To ${first}, directly`);
+  await expect(phone.transfer("two.txt")).toContainText(`Waiting for ${second} to accept`);
   await (await phone.openChooser()).setFiles(await makeFile(scratch, "three.txt", 100));
   const list = phone.page.getByRole("dialog");
-  for (const name of names) await expect(list.getByRole("button", { name })).toHaveCount(1);
-  await list.getByRole("button", { name: names[1] }).click();
+  for (const name of [first, second])
+    await expect(list.getByRole("button", { name })).toHaveCount(1);
+  await list.getByRole("button", { name: second }).click();
   await expect(twin.transfer("three.txt")).toContainText("wants to send you");
   await expect(laptop.transfer("three.txt")).toHaveCount(0);
+});
+
+test("files for a device that doesn't answer are not offered to the other one of its name", async ({
+  phone,
+  laptop,
+  newDevice,
+  baseURL,
+  scratch,
+}) => {
+  const twin = await prepare(await newDevice("computer", LAPTOP), baseURL ?? "");
+  const [first, second] = await connectTwins(phone, laptop, twin, scratch);
+  await (await phone.openChooser()).setFiles(await makeFile(scratch, "three.txt", 100));
+  // Its page does nothing for a while, as when it is asleep.
+  const asleep = laptop.page.evaluate(() => {
+    const end = Date.now() + 9000;
+    while (Date.now() < end);
+  });
+  await phone.page.getByRole("dialog").getByRole("button", { name: first }).click();
+  const card = phone.transfer("three.txt");
+  await expect(card).toContainText(`${first} doesn’t answer`);
+  await phone.closeDialog();
+  await expect(card.getByRole("button", { name: "Connect again" })).toBeVisible();
+  await expect(card.getByRole("button", { name: /^Send to/ })).toHaveCount(0);
+  await expect(phone.page.getByRole("alert").filter({ hasText: "ended" })).toContainText(first);
+  await expect(phone.page.getByText(`To ${second}`, { exact: true })).toBeVisible();
+  await asleep;
+  await card.getByRole("button", { name: "Connect again" }).click();
+  await phone.page.getByRole("dialog").getByRole("button", { name: "Another device" }).click();
+  await openInWindow(laptop, phone);
+  await finishWith(phone, laptop.page);
+  await expect(laptop.transfer("three.txt")).toContainText("wants to send you");
+  await expect(twin.transfer("three.txt")).toHaveCount(0);
 });
 
 test("files chosen for a device go to it after it was reloaded and connected again", async ({
@@ -1498,8 +1539,9 @@ test.describe("files, then a folder, then files again", () => {
     await expect(twin.transfer("three.jpg")).toHaveCount(0);
     // Now the person can choose it.
     const kept = phone.transfer("three.jpg");
-    await expect(kept).toContainText(`A device named ${LAPTOP} is connected now.`);
-    await kept.getByRole("button", { name: `Send to ${LAPTOP}` }).click();
+    const marked = await markedName(twin);
+    await expect(kept).toContainText(`A device named ${marked} is connected now.`);
+    await kept.getByRole("button", { name: `Send to ${marked}` }).click();
     await expect(twin.transfer("three.jpg")).toContainText("wants to send you");
   });
 });

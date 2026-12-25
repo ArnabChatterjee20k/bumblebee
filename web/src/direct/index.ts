@@ -16,6 +16,10 @@ export interface Peer {
   device: string | null;
   /** It said that it is not a phone. A server doesn't tell. */
   computer?: boolean;
+  /** Tells it apart from others that have, or had, its name. Only between devices connected by codes. */
+  mark?: string;
+  /** Devices of its name that had left when it came. Nothing proves that it is one of them. */
+  couldBe?: string[];
   /** The server put us together because we are on the same network. */
   nearby: boolean;
   /** We share a remembered pairing. */
