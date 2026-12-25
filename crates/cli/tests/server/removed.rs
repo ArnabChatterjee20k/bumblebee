@@ -5,12 +5,18 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use tokio::net::TcpSocket;
 
 use crate::support::{Device, Server, body, computer, error, everyone, folder, refused};
 
 /// Long enough for a busy computer, and shorter than anything else that ends a connection.
 const SOON: Duration = Duration::from_secs(8);
 const FILM: usize = 60_000_000;
+/// More than fits into `ROOM`, and little enough for the server's system to take all of it.
+const PHOTO: usize = 300_000;
+/// What a device's system takes before anyone reads it. By itself it can grow until a whole photo
+/// fits, and then there is nothing left to stop.
+const ROOM: u32 = 64 * 1024;
 
 /// A device, its id, and its cookie for requests written by hand.
 async fn phone(server: &Server) -> (Device, String, String) {
@@ -23,13 +29,23 @@ async fn phone(server: &Server) -> (Device, String, String) {
     (phone, id, cookie)
 }
 
-fn ask(server: &Server, cookie: &str, request: &str, more: &str) -> TcpStream {
-    let mut stream = TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
+async fn ask(server: &Server, cookie: &str, request: &str, more: &str) -> TcpStream {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(ROOM).unwrap();
+    let address = server.url.strip_prefix("http://").unwrap();
+    let stream = socket.connect(address.parse().unwrap()).await.unwrap();
+    let mut stream = stream.into_std().unwrap();
+    stream.set_nonblocking(false).unwrap();
     // Not later, because macOS refuses it for a connection that was cut.
     stream.set_read_timeout(Some(SOON)).unwrap();
     let head = format!("{request} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n{more}\r\n");
     stream.write_all(head.as_bytes()).unwrap();
     stream
+}
+
+/// What has arrived and was not read yet.
+fn arrived(stream: &TcpStream) -> usize {
+    stream.peek(&mut vec![0; 8 << 20]).unwrap()
 }
 
 /// What still comes until the connection ends, which has to be soon.
@@ -59,34 +75,35 @@ async fn remove(server: &Server, id: &str) {
 async fn downloads_end(server: &Server, remover: &Server, noticed: Duration) {
     let owner = server.owner().await;
     let film = owner.send(everyone(), &[("film", &vec![7; FILM])]).await;
-    let photo = owner
-        .send(everyone(), &[("photo", &vec![7; 1 << 20])])
-        .await;
+    let photo = owner.send(everyone(), &[("photo", &vec![7; PHOTO])]).await;
     let (phone, id, cookie) = phone(server).await;
     let film = format!("/api/transfers/{film}");
     let photo = format!("/api/transfers/{photo}/files/0");
-    let get = |path: &str, more: &str| ask(server, &cookie, &format!("GET {path}"), more);
-    let mut whole = get(&format!("{film}/files/0"), "");
-    let mut part = get(&format!("{film}/files/0"), "Range: bytes=1000-\r\n");
-    let mut zip = get(&format!("{film}/zip"), "");
-    let mut small = get(&photo, "");
+    let get =
+        async |path: &str, more: &str| ask(server, &cookie, &format!("GET {path}"), more).await;
+    let mut whole = get(&format!("{film}/files/0"), "").await;
+    let mut part = get(&format!("{film}/files/0"), "Range: bytes=1000-\r\n").await;
+    let mut zip = get(&format!("{film}/zip"), "").await;
+    let mut small = get(&photo, "").await;
     for stream in [&mut whole, &mut part, &mut zip, &mut small] {
         stream.read_exact(&mut [0; 1000]).unwrap();
     }
     whole.read_exact(&mut vec![0; 3_000_000]).unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = [&whole, &part, &zip, &small].map(arrived);
+    // The start was read already.
+    assert!(
+        before[3] < PHOTO - 1000,
+        "nothing is left to stop: {before:?}"
+    );
 
     remove(remover, &id).await;
     // Nothing is read meanwhile, so this is not about who is faster.
     tokio::time::sleep(noticed).await;
-    for (what, stream, size) in [
-        ("whole", &mut whole, FILM),
-        ("part", &mut part, FILM),
-        ("zip", &mut zip, FILM),
-        ("small", &mut small, 1 << 20),
-    ] {
-        let left = tokio::task::block_in_place(|| rest(stream));
-        assert!(left < size * 3 / 4, "{what}: {left}");
+    let streams = [whole, part, zip, small].into_iter().zip(before);
+    for (what, (mut stream, before)) in ["whole", "part", "zip", "small"].into_iter().zip(streams) {
+        let left = tokio::task::block_in_place(|| rest(&mut stream));
+        assert!(left <= before, "{what}: {left}, but {before} were there");
     }
     for path in [format!("{film}/files/0"), format!("{film}/zip"), photo] {
         assert_eq!(
@@ -131,7 +148,10 @@ async fn an_upload_of_a_removed_device_ends_before_all_of_it_is_there() {
         "POST /api/transfers".to_string(),
     ];
     let length = "Content-Length: 1000\r\n";
-    let mut streams = requests.map(|request| ask(&server, &cookie, &request, length));
+    let mut streams = Vec::new();
+    for request in &requests {
+        streams.push(ask(&server, &cookie, request, length).await);
+    }
     for stream in &mut streams {
         stream.write_all(b"the first part").unwrap();
     }
