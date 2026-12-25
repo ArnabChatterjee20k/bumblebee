@@ -50,9 +50,6 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
     await phone.shell("pm grant com.android.chrome android.permission.CAMERA");
     const origin = `http://localhost:${port}`;
     const { page } = device;
-    await phone.shell(
-      `pm ${near ? "grant" : "revoke"} com.android.chrome android.permission.ACCESS_LOCAL_NETWORK`,
-    ).catch((error) => say("permission", String(error).slice(0, 300)));
     if (camera) await page.context().grantPermissions(["camera"], { origin });
     await expect(() => page.goto(`${origin}/bumblebee/`)).toPass();
     if (!camera) {
@@ -71,7 +68,7 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
       ),
     );
     const real = await phone.shell(
-      "dumpsys package com.android.chrome | grep -E 'LOCAL_NETWORK|NEARBY' | tr -s ' ' | tr '\\n' ';'",
+      "dumpsys package com.android.chrome | grep -E 'LOCAL_NETWORK.*granted' | sed 's/flags.*//;s/.*ACCESS_//' | tr '\\n' ';'; appops get com.android.chrome | grep -i 'local\\|nearby' | tr '\\n' ';'; cat /proc/loadavg",
     );
     say(`${phone === host ? "host" : "guest"} wants near ${near}`, `${state.join(", ")} || ${real}`);
     return page;
@@ -152,6 +149,9 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
       if (result !== "CONNECTED, FILE ARRIVED" && one.version === "new") {
         say("details of the first", await details(first));
         say("details of the second", await details(second));
+        await shell("guest", `ping -c 2 -W 2 ${await address("host")}`);
+        await shell("host", `ping -c 2 -W 2 ${await address("guest")}`);
+        await shell("host", "dumpsys connectivity trafficcontroller | grep -iA12 'local_net' | head -60");
       }
     } catch (error) {
       say(`RESULT ${title}`, `TROUBLE ${String(error).slice(0, 900)}`);
@@ -170,22 +170,13 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
   await shell("guest", `ping -c 3 -W 2 ${await address("host")}`);
   await shell("host", `ping -c 3 -W 2 ${await address("guest")}`);
   const base = { version: "new", camera: true, hostBegins: true } as const;
-  await attempt("nobody near", { ...base, near: "" });
-  await attempt("both near", base);
-  await attempt("only host near", { ...base, near: "h" });
-  await attempt("only guest near", { ...base, near: "g" });
-  await attempt("both near, no camera", { ...base, camera: false });
-  await attempt("both near, no camera, guest begins", { ...base, camera: false, hostBegins: false });
-  await attempt("both near, late, before the fix", { ...base, version: "old", late: true });
-  await attempt("both near, late, fixed", { ...base, late: true });
-  await attempt("both near, late, before the fix, guest begins", {
-    ...base,
-    version: "old",
-    late: true,
-    hostBegins: false,
-  });
-  await attempt("both near, late, fixed, guest begins", { ...base, late: true, hostBegins: false });
-  await attempt("nobody near, again", { ...base, near: "" });
+  for (const n of [1, 2, 3]) await attempt(`untouched ${n}`, { ...base, hostBegins: n !== 2 });
+  for (const phone of [host, guest])
+    await phone.shell("pm grant com.android.chrome android.permission.ACCESS_LOCAL_NETWORK");
+  for (const n of [1, 2, 3, 4]) await attempt(`granted once ${n}`, { ...base, hostBegins: n % 2 === 1 });
+  for (const phone of [host, guest])
+    await phone.shell("pm revoke com.android.chrome android.permission.ACCESS_LOCAL_NETWORK");
+  for (const n of [1, 2]) await attempt(`revoked once ${n}`, { ...base, hostBegins: n === 1 });
   await hotspotOff();
   for (const server of servers) server.kill();
 });
