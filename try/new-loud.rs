@@ -13,7 +13,7 @@ use crate::support::{Device, Server, body, computer, error, everyone, folder, re
 const SOON: Duration = Duration::from_secs(8);
 const FILM: usize = 60_000_000;
 /// More than fits into `ROOM`, and little enough for the server's system to take all of it.
-const PHOTO: usize = 300_000;
+const PHOTO: usize = match option_env!("PHOTO") { Some(p) => { let (b, mut i, mut n) = (p.as_bytes(), 0, 0); while i < b.len() { n = n * 10 + (b[i] - b'0') as usize; i += 1; } n } None => 500_000 };
 /// What a device's system takes before anyone reads it. By itself it can grow until a whole photo
 /// fits, and then there is nothing left to stop.
 const ROOM: u32 = 64 * 1024;

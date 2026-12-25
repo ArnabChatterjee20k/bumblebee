@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
-        round: [1, 2]
+        round: [1]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -23,15 +23,14 @@ jobs:
           node-version: 22
       - run: npm ci && npm run build
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: The old test, with what had arrived before
+      - name: Sizes
         run: |
-          cp try/old.rs crates/cli/tests/server/removed.rs
-          for i in 1 2 3 4 5 6 7 8 9 10; do cargo test -p bumblebee-share --test server -- removed::downloads --nocapture 2>&1 | grep "PROBE.*small\|^test \|^small\|^error" || true; done
-      - name: The new test, many times
-        run: |
-          cp try/new-loud.rs crates/cli/tests/server/removed.rs
-          for i in $(seq 1 40); do cargo test -p bumblebee-share --test server -- removed:: --nocapture > out.txt 2>&1 && ok=1 || ok=0; echo "RUN $i ok=$ok"; if [ $ok = 0 ] || [ $i = 1 ]; then grep "PROBE\|^test \|were there\|nothing is left\|panicked\|^error" out.txt || true; fi; done
-      - name: Broken servers have to fail
-        if: matrix.round == 1
-        run: |
-          for b in a b; do cp try/broken-$b.rs crates/cli/src/network.rs; for i in 1 2 3; do echo "BROKEN $b"; cargo test -p bumblebee-share --test server -- removed::downloads --nocapture 2>&1 | grep "PROBE\|^test \|were there\|^error" || true; done; done
+          cp crates/cli/src/network.rs keep.rs
+          for size in 500000 600000 800000; do
+            export PHOTO=$size
+            for server in good broken-a broken-b; do
+              cp try/new-loud.rs crates/cli/tests/server/removed.rs; touch crates/cli/tests/server/removed.rs
+              if [ $server = good ]; then cp keep.rs crates/cli/src/network.rs; n=20; else cp try/$server.rs crates/cli/src/network.rs; n=5; fi; touch crates/cli/src/network.rs
+              for i in $(seq 1 $n); do cargo test -p bumblebee-share --test server -- removed::downloads --nocapture > out.txt 2>&1 && ok=1 || ok=0; echo "SIZE $size $server ok=$ok"; grep -a -o "PROBE small.*\|small: .*there\|whole: .*there\|nothing is left.*\|^error\[.*" out.txt | sed "s/^/  $size $server /" || true; done
+            done
+          done
