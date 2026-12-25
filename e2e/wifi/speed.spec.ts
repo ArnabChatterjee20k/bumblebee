@@ -37,11 +37,11 @@ for (const megabits of [100, 400]) {
       speeds.push(["bare link, phone to phone", await bareSpeed(one, other, size)]);
 
       phone.sendTo(COMPUTER);
-      const before = await phone.beforeChoosing();
+      await phone.beforeChoosing();
       const upload = await phone.openChooser();
       await measure("phone to computer, through the computer", async () => {
         await upload.setFiles(film);
-        await phone.finishChoosing(before);
+        await phone.finishChoosing();
         await expect(phone.transfer(FILM)).toContainText(`Saved on ${COMPUTER}`, {
           timeout: 60_000,
         });
