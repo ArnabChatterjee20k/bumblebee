@@ -14,6 +14,8 @@ export function closeOnBack(close: () => void): () => void {
   let isOpen = true;
   let hasEntry = false;
   const onBack = () => {
+    // Not Back, but the link of a code for this window: see src/pages.
+    if (location.hash.startsWith("#c=")) return;
     removeEventListener("popstate", onBack);
     hasEntry = false;
     isWindowOpen = false;

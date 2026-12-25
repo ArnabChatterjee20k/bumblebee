@@ -1,3 +1,5 @@
+import type { DirectTransfer } from "./index";
+
 export interface IntroducedPeer {
   id: string;
   name: string;
@@ -6,6 +8,8 @@ export interface IntroducedPeer {
   rooms: string[];
   nearby: boolean;
   address: string | null;
+  /** Known without a server only. */
+  computer?: boolean;
 }
 
 export interface IntroducerHandlers {
@@ -27,6 +31,12 @@ type ServerMessage =
 
 const FIRST_RETRY = 500;
 const LAST_RETRY = 10_000;
+
+/** What direct mode needs of whoever tells devices about each other. */
+export type Introducing = Pick<Introducer, keyof Introducer> & {
+  /** For people, about a transfer that lost its connection, when it does not come back by itself. */
+  explainLoss?(transfer: DirectTransfer): string;
+};
 
 /** The server that tells devices about each other. Keeps itself connected. */
 export class Introducer {
