@@ -31,7 +31,7 @@ export function Pairing(props: {
   };
   return (
     <main class="pairing">
-      <img class="pairing-bee" src="/icon.svg" alt="" />
+      <img class="pairing-bee" src={`${import.meta.env.BASE_URL}icon.svg`} alt="" />
       <h1>
         Connect to <span class="untrusted">{props.computer}</span>
       </h1>

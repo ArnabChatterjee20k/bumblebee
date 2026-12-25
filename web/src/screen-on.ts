@@ -9,7 +9,12 @@ import { WakeLock } from "./direct/wake-lock";
  */
 function playUnseen(): { renew(): void; stop(): void } {
   const video = document.createElement("video");
-  Object.assign(video, { src: "/screen-on.webm", muted: true, loop: true, playsInline: true });
+  Object.assign(video, {
+    src: `${import.meta.env.BASE_URL}screen-on.webm`,
+    muted: true,
+    loop: true,
+    playsInline: true,
+  });
   video.setAttribute("aria-hidden", "true");
   video.className = "screen-on";
   document.body.append(video);

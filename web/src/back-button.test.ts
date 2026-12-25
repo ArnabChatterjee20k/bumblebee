@@ -11,6 +11,7 @@ const back = async () => {
 
 beforeEach(() => {
   entries = [null];
+  vi.stubGlobal("location", { hash: "" });
   const page = new EventTarget();
   vi.stubGlobal("addEventListener", page.addEventListener.bind(page));
   vi.stubGlobal("removeEventListener", page.removeEventListener.bind(page));
@@ -36,6 +37,18 @@ test("back closes the window and nothing else", async () => {
   expect(close).toHaveBeenCalledOnce();
   undo();
   expect(entries).toEqual([null]);
+});
+
+test("the link of a code opened in the same tab leaves the window open that waits for it", async () => {
+  const close = vi.fn();
+  const undo = closeOnBack(close);
+  await pushed();
+  vi.stubGlobal("location", { hash: "#c=abc" });
+  dispatchEvent(new Event("popstate"));
+  expect(close).not.toHaveBeenCalled();
+  vi.stubGlobal("location", { hash: "" });
+  undo();
+  await vi.waitFor(() => expect(entries).toEqual([null]));
 });
 
 test("a window opened right after another one was closed stays open", async () => {

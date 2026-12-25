@@ -1,4 +1,4 @@
-import { DirectMode } from "./direct";
+import { DirectMode, type Introduce } from "./direct";
 import type { StoredFiles } from "./store";
 
 export type { StoredFiles };
@@ -14,6 +14,8 @@ export interface Peer {
   name: string;
   /** Which of the computer's devices it is. Tabs of one device share it, the one in use first. */
   device: string | null;
+  /** It said that it is not a phone. A server doesn't tell. */
+  computer?: boolean;
   /** The server put us together because we are on the same network. */
   nearby: boolean;
   /** We share a remembered pairing. */
@@ -118,6 +120,7 @@ export interface Direct {
   dismiss(id: string): Promise<void>;
 }
 
-export function createDirect({ name }: { name: string }): Direct {
-  return new DirectMode(name);
+/** Without `introduce`, the server that this page is from tells devices about each other. */
+export function createDirect({ name, introduce }: { name: string; introduce?: Introduce }): Direct {
+  return new DirectMode(name, undefined, undefined, introduce);
 }

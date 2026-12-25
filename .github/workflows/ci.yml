@@ -105,6 +105,29 @@ jobs:
             e2e/test-results
           retention-days: 7
 
+  pages:
+    # The page without a server, in two separate browsers.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:pages
+      - run: npx playwright install --with-deps chromium firefox
+      - run: npm run e2e:pages
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() }}
+        with:
+          name: playwright-report-pages
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7
+
   wifi:
     # Separate browsers on a simulated Wi-Fi. Making networks needs root.
     needs: page
