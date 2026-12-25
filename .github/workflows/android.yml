@@ -55,6 +55,7 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - run: npm ci
       - run: npm run build
+      - run: npm run build:pages
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2

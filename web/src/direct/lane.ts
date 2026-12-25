@@ -1,3 +1,5 @@
+import { freshConnection } from "./fresh-connection";
+
 /** What two devices tell each other through the introducer to get connected. */
 export type LaneSignal =
   { description: RTCSessionDescriptionInit } | { candidate: RTCIceCandidateInit };
@@ -7,7 +9,7 @@ const DISCONNECT_PATIENCE = 5000;
 
 /** One WebRTC connection of a link, with the exchange that sets it up. */
 export class Lane {
-  readonly rtc = new RTCPeerConnection();
+  readonly rtc = freshConnection();
   readonly channels: RTCDataChannel[] = [];
   private readonly earlyCandidates: RTCIceCandidateInit[] = [];
   private applied: Promise<void> = Promise.resolve();
