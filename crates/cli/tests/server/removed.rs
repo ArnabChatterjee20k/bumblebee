@@ -25,6 +25,8 @@ async fn phone(server: &Server) -> (Device, String, String) {
 
 fn ask(server: &Server, cookie: &str, request: &str, more: &str) -> TcpStream {
     let mut stream = TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
+    // Not later, because macOS refuses it for a connection that was cut.
+    stream.set_read_timeout(Some(SOON)).unwrap();
     let head = format!("{request} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n{more}\r\n");
     stream.write_all(head.as_bytes()).unwrap();
     stream
@@ -32,7 +34,6 @@ fn ask(server: &Server, cookie: &str, request: &str, more: &str) -> TcpStream {
 
 /// What still comes until the connection ends, which has to be soon.
 fn rest(stream: &mut TcpStream) -> usize {
-    stream.set_read_timeout(Some(SOON)).unwrap();
     let (end, mut length, mut buffer) = (Instant::now() + SOON, 0, vec![0; 1 << 20]);
     loop {
         assert!(Instant::now() < end, "it goes on");
@@ -137,7 +138,6 @@ async fn an_upload_of_a_removed_device_ends_before_all_of_it_is_there() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     remove(&server, &id).await;
     for mut stream in streams {
-        stream.set_read_timeout(Some(SOON)).unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).expect("it stays open");
         assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
