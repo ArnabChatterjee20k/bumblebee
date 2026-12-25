@@ -194,8 +194,11 @@ export class AndroidPhone {
     await page.getByRole("button", { name: "Choose folder", exact: true }).click();
     await this.find("Pictures");
     await this.disconnect();
-    const pages = "$(pgrep -f com.android.chrome:sandboxed_process)";
-    await this.shell(`su 0 kill -9 ${pages}`);
+    const processes = await this.shell("ps -A -o PID,NAME");
+    const pages = [...processes.matchAll(/(\d+) com\.android\.chrome:sandboxed\S*/g)];
+    expect(pages, `the page among\n${processes}`).not.toEqual([]);
+    // One may be gone already.
+    for (const [, id] of pages) await this.shell(`su 0 kill -9 ${id} || true`);
     await wait(1000);
     await this.shell("input keyevent KEYCODE_BACK");
     await wait(2000);
