@@ -28,6 +28,10 @@ export class AndroidPhone {
 
   private constructor(private readonly serial: string) {}
 
+  static of(serial: string) {
+    return new AndroidPhone(serial);
+  }
+
   /** The running emulator, also when somebody's own phone is plugged in. */
   static async find(): Promise<AndroidPhone> {
     const { stdout } = await run("adb", ["devices"]);

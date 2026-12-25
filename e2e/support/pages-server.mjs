@@ -4,7 +4,7 @@ import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
 
-const root = new URL("../../web/dist-pages/", import.meta.url).pathname;
+const root = new URL(`../../web/${process.env.PAGES ?? "dist-pages"}/`, import.meta.url).pathname;
 const types = {
   ".html": "text/html",
   ".js": "text/javascript",
