@@ -26,7 +26,11 @@ export function App() {
     return () => clearTimeout(timer);
   }, []);
   if (!info) return <Splash text={problem} />;
-  return info.mode === "server" ? <ServerApp info={info} /> : <IntroducerApp />;
+  return info.mode === "server" ? (
+    <ServerApp info={info} />
+  ) : (
+    <IntroducerApp version={info.version} />
+  );
 }
 
 const Splash = ({ text }: { text: string | null }) => (
@@ -135,6 +139,7 @@ function ServerApp({ info }: { info: Info }) {
       session={session}
       direct={direct}
       name={state.me.name}
+      version={info.version}
       onRename={(name) => session.rename(name)}
       nameNote={
         // Only after a tap: anyone can make a link with a name in it.
@@ -191,7 +196,7 @@ function NameElsewhere(props: { name: string; onUse: () => Promise<void>; onClos
   );
 }
 
-function IntroducerApp() {
+function IntroducerApp({ version }: { version: string }) {
   const direct = useDirect();
   const [name, setName] = useState(loadName);
   const openLink = useCallback(({ kind, secret }: AddressLink) => {
@@ -207,6 +212,7 @@ function IntroducerApp() {
       session={null}
       direct={direct}
       name={name}
+      version={version}
       onRename={async (changed) => {
         saveName(changed);
         direct.setName(changed);

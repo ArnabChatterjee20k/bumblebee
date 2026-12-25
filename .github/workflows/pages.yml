@@ -47,7 +47,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build:pages
+      # The page shows it, because a phone may have an older one open.
+      - run: PAGE_VERSION=$(TZ=UTC git log -1 --abbrev=7 --date=format-local:'%-d %B, %H:%M UTC' --format='%cd (%h)') npm run build:pages
       - uses: actions/configure-pages@v5
         if: steps.pages.outputs.is-on
       - uses: actions/upload-pages-artifact@v4
