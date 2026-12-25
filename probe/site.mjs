@@ -5,7 +5,7 @@ for (const [label, answer] of [["not answered", []], ["Block", [/^Block$/]], ["A
   log(`\n########## site question on both phones: ${label}`);
   try {
     for (const p of phones) { await p.chrome(`${CHROME_FLAGS} --enable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebRTC`); await open(p); }
-    await connect(...phones, "first try", { answer }); log("  permissions:", await phones[0].page.evaluate(permissions));
+    await connect(...phones, "first try", { answer }); await connect(phones[1], phones[0], "the other one first", { answer }); log("  permissions:", await phones[0].page.evaluate(permissions));
     if (answer.length) await connect(...phones, "again");
   } catch (e) { log("  FAILED", String(e.message).slice(0, 400)); }
 }
