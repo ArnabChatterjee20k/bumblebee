@@ -1,4 +1,4 @@
-import { freshConnection } from "./fresh-connection";
+import { describeSelf, freshConnection } from "./fresh-connection";
 
 /** What two devices tell each other through the introducer to get connected. */
 export type LaneSignal =
@@ -47,7 +47,7 @@ export class Lane {
 
   /** Starts connecting. The other side only answers. */
   async offer(): Promise<void> {
-    await this.rtc.setLocalDescription();
+    await describeSelf(this.rtc);
     this.sendDescription();
   }
 
@@ -69,7 +69,7 @@ export class Lane {
     }
     await this.rtc.setRemoteDescription(signal.description);
     if (signal.description.type === "offer") {
-      await this.rtc.setLocalDescription();
+      await describeSelf(this.rtc);
       this.sendDescription();
     }
     for (const candidate of this.earlyCandidates.splice(0)) await this.addCandidate(candidate);
