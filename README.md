@@ -108,7 +108,7 @@ It remembers your answer and shows it on every later start; `bumblebee serve --d
 changes it. The phone is never asked: what it sends to the computer goes into this folder.
 
 Scan the QR code with the phone, or open the address and type the PIN; both are in the terminal. On the phone, tap
-**Choose files** or **Choose folder**, choose, and then tap the computer: it is sent right away. If the QR code is missing, the window is too
+**Choose files** or **Choose folder**. What you choose is sent to the computer right away. When other devices are connected too, tap who gets it. If the QR code is missing, the window is too
 small for it.
 
 For the PC's own browser, open the link that the terminal shows after **On this computer**. There you see what arrived. To send to the phone, choose

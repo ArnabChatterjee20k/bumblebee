@@ -126,7 +126,7 @@ async function arrives(to: Device, file: string): Promise<void> {
 
 /** To the device that the page names. */
 async function sendBack(from: Device, to: Device, file: string): Promise<void> {
-  await expect(from.page.getByText(`To ${to.name}`)).toBeVisible();
+  await expect(from.page.getByText(`To ${to.name}`, { exact: true })).toBeVisible();
   await (await from.openChooser()).setFiles(file);
   await arrives(to, file);
 }

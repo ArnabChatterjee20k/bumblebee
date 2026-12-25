@@ -187,8 +187,8 @@ const About = () => (
         them. GitHub only delivers this page.
       </li>
       <li>
-        Both devices have to be on the same Wi-Fi, with this page open on both until everything has
-        arrived.
+        Both devices have to be on the same Wi-Fi, or one on the hotspot of the other. Keep this
+        page open on both until everything has arrived.
       </li>
       <li>
         After a lost connection, connect the devices again and it goes on. After a reload, also

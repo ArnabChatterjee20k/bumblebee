@@ -15,7 +15,7 @@ const LOOK_EVERY = 150;
 const LONGEST_SIDE = 960;
 
 // Loaded with the page: on a hotspot the internet may be gone when it is needed.
-if (!("BarcodeDetector" in window)) import("qr/decode.js").catch(() => {});
+if (isSecureContext && !("BarcodeDetector" in window)) import("qr/decode.js").catch(() => {});
 
 /** The browser's own reader where there is one, or a small one. */
 async function makeReader(): Promise<Read> {

@@ -1,14 +1,5 @@
 import { expect, test } from "vitest";
 import { describeFiles } from "./choose-recipient";
-import { pairingLink } from "./other-device";
-
-test("only a code of this very page connects", () => {
-  const origin = "http://192.0.2.7:7878";
-  expect(pairingLink(`${origin}/#pair=abc`, origin)).toBe("abc");
-  expect(pairingLink("http://192.0.2.8:7878/#pair=abc", origin)).toBeNull();
-  expect(pairingLink(`${origin}.example/#pair=abc`, origin)).toBeNull();
-  expect(pairingLink(origin, origin)).toBeNull();
-});
 
 test("the chosen files are named before they are sent", () => {
   const file = (path: string) => ({ path, file: new File([new Uint8Array(1000)], "x") });

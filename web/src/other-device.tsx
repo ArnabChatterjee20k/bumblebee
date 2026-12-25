@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
+import { pairingLink } from "./address-link";
 import { getInfo, type Settings } from "./api";
 import { onComputer } from "./device-name";
 import type { Direct, PairingCode, Peer } from "./direct";
@@ -252,10 +253,4 @@ export function Receive(props: CodeProps & { name: string; othersAreHere: boolea
       )}
     </div>
   );
-}
-
-/** The secret in a link to this page. Another server's page would know nothing of it. */
-export function pairingLink(text: string, origin: string): string | null {
-  const start = `${origin}/#pair=`;
-  return text.startsWith(start) ? text.slice(start.length) : null;
 }
