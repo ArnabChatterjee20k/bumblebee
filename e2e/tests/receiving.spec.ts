@@ -98,6 +98,7 @@ test("the page does not move under a finger, and a bar says what is there", asyn
   await expect(forYou(otherPhone)).toBeVisible();
   await expect(bar).toHaveCount(0);
 
+  await page.setViewportSize({ width: 360, height: 440 }); // as with the keyboard on the screen
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await bar.click();
   const download = forYou(otherPhone).getByRole("link", { name: "Download", exact: true });

@@ -542,7 +542,7 @@ label {
 .receive strong {
   display: block;
   color: var(--honey);
-  font-size: 1.75rem;
+  font-size: min(1.75rem, 11vw); /* it is one word */
   font-weight: 800;
   line-height: 1.2;
   letter-spacing: -0.02em;

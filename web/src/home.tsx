@@ -34,7 +34,7 @@ import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
 import { useStandstill } from "./standstill";
-import { COMPUTER, listTargets, onlyTarget, ownName, type Target } from "./targets";
+import { COMPUTER, listTargets, onlyTarget, ownName, type Target, wayBefore } from "./targets";
 import { Dialog, errorText, StepTitle } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
 
@@ -60,6 +60,12 @@ type Open =
       newcomer?: string;
     }
   | { is: "receive" | "again" | "settings" };
+
+const ANSWER_AT_MOST = 1500;
+
+/** On the computer itself its files are already there. */
+const recipientsOf = (targets: Target[]) =>
+  targets.filter(({ key }) => !(onComputer() && key === COMPUTER));
 
 const TITLES = { recipient: "Send", code: "Send", receive: "Receive", again: "Connect again" };
 
@@ -123,8 +129,7 @@ export function Home(props: {
   const targets = listTargets(session?.state ?? null, peers.known);
   const directSends = useDirectSends(direct, targets);
   const shownTargets = listTargets(session?.state ?? null, peers.shown);
-  // On the computer itself its files are already there.
-  const recipients = shownTargets.filter(({ key }) => !(onComputer() && key === COMPUTER));
+  const recipients = recipientsOf(shownTargets);
   // People have just connected it themselves, and it still asks before it takes anything.
   const only = byHand && !wantsOther ? onlyTarget(recipients) : undefined;
 
@@ -149,13 +154,20 @@ export function Home(props: {
     setSendProblem(null);
     const isMeant = meant.current === undefined || meant.current === only?.key;
     meant.current = undefined;
-    if (only?.peerId && isMeant) sendDirectly(only.peerId, files);
-    else setOpen({ is: recipients.length > 0 ? "recipient" : "code", files });
+    if (only?.peerId && isMeant) return sendDirectly(only.peerId, files);
+    const ask = (isAnyone: boolean) => setOpen({ is: isAnyone ? "recipient" : "code", files });
+    if (recipients.length > 0 || !session) return ask(recipients.length > 0);
+    // Someone may have connected since the computer was asked, and must not look like a newcomer.
+    const late = new Promise((resolve) => setTimeout(resolve, ANSWER_AT_MOST));
+    void Promise.race([session.refresh(), late]).then(() =>
+      ask(recipientsOf(listTargets(session.state, direct.state.peers)).length > 0),
+    );
   };
   const newcomer = useNewcomer(session, open?.is === "code");
   useEffect(() => {
     if (!newcomer || open?.is !== "code") return;
-    if (!newcomer.isInvited) {
+    // Who sends directly picks that in the list.
+    if (!newcomer.isInvited || wayBefore()) {
       return setOpen({ is: "recipient", files: open.files, newcomer: newcomer.name });
     }
     session?.send({ kind: "device", id: newcomer.id }, open.files);

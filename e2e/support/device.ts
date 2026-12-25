@@ -38,6 +38,11 @@ export class Device {
   async chooseRecipient({ target, route } = this.to): Promise<void> {
     const dialog = this.page.getByRole("dialog", { name: "Send" });
     // A device that just arrived may be known in one way only, so wait for the choice.
+    const isHere = dialog.getByRole("button", { name: "Show the devices that are here" });
+    const other = dialog.getByRole("button", { name: "Another device" });
+    // Right after the page was opened it may not know yet who else is there.
+    await expect(other.or(isHere)).toBeVisible();
+    if (await isHere.isVisible()) await isHere.click();
     if (route) await dialog.getByRole("radio", { name: route }).check();
     await dialog.getByRole("button", { name: target, exact: true }).click();
     await expect(dialog).toHaveCount(0);
@@ -152,6 +157,8 @@ export class Device {
   async closeDialog(): Promise<void> {
     await this.page.getByRole("button", { name: "Close" }).click();
     await expect(this.page.getByRole("dialog")).toHaveCount(0);
+    // It goes back in the history, which would stop a page that is opened right after it.
+    await this.page.waitForFunction(() => !history.state?.window);
   }
 
   /** What this page sends directly stands still after this many more bytes. */

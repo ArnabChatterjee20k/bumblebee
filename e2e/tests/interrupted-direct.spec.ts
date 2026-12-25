@@ -150,7 +150,9 @@ test("after a reload, unfinished files are not offered to someone else with the 
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
   // The one that is here. The other is away, so it is in the fold.
-  await expect(phone.page.locator(".target").filter({ hasText: /Maria.*Online/s })).toHaveCount(1);
+  const list = await phone.askWho(await makeFile(scratch, "note.txt", 10));
+  await expect(list.locator(".target").filter({ hasText: /Maria.*Online/s })).toHaveCount(1);
+  await phone.closeDialog();
   await expect(phone.transfer(FILM)).toContainText("Not finished.");
   await expect(again).toHaveCount(0);
 });
@@ -184,7 +186,9 @@ test("unfinished files are not offered to a namesake before the computer says wh
   const other = await newDevice("computer", "Maria");
   await other.pair(server.address, PIN);
   // The one that is here. The other is away, so it is in the fold.
-  await expect(phone.page.locator(".target").filter({ hasText: /Maria.*Online/s })).toHaveCount(1);
+  const list = await phone.askWho(await makeFile(scratch, "note.txt", 10));
+  await expect(list.locator(".target").filter({ hasText: /Maria.*Online/s })).toHaveCount(1);
+  await phone.closeDialog();
   await expect(again).toHaveCount(0);
   await expect(phone.page).not.toHaveTitle("offered");
 
