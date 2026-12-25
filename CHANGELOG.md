@@ -23,6 +23,8 @@
 
 ### Fixed
 
+- When an unfinished file changed and is sent as new, the old one leaves the list at once. Before, it stayed for a moment next to the new one,
+  sometimes with "not found".
 - An old tab with an unfinished transfer no longer takes every later code. After five minutes a new tab connects by itself, and before that its
   button **Connect here** is easy to find. There, too, only what is missing is sent.
 - Devices connected by codes can send again after one of them was away, for example while a folder was chosen or its screen was off. Before,

@@ -431,6 +431,41 @@ test("a file without a date is never mixed with another of the same name and siz
   expect(await contentsOf(saveDir)).toEqual({ "backup.db": await hashFile(backup) });
 });
 
+test("what replaces an unfinished file is the only one in the list at once", async ({
+  phone,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  // The connection is bad just after the reload, so the list of files comes only the second time.
+  let asked = 0;
+  await phone.page.route("**/files", async (route) => {
+    asked++;
+    if (asked === 1) return route.abort();
+    // Were it asked for once more, the answer would come when the transfer is gone.
+    if (asked > 2) await phone.page.waitForTimeout(500);
+    await route.continue();
+  });
+  await phone.page.reload();
+  await phone.goOnline();
+  const card = phone.transfer("film.mp4");
+  await makeFile(scratch, "film.mp4", CHUNK);
+  await phone.chooseAgain(film, "Choose the same files");
+  // From now on the list the page has is the one from before.
+  await phone.page.route("**/api/state", async (route) => {
+    await phone.page.waitForTimeout(1000);
+    await route.continue();
+  });
+  await card.getByRole("button", { name: "Send as new" }).click();
+  await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
+  expect(await card.count()).toBe(1);
+  expect(asked).toBe(2);
+  await phone.page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("a second tab says that the first one is sending", async ({ phone, server, scratch }) => {
   const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
   const stored = countStored(phone);
