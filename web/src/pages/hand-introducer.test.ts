@@ -263,6 +263,17 @@ test("a device whose page is stopped is forgotten soon", async () => {
   expect(await phone.introducer.isThere(id)).toBe(false);
 });
 
+test("a page can get more time to answer", async () => {
+  const { phone, stop, id } = await connected();
+  stop();
+  vi.useFakeTimers();
+  const answer = phone.introducer.isThere(id, 5000);
+  await vi.advanceTimersByTimeAsync(4900);
+  expect(phone.introducer.peers).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await answer).toBe(false);
+});
+
 test("a page of an earlier version is not asked, because it doesn't answer", async () => {
   const phone = make("Phone");
   const [a, b] = linked();

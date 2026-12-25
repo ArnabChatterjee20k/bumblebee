@@ -61,6 +61,10 @@ const LOOK_EVERY = 3000;
 const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
+/** So soon after its first answer a device is asked again while it is connected to. */
+const ASK_AGAIN_AFTER = 1000;
+/** It has much to do then, and answers late. */
+const PATIENCE = 5000;
 const READ_AGAIN_AFTER = 3000;
 const DISTRUST_FOR = 60_000;
 const OTHERS_FIRST = 1000;
@@ -82,6 +86,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly connections = new Map<string, { peer: string; connection: Connection }>();
   /** Cancelled and no longer in the list, but the other device doesn't know yet. */
   private removed: Sending[] = [];
+  /** By the device that each is going to. */
+  private readonly opening = new Map<Connection, string>();
   /** Those who wait to hear that a device knows a key. */
   private readonly asked = new Set<(tag: string, from: string) => void>();
   private tabs: Tabs | null = null;
@@ -438,22 +444,29 @@ export class DirectMode extends Observable implements Direct {
         // An empty list says nothing: this page may just be connecting to the server again.
         const now = peers.length > 0 ? chosen.find(peers) : peer;
         if (!now) {
+          if (this.introducer.isThere) throw new SilentError(peer.name);
           throw new Error(
             `The connection to ${peer.name} was interrupted. Choose it again, so that the files go to the right device.`,
           );
         }
         const { id, name } = now;
         if (!(await this.isThere(id))) throw new SilentError(name);
+        // It may get lost right after its answer.
+        const watch = setTimeout(() => void this.isThere(id, PATIENCE), ASK_AGAIN_AFTER);
         const wasAsking: boolean = camera?.isAllowed === null;
         try {
           const connection = this.openConnection(randomId(), now);
           opening = connection;
+          this.opening.set(connection, id);
           await connection.offer();
           await connection.opened;
+          this.opening.delete(connection);
           opening = null;
           return { connection, reached: { id, name } };
         } catch (error) {
+          if (opening) this.opening.delete(opening);
           await pause(RETRY_AFTER);
+          if (this.hasLeft(id)) throw new SilentError(name);
           // Only right after the person tapped, and not when a computer that both reach has told
           // their addresses already.
           const mayAsk = !camera && !sending.searchTag && !now.device;
@@ -467,6 +480,8 @@ export class DirectMode extends Observable implements Direct {
           const isRefused = camera?.isAllowed === false;
           if (tries < CONNECT_TRIES || (wasAsking && !isRefused)) continue;
           throw isRefused ? new Error(NO_ADDRESS) : error;
+        } finally {
+          clearTimeout(watch);
         }
       }
     } finally {
@@ -749,6 +764,7 @@ export class DirectMode extends Observable implements Direct {
 
   private peersChanged(): void {
     for (const chosen of this.chosen) chosen.look(this.introducer.peers);
+    for (const [connection, id] of this.opening) if (this.hasLeft(id)) connection.drop();
     const met = new Set(this.introducer.peers.flatMap(({ rooms }) => rooms));
     this.markUsed(met).catch(() => {});
     this.lookForLost();
@@ -865,11 +881,16 @@ export class DirectMode extends Observable implements Direct {
   }
 
   /** One that files go to or come from is there, but may be too busy to say so. */
-  private async isThere(peerId: string): Promise<boolean> {
+  private async isThere(peerId: string, patience?: number): Promise<boolean> {
     const isBusy = this.transfers.some(
       ({ peer, status }) => peer.id === peerId && (status === "active" || status === "saving"),
     );
-    return isBusy || ((await this.introducer.isThere?.(peerId)) ?? true);
+    return isBusy || ((await this.introducer.isThere?.(peerId, patience)) ?? true);
+  }
+
+  /** Without a server, whoever is not listed is gone. With one, the list may only be late. */
+  private hasLeft(peerId: string): boolean {
+    return this.introducer.isThere !== undefined && !this.peer(peerId);
   }
 
   private readonly onWake = () => {
