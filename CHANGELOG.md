@@ -23,6 +23,11 @@
 
 - An old tab with an unfinished transfer no longer takes every later code. After five minutes a new tab connects by itself, and before that its
   button **Connect here** is easy to find. There, too, only what is missing is sent.
+- Devices connected by codes can send again after one of them was away, for example while a folder was chosen or its screen was off. Before,
+  the page still said "To …", tried for 20 seconds, blamed the Wi-Fi, and did the same for every next try. Now it notices within 3 seconds
+  that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
+- When nobody answers an offer for a while, the sender hears what to do: the other page may be out of sight.
+- When two devices are connected but no files come, the one that waits says so, and what to do.
 - Making a code, or connecting, no longer fails now and then with a technical message of the browser.
 - Two phones connect when the hotspot was turned on while the page was already open. Chrome on Android did not hear of it, so the code had the
   wrong addresses until the page was reloaded. Also with "Desktop site" switched on.

@@ -13,7 +13,7 @@ import {
 import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
 import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
-import { type CameraQuestion, isAddressHidden, NO_ADDRESS } from "./own-address";
+import { type CameraQuestion, isAddressHidden, NO_ADDRESS, SilentError } from "./own-address";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
 import { type Download, Receiving } from "./receiving";
@@ -281,6 +281,11 @@ export class DirectMode extends Observable implements Direct {
     this.receiving(id)?.decline();
   }
 
+  filesOf(id: string): OutgoingFile[] {
+    const transfer = this.transfer(id);
+    return transfer instanceof Sending ? transfer.outgoing : [];
+  }
+
   submitPin(id: string, pin: string): void {
     const transfer = this.transfer(id);
     if (transfer instanceof Sending) transfer.submitPin(pin);
@@ -427,6 +432,7 @@ export class DirectMode extends Observable implements Direct {
           );
         }
         const { id, name } = now;
+        if (!(await this.isThere(id))) throw new SilentError(name);
         const wasAsking: boolean = camera?.isAllowed === null;
         try {
           const connection = this.openConnection(randomId(), now);
@@ -834,8 +840,20 @@ export class DirectMode extends Observable implements Direct {
     this.changed();
   }
 
+  /** One that files go to or come from is there, but may be too busy to say so. */
+  private async isThere(peerId: string): Promise<boolean> {
+    const isBusy = this.transfers.some(
+      ({ peer, status }) => peer.id === peerId && (status === "active" || status === "saving"),
+    );
+    return isBusy || ((await this.introducer.isThere?.(peerId)) ?? true);
+  }
+
   private readonly onWake = () => {
     if (document.visibilityState === "hidden") return;
+    // Phones stop a page that is out of sight, and its connections may have ended meanwhile.
+    for (const { id } of this.introducer.peers) {
+      if (!this.transfers.some((t) => t.peer.id === id && t.isConnected)) void this.isThere(id);
+    }
     this.introducer.hurry();
     this.wakeLock.renew();
     if (this.isUnreadable) this.readStored().catch(() => {});
