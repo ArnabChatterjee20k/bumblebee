@@ -12,6 +12,8 @@
 
 ### Changed
 
+- **Settings** says which version it is. The page on GitHub Pages also has it in the details for a problem report, and offers **Reload** when a newer
+  one is there and nothing would be lost.
 - The page starts with **Send** and **Receive**. Choose files or a folder, then tap who gets them. If no other device is there yet, a code shows at
   once, and the files are offered as soon as the other device has scanned it. **Receive** says what to do on the other device, or opens the camera
   where the page may use it, or shows the files that wait already. "Add device" is gone.
@@ -25,9 +27,12 @@
   nothing is sent, and the receiving device shows how much it needs and how much fits. Otherwise both show it when the space runs out. The
   message there has buttons that delete what is in the way and say how much that frees. Cancelling or declining on the receiving device deletes
   what arrived, after a question.
+- An old tab with an unfinished transfer no longer takes every later code. After five minutes a new tab connects by itself, and before that its
+  button **Connect here** is easy to find. There, too, only what is missing is sent.
 - Devices connected by codes can send again after one of them was away, for example while a folder was chosen or its screen was off. Before,
   the page still said "To …", tried for 20 seconds, blamed the Wi-Fi, and did the same for every next try. Now it notices within 3 seconds
   that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
+- When every device in the list of who gets the files has left, a code shows by itself. Before, the list stayed with rows that did nothing.
 - When nobody answers an offer for a while, the sender hears what to do: the other page may be out of sight.
 - When two devices are connected but no files come, the one that waits says so, and what to do.
 - Making a code, or connecting, no longer fails now and then with a technical message of the browser.
@@ -45,7 +50,7 @@
 - A tab that waits for a code from another tab also finds it when the browser didn't tell it.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
-- When the camera has not read a code for a while, the page says what to try, and offers the details for a problem report.
+- When the camera has not read a code for a while, the page says to move closer or back, or to wipe the lens, and offers the details for a problem report.
 - **Forget** also stops what the device is downloading. Before, a running download went on to its end.
 
 ## 1.0.0

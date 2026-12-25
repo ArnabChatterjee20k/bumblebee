@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { describeTries } from "./direct/connection-log";
+import { pageVersion } from "./page-version";
 import { useCopy } from "./ui";
 
 const REFRESH_EVERY = 2000;
@@ -13,7 +14,8 @@ export function ConnectionDetails() {
   useEffect(() => {
     if (!isOpen) return;
     const refresh = async () => {
-      const next = await describeTries();
+      const version = pageVersion();
+      const next = (version ? `Version of ${version}\n` : "") + (await describeTries());
       if (!isSelected(report.current)) setText(next);
     };
     refresh();
