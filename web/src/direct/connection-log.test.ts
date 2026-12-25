@@ -1,11 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import {
-  describeTries,
-  hasFailedTry,
-  kindOfAddress,
-  logTry,
-  wasUnanswered,
-} from "./connection-log";
+import { describeTries, kindOfAddress, logTry, wasUnanswered } from "./connection-log";
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date("2026-12-25T10:00:00") });
@@ -79,9 +73,7 @@ test("a failed try says how far it got, without a whole address", async () => {
   await vi.advanceTimersByTimeAsync(1000);
   rtc.stats.clear(); // as the browser does with pairs that failed
   await vi.advanceTimersByTimeAsync(1000);
-  expect(hasFailedTry()).toBe(false);
   rtc.connectionState = "closed";
-  expect(hasFailedTry()).toBe(true);
   const text = await describeTries();
   expect(text).toContain("Internet: cellular\ncamera granted");
   expect(text).toContain(`1. With codes, 10:00:00

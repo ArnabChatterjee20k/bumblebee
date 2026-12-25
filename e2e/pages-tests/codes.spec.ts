@@ -473,6 +473,9 @@ test("a person may take a minute to scan the second code", async ({ phone, lapto
   await send(phone, film);
   await openCode(phone, laptop);
   await phone.page.waitForTimeout(60_000);
+  await expect(laptop.page.getByText("it still works")).toBeVisible();
+  // Nothing is wrong yet: the phone already answers, it only doesn't know this code.
+  await expect(laptop.page.getByText("Nearby devices")).toHaveCount(0);
   await phone.page.goto(await codeLink(laptop.page));
   await isOffered(phone, laptop, film);
 });

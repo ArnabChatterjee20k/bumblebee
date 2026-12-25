@@ -182,11 +182,14 @@ test("without the camera both hear why it can't work", async ({ serve, newDevice
   // This denies everything else, as when the person tapped Block.
   await guest.page.context().grantPermissions(["geolocation"]);
   await connect(host, guest, await makeFile(scratch, "there.jpg", 1000));
+  await host.page.setViewportSize({ width: 360, height: 560 });
   const why = "Allow the camera for this page";
   await expect(host.page.getByRole("dialog")).toContainText(why, { timeout: 30_000 });
   await expect(guest.page.getByRole("dialog")).toContainText(why, { timeout: 60_000 });
   await expect(guest.page.getByText("it still works")).toBeVisible();
   await expect(host.page.getByText("Nearby devices")).toBeVisible();
+  const again = host.page.getByRole("button", { name: "Start again with a new code" });
+  await expect(again).toBeInViewport({ ratio: 1 });
   // Playwright's phone has an Android from before that permission.
   await expect(guest.page.getByText("Nearby devices")).toHaveCount(0);
   const blocked = "The browser blocks this page";

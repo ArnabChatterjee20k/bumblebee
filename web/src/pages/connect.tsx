@@ -343,7 +343,6 @@ export function Connect(props: {
           <p class="error" role="alert">
             {step.message}
           </p>
-          <ConnectionHints />
           <button
             type="button"
             class="button primary"
@@ -351,6 +350,7 @@ export function Connect(props: {
           >
             {props.begins ? "Start again with a new code" : "Scan again"}
           </button>
+          <ConnectionHints />
           <ConnectionDetails />
         </>
       )}

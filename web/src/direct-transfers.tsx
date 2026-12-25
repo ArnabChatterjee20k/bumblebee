@@ -4,7 +4,6 @@ import { ConnectionDetails } from "./connection-details";
 import { ConnectionHints } from "./connection-hints";
 import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
-import { hasFailedTry } from "./direct/connection-log";
 import { formatSize, percent } from "./format";
 import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
@@ -289,7 +288,7 @@ export function DirectCard(props: {
           )}
         </>
       )}
-      {sending && status === "failed" && hasFailedTry() && (
+      {transfer.unreached && (
         <>
           <ConnectionHints />
           <ConnectionDetails />

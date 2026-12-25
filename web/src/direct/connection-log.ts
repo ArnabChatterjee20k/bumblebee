@@ -63,10 +63,6 @@ export function logTry(title: string, rtc: RTCPeerConnection): (event: string) =
   return note;
 }
 
-/** Whether there is anything to tell about a transfer that failed. */
-export const hasFailedTry = () =>
-  tries.some(({ rtc, wasOpen }) => !wasOpen && rtc.connectionState === "closed");
-
 /** The last try knew where the other device is, asked it, and heard nothing at all. */
 export function wasUnanswered(): boolean {
   const last = tries.at(-1);
