@@ -91,8 +91,10 @@ function cameraThatSees(): void {
 
 /** Runs in the page. */
 function countConnections(): void {
-  const counted = window as unknown as { connections: number };
-  counted.connections = 0;
+  // On Android the page makes its connections in empty frames.
+  const isFrame = location.href === "about:blank" && parent !== window;
+  const counted = (isFrame ? parent : window) as unknown as { connections: number };
+  if (!isFrame) counted.connections = 0;
   window.RTCPeerConnection = class extends RTCPeerConnection {
     constructor(configuration?: RTCConfiguration) {
       super(configuration);
@@ -331,6 +333,7 @@ test("a link with a code contacts nobody before the person agrees", async ({
   await laptop.page.goto(link);
   await expect(question).toBeVisible();
   expect(await connectionsOf(laptop.page)).toBe(0);
+  expect(await connectionsOf(phone.page)).toBe(1); // so it does count
 });
 
 test("two people who both tapped Send connect too, and both get asked", async ({

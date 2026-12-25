@@ -48,6 +48,12 @@ export async function watchPage(
 
 /** A stalled network at an exact place, however fast or busy this computer is. */
 function controlDirectBytes(): void {
+  if (location.href === "about:blank" && parent !== window) {
+    // On Android the page makes its connections in empty frames. They count for the page.
+    const { RTCDataChannel: ofPage } = parent as unknown as typeof globalThis;
+    RTCDataChannel.prototype.send = ofPage.prototype.send;
+    return;
+  }
   window.sentDirectly = 0;
   window.sentSinceConnected = 0;
   const connected = new Set<RTCDataChannel>();

@@ -1,3 +1,4 @@
+import { freshConnection } from "../direct/fresh-connection";
 import { NO_ADDRESS, UNREACHABLE, withOwnAddress } from "../direct/own-address";
 import { randomId } from "../direct/random";
 import {
@@ -38,7 +39,7 @@ export class HandLink {
   address: string | null = null;
 
   private readonly fingerprints = { offer: "", answer: "" };
-  private readonly rtc = new RTCPeerConnection();
+  private readonly rtc = freshConnection();
   private readonly channel = this.rtc.createDataChannel("introduce", { negotiated: true, id: 0 });
   private isOpen = false;
   private isClosed = false;

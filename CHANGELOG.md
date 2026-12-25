@@ -17,6 +17,8 @@
 
 ### Fixed
 
+- Two phones connect when the hotspot was turned on while the page was already open. Chrome on Android did not hear of it, so the code had the
+  wrong addresses until the page was reloaded.
 - Two phones connect when one is on the hotspot of the other, also without mobile data. Browsers hide a device's address until the page may
   use the camera, behind a name that other devices can't look up on every network. When neither device could use the name of the other, they did
   not connect. Now the page asks for the camera before it makes a code, and one device that allows it is enough. The same happens with a
