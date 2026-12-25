@@ -20,7 +20,13 @@ import {
   OfferError,
   type ReconnectKey,
 } from "./messages";
-import { type CameraQuestion, isAddressHidden, NO_ADDRESS, SilentError } from "./own-address";
+import {
+  type CameraQuestion,
+  isAddressHidden,
+  NO_ADDRESS,
+  SilentError,
+  slowText,
+} from "./own-address";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
 import { type Download, Receiving } from "./receiving";
@@ -63,8 +69,8 @@ const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
 /** So soon after its first answer a device is asked again while it is connected to. */
 const ASK_AGAIN_AFTER = 1000;
-/** It has much to do then, and answers late. */
-const PATIENCE = 5000;
+/** A page that has nothing else to do answers much sooner. */
+const SLOW_ANSWER = 1500;
 const READ_AGAIN_AFTER = 3000;
 const DISTRUST_FOR = 60_000;
 const OTHERS_FIRST = 1000;
@@ -472,9 +478,14 @@ export class DirectMode extends Observable implements Direct {
           );
         }
         const { id, name } = now;
-        if (!(await this.isThere(id))) throw new SilentError(name);
+        const isAsking = camera?.isAllowed === null; // the card says so already
+        const slow = setTimeout(() => !isAsking && sending.explain(slowText(name)), SLOW_ANSWER);
+        const isThere = await this.isThere(id);
+        clearTimeout(slow);
+        if (!isThere) throw new SilentError(name);
+        if (!isAsking) sending.explain(null);
         // It may get lost right after its answer.
-        const watch = setTimeout(() => void this.isThere(id, PATIENCE), ASK_AGAIN_AFTER);
+        const watch = setTimeout(() => void this.isThere(id), ASK_AGAIN_AFTER);
         const wasAsking: boolean = camera?.isAllowed === null;
         try {
           const connection = this.openConnection(randomId(), now);
@@ -904,11 +915,11 @@ export class DirectMode extends Observable implements Direct {
   }
 
   /** One that files go to or come from is there, but may be too busy to say so. */
-  private async isThere(peerId: string, patience?: number): Promise<boolean> {
+  private async isThere(peerId: string): Promise<boolean> {
     const isBusy = this.transfers.some(
       ({ peer, status }) => peer.id === peerId && (status === "active" || status === "saving"),
     );
-    return isBusy || ((await this.introducer.isThere?.(peerId, patience)) ?? true);
+    return isBusy || ((await this.introducer.isThere?.(peerId)) ?? true);
   }
 
   /** Without a server, whoever is not listed is gone. With one, the list may only be late. */
