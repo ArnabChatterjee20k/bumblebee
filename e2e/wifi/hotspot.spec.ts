@@ -114,8 +114,13 @@ async function connect(first: Device, second: Device, file: string): Promise<voi
   const next = first.page.getByRole("button", { name: "The other device shows a code" });
   await expect(paste.or(next)).toBeVisible();
   if (await next.isVisible()) await next.click({ timeout: 2000 }).catch(() => {});
-  await paste.click();
-  await first.page.getByLabel("Paste its link").fill(answer);
+  // It opens by itself when the camera was refused.
+  const field = first.page.getByLabel("Paste its link");
+  await expect(async () => {
+    if (!(await field.isVisible())) await paste.click({ timeout: 1000 });
+    await expect(field).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await field.fill(answer);
   await first.page.getByRole("button", { name: "Connect", exact: true }).click();
 }
 
