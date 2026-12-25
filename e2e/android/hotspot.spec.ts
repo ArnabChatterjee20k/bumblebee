@@ -43,13 +43,13 @@ test("a code has the address of a hotspot that was turned on while the page was 
 
     await page.goto(SITE);
     const before = await answer(link);
-    await bare.shell("cmd wifi start-softap bee-hotspot open");
+    await bare.shell("su 0 cmd wifi start-softap bee-hotspot open");
     await expect.poll(hotspotAddress).toHaveLength(4);
     const address = Buffer.from(await hotspotAddress());
     expect(before.includes(address)).toBe(false);
     expect((await answer(link)).includes(address)).toBe(true);
   } finally {
-    await bare.shell("cmd wifi stop-softap");
+    await bare.shell("su 0 cmd wifi stop-softap");
     await bare.shell("svc wifi enable");
     await bare.adb("reverse", "--remove-all");
     server.kill();
