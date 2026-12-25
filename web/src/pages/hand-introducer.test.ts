@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { hashText } from "../chunk";
 import type { DirectTransfer } from "../direct";
+import { listTargets, mark } from "../targets";
 import { HandIntroducer } from "./hand-introducer";
 import type { HandLink } from "./hand-link";
 
@@ -97,15 +98,16 @@ test("a lost device is named until it is connected again, in the place it had", 
   const first = linked();
   await Promise.all([add(phone.introducer, first[0]), add(laptop.introducer, first[1])]);
   await settled();
+  const laptopId = phone.introducer.peers[0]?.id ?? "";
   first[0].close();
   expect(phone.introducer.peers).toEqual([]);
   expect(phone.introducer.lost).toEqual(["Laptop"]);
-  const transfer = { direction: "send", peer: { id: "hand-1", name: "Laptop" } } as DirectTransfer;
+  const transfer = { direction: "send", peer: { id: laptopId, name: "Laptop" } } as DirectTransfer;
   expect(phone.introducer.explainLoss(transfer)).toContain("Connect the devices again");
   const second = linked();
   await Promise.all([add(phone.introducer, second[0]), add(laptop.introducer, second[1])]);
   expect(phone.introducer.lost).toEqual([]);
-  expect(phone.introducer.peers[0]?.id).toBe("hand-1");
+  expect(phone.introducer.peers[0]?.id).toBe(laptopId);
   expect(phone.introducer.explainLoss(transfer)).toContain("send the same files again");
   // Before the second connection is noticed as lost, a third one is made.
   const third = linked();
@@ -331,4 +333,54 @@ test("what is kept in the browser can be anything", async () => {
   for (const kept of ["{", "null", "7", '[null,7,["x"],[1,2],[{},"y"]]'])
     await connectIn(new Map([["bumblebee.secrets", kept]]), laptop);
   expect(laptop.introducer.peers).toHaveLength(4);
+});
+
+test("devices of the same name get different marks, and hear their own", async () => {
+  const laptop = make("Laptop");
+  const connect = async (name: string) => {
+    const phone = make(name);
+    const [a, b] = linked();
+    const [peer] = await Promise.all([add(laptop.introducer, a), add(phone.introducer, b)]);
+    await settled();
+    return { phone, peer, end: () => a.close() };
+  };
+  const first = await connect("Phone");
+  const other = await connect("Tablet");
+  expect(first.phone.introducer.ownMarks).toEqual([]);
+  const second = await connect("Phone");
+  const marks = [first, second].map(({ phone }) => phone.introducer.ownMarks[0]?.mark);
+  expect(new Set(marks).size).toBe(2);
+  const peers = laptop.introducer.peers.map((peer) => ({ ...peer, paired: false }));
+  const names = listTargets(null, peers).map(({ name }) => name);
+  expect(names).toEqual([`Phone ${marks[0]}`, "Tablet", `Phone ${marks[1]}`]);
+  expect(other.phone.introducer.ownMarks).toEqual([]);
+
+  // It stays through questions and new names, and goes when it is of no use.
+  laptop.introducer.greet();
+  await laptop.introducer.isThere(first.peer.id);
+  await settled();
+  expect(first.phone.introducer.ownMarks).toEqual([{ at: "Laptop", mark: marks[0] }]);
+  second.phone.device.name = "Riya";
+  second.phone.introducer.greet();
+  await settled();
+  expect(first.phone.introducer.ownMarks).toEqual([]);
+  expect(second.phone.introducer.ownMarks).toEqual([]);
+});
+
+test("a mark is made again when another device here has it", async () => {
+  const laptop = make("Laptop");
+  let calls = 0;
+  const real = crypto.getRandomValues.bind(crypto);
+  // Each device takes a ticket and an id. All ids are the same until the tenth.
+  vi.spyOn(crypto, "getRandomValues").mockImplementation((bytes) => {
+    real(bytes);
+    if (++calls < 10) (bytes as unknown as Uint8Array).fill(7);
+    return bytes;
+  });
+  for (const name of ["Phone", "Phone"]) {
+    const [a, b] = linked();
+    await Promise.all([add(laptop.introducer, a), add(make(name).introducer, b)]);
+  }
+  vi.restoreAllMocks();
+  expect(new Set(laptop.introducer.peers.map(({ id }) => mark(id))).size).toBe(2);
 });
