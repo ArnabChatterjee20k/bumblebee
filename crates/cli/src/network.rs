@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, IoSlice};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::task::{Context as Task, Poll, ready};
 use std::time::Duration;
 
@@ -31,6 +31,8 @@ use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{ServerConfig, crypto};
 use tokio_rustls::server::TlsStream;
+
+use crate::ongoing::{Ends, ended};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connection may take to send the start of a request, and stay open between requests.
@@ -166,7 +168,8 @@ async fn talk(
     routes: TowerToHyperService<Router>,
     mut stopped: watch::Receiver<()>,
 ) {
-    let slow = Arc::new(Mutex::new(None));
+    let slow = watch::Sender::new(None);
+    let mut removed = pin!(removed(slow.subscribe()));
     let stream = Patient {
         stream: Some(stream),
         slow: slow.clone(),
@@ -178,7 +181,8 @@ async fn talk(
         async move {
             let mut answer = answer.await?;
             if let Some(taken) = answer.extensions_mut().remove::<TakesItsTime>() {
-                *slow.lock().unwrap_or_else(PoisonError::into_inner) = Some(taken);
+                let ends = answer.extensions_mut().remove::<Ends>();
+                slow.send_replace(Some(Slow { taken, ends }));
                 // The browser closes the connection when it has read all of it.
                 let close = HeaderValue::from_static("close");
                 answer.headers_mut().insert(header::CONNECTION, close);
@@ -195,6 +199,8 @@ async fn talk(
     let mut connection = pin!(connection);
     tokio::select! {
         _ = &mut connection => {}
+        // Also when it waits for a browser that reads nothing.
+        () = &mut removed => {}
         _ = stopped.changed() => {
             connection.as_mut().graceful_shutdown();
             let _ = connection.await;
@@ -206,6 +212,21 @@ async fn talk(
 /// is called when the browser has taken all that was sent.
 #[derive(Clone)]
 pub struct TakesItsTime(pub Arc<dyn Fn() + Send + Sync>);
+
+#[derive(Clone)]
+struct Slow {
+    taken: TakesItsTime,
+    ends: Option<Ends>,
+}
+
+/// Resolves when the device that downloads over this connection was removed.
+async fn removed(mut slow: watch::Receiver<Option<Slow>>) {
+    let slow = slow
+        .wait_for(Option::is_some)
+        .await
+        .map(|slow| slow.clone());
+    ended(slow.ok().flatten().and_then(|slow| slow.ends)).await;
+}
 
 /// What `Patient` needs to know about a connection, with TLS or without.
 trait Connection: AsyncRead + AsyncWrite + Unpin + Send + 'static {
@@ -231,7 +252,7 @@ impl Connection for TlsStream<TcpStream> {
 struct Patient<S: Connection> {
     /// `None` only while dropping.
     stream: Option<S>,
-    slow: Arc<Mutex<Option<TakesItsTime>>>,
+    slow: watch::Sender<Option<Slow>>,
     /// Everything was given to the system, without an error.
     sent: bool,
 }
@@ -247,31 +268,48 @@ impl<S: Connection> Drop for Patient<S> {
         let Some(mut stream) = self.stream.take() else {
             return;
         };
-        let slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(TakesItsTime(taken)) = slow.clone().filter(|_| self.sent) else {
+        let Some(Slow { taken, ends }) = self.slow.borrow().clone() else {
             return;
         };
+        if ends.as_ref().is_some_and(Ends::is_over) {
+            return drop_what_waits(&stream);
+        }
+        if !self.sent {
+            return;
+        }
         // There is none when the program is ending.
         let Ok(runtime) = Handle::try_current() else {
             return;
         };
         runtime.spawn(timeout(DOWNLOAD_PAUSE, async move {
-            // The answer said that the connection ends with it. Those who wait for the server to
-            // begin are told a little later.
-            if let Ok(result) = timeout(CLOSING, closed(&mut stream)).await {
-                result?;
-            } else {
-                stream.shutdown().await?;
-                closed(&mut stream).await?;
+            tokio::select! {
+                read = is_read(&mut stream) => if read.is_ok() {
+                    taken.0();
+                },
+                () = ended(ends) => drop_what_waits(&stream),
             }
-            // Someone who left early closes it too, and then the system refuses what arrives.
-            sleep(REFUSAL).await;
-            if stream.socket().take_error()?.is_none() {
-                taken();
-            }
-            io::Result::Ok(())
         }));
     }
+}
+
+/// Resolves when the browser has read everything. An error when it left early.
+async fn is_read(stream: &mut impl Connection) -> io::Result<()> {
+    // The answer said that the connection ends with it. Those who wait for the server to begin are
+    // told a little later.
+    if let Ok(result) = timeout(CLOSING, closed(stream)).await {
+        result?;
+    } else {
+        stream.shutdown().await?;
+        closed(stream).await?;
+    }
+    // Someone who left early closes it too, and then the system refuses what arrives.
+    sleep(REFUSAL).await;
+    stream.socket().take_error()?.map_or(Ok(()), Err)
+}
+
+/// The system holds several megabytes ready, and would still send them.
+fn drop_what_waits(stream: &impl Connection) {
+    let _ = stream.socket().set_zero_linger();
 }
 
 /// Resolves when the other side has closed the connection. An error when it was cut.
@@ -323,12 +361,9 @@ impl<S: Connection> AsyncWrite for Patient<S> {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, task: &mut Task<'_>) -> Poll<io::Result<()>> {
-        let slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
-        if slow.is_none() {
-            drop(slow);
+        if self.slow.borrow().is_none() {
             return self.stream().poll_shutdown(task);
         }
-        drop(slow);
         // The browser closes it first; see `drop`.
         let flushed = ready!(self.as_mut().stream().poll_flush(task));
         self.sent = flushed.is_ok();

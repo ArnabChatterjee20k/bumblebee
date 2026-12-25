@@ -6,6 +6,7 @@ mod handing_over;
 mod introductions;
 mod pairing;
 mod reachable;
+mod removed;
 mod support;
 mod terminal;
 mod transfers;
