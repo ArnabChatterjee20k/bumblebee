@@ -836,7 +836,7 @@ test("the sender hears that all is well only after saving", async () => {
   await reaches(receiving, "failed");
   expect(receiving.snapshot.message).toMatch(/This device is out of space/);
   await reaches(sending, "failed");
-  expect(sending.snapshot.message).toMatch(/ is out of space. Free some up there/);
+  expect(sending.snapshot.message).toMatch(/Pixel doesn’t have enough space for this/);
 });
 
 test("a transfer never ends well when stored chunks are gone", async () => {

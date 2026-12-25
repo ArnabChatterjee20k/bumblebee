@@ -1,3 +1,4 @@
+import { truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Browser } from "@playwright/test";
 import { Device } from "../support/device";
@@ -162,6 +163,7 @@ test("after a folder that didn't fit, its pieces can be deleted and files arrive
   await small.getByRole("button", { name: /^Delete “Goa trip” \([\d.]+ MB\)$/ }).click();
   await small.getByRole("button", { name: /^Delete [\d.]+ MB\?$/ }).click();
   await expect(folder).toHaveCount(0);
+  await expect(small).toContainText("Deleted. Anna’s phone can send these files again now.");
 
   await phone.chooseFiles(second);
   const again = otherPhone.transfer("second.jpg");
@@ -195,8 +197,32 @@ test("what the browser has no space for goes into a folder, or is refused at onc
   await pc.page.evaluate(() => Object.assign(window, { showDirectoryPicker: undefined }));
   const film = await makeFile(scratch, "film.mp4", 6_000_000);
   await phone.chooseFiles(film);
-  await expect(phone.transfer("film.mp4")).toContainText("has space for only 4.0 MB.");
+  await expect(phone.transfer("film.mp4")).toContainText("doesn’t have enough space for this");
+  await expect(phone.transfer("film.mp4")).not.toContainText("4.0 MB");
   await expect(pc.transfer("film.mp4")).toContainText("Private windows get little");
+});
+
+test("a film larger than what Chrome says is free can be accepted", async ({
+  pc,
+  phone,
+  scratch,
+}) => {
+  // Takes no space on the disk, and only its size is told before anyone accepts.
+  const film = join(scratch, "film.mp4");
+  await writeFile(film, "");
+  await truncate(film, 12_000_000_000);
+  const free = await pc.page.evaluate(async () => {
+    const { quota = 0, usage = 0 } = await navigator.storage.estimate();
+    return quota - usage;
+  });
+  expect(free).toBeLessThan(12_000_000_000);
+  phone.sendTo(COMPUTER, "Directly");
+  await phone.chooseFiles(film);
+  const card = pc.transfer("film.mp4");
+  await expect(card.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+  await pc.page.waitForTimeout(1000); // it may still be compared
+  await expect(card.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+  await expect(card).not.toContainText("This needs");
 });
 
 test("thousands of files go into a folder of choice", async ({

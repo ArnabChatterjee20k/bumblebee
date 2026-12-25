@@ -181,11 +181,16 @@ export const othersHolding = (
 /** The way out is on the card that says there is no space, wherever the others are in the list. */
 function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
   const [problem, setProblem] = useState<string | null>(null);
+  const [hasDeleted, setHasDeleted] = useState(false);
   const others = othersHolding(direct.state, transfer);
-  if (others.length === 0) return null;
   return (
     <>
-      <p>This page still keeps files from before. Deleting them here makes space:</p>
+      {hasDeleted && !directActive(transfer) && (
+        <p role="status">Deleted. {transfer.peer.name} can send these files again now.</p>
+      )}
+      {others.length > 0 && (
+        <p>This page still keeps files from before. Deleting them here makes space:</p>
+      )}
       <div class="actions">
         {others.map(({ id, label, bytes, isStored }) => (
           <ConfirmButton
@@ -196,7 +201,10 @@ function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Dir
             explanation="Only this page’s copy goes. What you saved or downloaded stays."
             onConfirm={() => {
               const deleting = isStored ? direct.deleteStored(id) : direct.dismiss(id);
-              deleting.catch(() => setProblem(NOT_DELETED));
+              deleting.then(
+                () => setHasDeleted(true),
+                () => setProblem(NOT_DELETED),
+              );
             }}
           />
         ))}
@@ -209,6 +217,11 @@ function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Dir
     </>
   );
 }
+
+const whatCancelDeletes = ({ savedTo }: DirectTransfer) =>
+  savedTo === "folder"
+    ? "Files already saved in the folder stay. The rest of what arrived is deleted."
+    : "What arrived so far is deleted.";
 
 const NOT_DELETED = "This could not be deleted. Close other tabs with this page and try again.";
 
@@ -363,9 +376,19 @@ export function DirectCard(props: {
                 Accept
               </button>
             )}
-            <button type="button" class="button" onClick={() => direct.decline(id)}>
-              Decline
-            </button>
+            {transfer.transferred > 0 ? (
+              <ConfirmButton
+                label="Decline"
+                question="Decline and delete?"
+                explanation="What this page already has of it is deleted."
+                prominent
+                onConfirm={() => direct.decline(id)}
+              />
+            ) : (
+              <button type="button" class="button" onClick={() => direct.decline(id)}>
+                Decline
+              </button>
+            )}
             {window.showDirectoryPicker && (
               <button
                 type="button"
@@ -391,7 +414,7 @@ export function DirectCard(props: {
           <ConfirmButton
             label="Cancel"
             question={sending ? "Stop sending?" : "Stop receiving?"}
-            explanation={sending ? undefined : "What arrived so far is deleted."}
+            explanation={sending ? undefined : whatCancelDeletes(transfer)}
             onConfirm={() => direct.cancel(id)}
           />
         )}

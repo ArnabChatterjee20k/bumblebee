@@ -32,6 +32,7 @@ beforeEach(() => {
   FakePeerConnection.reachable = true;
   FakePeerConnection.losesAll = false;
   FakeChannel.lie = null;
+  FakeChannel.controlSent = [];
   vi.stubGlobal("WebSocket", server.socketClass);
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
@@ -283,14 +284,51 @@ test("a folder that doesn't fit is refused before anyone accepts, and files stil
 
   await phone.device.send(tabletId(), folderOf(4));
   await eventually(() => phone.is("failed"));
-  // 4 and 2.5 pieces of 8 MiB
-  expect(phone.first().message).toMatch(/33.6 MB.*Tablet.*only 20.9 MB/);
+  // Nobody accepted, so the other device doesn't hear how much there is.
+  expect(phone.first().message).toMatch(/^Tablet doesn’t have enough space for this/);
+  const heard = FakeChannel.controlSent.filter((text) => text.includes('"full"'));
+  expect(heard).toEqual(['{"type":"cancel","reason":"full"}']);
   await eventually(() => tablet.is("failed"));
+  // 4 and 2.5 pieces of 8 MiB
   expect(tablet.first().message).toMatch(/33.6 MB.*this page store only 20.9 MB/);
 
   await sendSmall(devices);
   await eventually(() => phone.is("done"));
   expect(downloads.map(({ name }) => name)).toEqual(["small", "small"]);
+});
+
+test("offers that are refused for lack of space count as tries", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  limitStorage(tablet, 10, "told");
+  for (let i = 0; i < 5; i++) {
+    await phone.device.send(tabletId(), [file(`big${i}`, 1000)]);
+    await eventually(() => phone.is("failed"));
+  }
+  await eventually(() => expect(tablet.device.state.warning).not.toBe(null));
+});
+
+test("the 10 GiB that Chrome tells every page are no limit", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const estimate = async () => ({ quota: 5 + 10 * 2 ** 30, usage: 5 });
+  vi.stubGlobal("navigator", { storage: { estimate } });
+  const film = file("film", 1);
+  Object.defineProperty(film.file, "size", { value: 12e9 });
+  await phone.device.send(tabletId(), [film]);
+  await eventually(() => tablet.is("waiting"));
+  await pause(50);
+  tablet.is("waiting");
+  expect(tablet.first().lacksSpace).toBe(false);
+});
+
+test("declining keeps the notes about files that are in a folder already", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  const forget = vi.spyOn(tablet.store, "forget");
+  tablet.device.decline(tablet.first().id);
+  await eventually(() => phone.is("declined"));
+  await pause(50);
+  expect(forget).not.toHaveBeenCalled();
 });
 
 test("what arrived of a folder that doesn't fit can be deleted, and files arrive again", async () => {

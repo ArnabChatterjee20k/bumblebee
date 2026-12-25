@@ -97,9 +97,9 @@ export class Receiving extends Session {
     return this.ended ? this.bytesHeld : 0;
   }
 
-  /** The sender didn't just leave: the person said no, or the page did for lack of space. */
-  get wasAnswered(): boolean {
-    return this.stage === "declined" || this.reason === "full";
+  /** How much space there is here is told only to someone whose files the person wanted. */
+  protected override get goodbye(): Control {
+    return this.accepted ? super.goodbye : { type: "cancel", reason: this.reason };
   }
 
   /** Shows the offer and what of it is already here. */
@@ -196,7 +196,7 @@ export class Receiving extends Session {
 
   /**
    * While the person is asked: whether the browser has space for it. If not, and no folder can be
-   * chosen instead, there is nothing to ask, and both devices say why.
+   * chosen instead, there is nothing to ask, and both devices say so.
    */
   async judgeSpace(): Promise<void> {
     if (this.stage !== "waiting") return;

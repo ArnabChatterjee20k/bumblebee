@@ -43,7 +43,7 @@ interface Known {
 }
 
 const VANISHING =
-  "Several offers disappeared before you could answer. The connection may be bad, or someone may be trying to get between your devices. Compare the check number before you accept.";
+  "Several offers ended before you could answer. The connection may be bad, or someone may be trying to get between your devices. Compare the check number before you accept.";
 const TOO_MANY =
   "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don’t expect. Sending through a computer still works.";
 const UNREADABLE =
@@ -277,7 +277,10 @@ export class DirectMode extends Observable implements Direct {
   decline(id: string): void {
     const receiving = this.receiving(id);
     receiving?.decline();
-    if (receiving?.status === "declined") this.freeSpaceOf(receiving);
+    // Without pieces there are at most notes about files in a folder, and they take no space.
+    if (receiving?.status === "declined" && receiving.snapshot.transferred > 0) {
+      this.freeSpaceOf(receiving);
+    }
   }
 
   submitPin(id: string, pin: string): void {
@@ -609,8 +612,7 @@ export class DirectMode extends Observable implements Direct {
     this.show(receiving);
     if (attempt) this.tryGuard.forgive(attempt);
     receiving.ask(control).then(() => {
-      if (cameBack || receiving.accepted || receiving.wasAnswered) return;
-      this.countTry();
+      if (!cameBack && !receiving.accepted && receiving.status !== "declined") this.countTry();
     });
   }
 

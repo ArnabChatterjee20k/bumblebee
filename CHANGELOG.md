@@ -22,8 +22,9 @@
 ### Fixed
 
 - A folder that is too big for what the browser lets the page store no longer blocks later files without a word. If the browser says so before,
-  both devices show how much it needs and how much fits, and nothing is sent. Otherwise the message has buttons that delete what is in the way and
-  say how much that frees. Cancelling or declining on the receiving device deletes what arrived.
+  nothing is sent, and the receiving device shows how much it needs and how much fits. Otherwise both show it when the space runs out. The
+  message there has buttons that delete what is in the way and say how much that frees. Cancelling or declining on the receiving device deletes
+  what arrived, after a question.
 - Making a code, or connecting, no longer fails now and then with a technical message of the browser.
 - Two phones connect when the hotspot was turned on while the page was already open. Chrome on Android did not hear of it, so the code had the
   wrong addresses until the page was reloaded. Also with "Desktop site" switched on.
