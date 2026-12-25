@@ -253,6 +253,8 @@ A sender that cancels an accepted transfer can't know whether `cancel` arrived. 
 
 `cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), `"tries"`, see the check number below, or `"unclear"` when the offer can't be right: `transfer` doesn't fit the files, or a path, size or time is not allowed. Then both pages tell people, the receiver's at most once in 10 minutes. A page of an earlier version doesn't send it and ignores it.
 
+`"full"` can come before the person has answered: when the browser says that the files don't fit in what this page may store, and no folder can be chosen instead, there is nothing to ask. Such an offer counts as one that came to nothing. After an `accept`, `"full"` also has `"needed"` and `"space"`, in bytes, when they are known: the size of the transfer, and how much of it the browser could keep, rounded down to 100 kB. Before an `accept` they are never sent, because how much space a device has is nobody's business. Both are only for showing. An earlier version sends neither and ignores them.
+
 Both sides show the same 6-digit check number, so people notice others in between. It protects only while both run the real page: whoever delivers the page, or can change it on plain http, can show any number.
 
 How it is made:

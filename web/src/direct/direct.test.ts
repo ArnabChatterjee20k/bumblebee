@@ -33,6 +33,7 @@ beforeEach(() => {
   FakePeerConnection.reachable = true;
   FakePeerConnection.losesAll = false;
   FakeChannel.lie = null;
+  FakeChannel.controlSent = [];
   vi.stubGlobal("WebSocket", server.socketClass);
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   vi.stubGlobal("location", { protocol: "http:", host: "bee", origin: "http://bee" });
@@ -262,6 +263,167 @@ async function pretendToBe(
     stranger.device.state.peers.find(({ name }) => name === "Tablet")?.id ?? "";
   return { stranger, tabletId };
 }
+
+/** A page that may store only this much. Some browsers say so, others only refuse to store more. */
+function limitStorage({ store }: { store: Store }, quota: number, told: "told" | "untold") {
+  const usage = async () => (await store.storedFiles()).reduce((sum, { bytes }) => sum + bytes, 0);
+  const putChunks = store.putChunks.bind(store);
+  store.putChunks = async (id, chunks) => {
+    const more = chunks.reduce((sum, { data }) => sum + data.length, 0);
+    if ((await usage()) + more > quota) throw new DOMException("", "QuotaExceededError");
+    await putChunks(id, chunks);
+  };
+  const estimate = async () => ({ quota: told === "told" ? quota : 1e12, usage: await usage() });
+  vi.stubGlobal("navigator", { storage: { estimate } });
+}
+
+const heldBy = async ({ store }: { store: Store }) =>
+  (await store.storedFiles()).reduce((sum, { bytes }) => sum + bytes, 0);
+
+const folderOf = (count: number) =>
+  Array.from({ length: count }, (_, i) => file(`trip/${i}`, CHUNK_SIZE));
+
+async function sendSmall({ phone, tablet, tabletId }: Awaited<ReturnType<typeof twoDevices>>) {
+  await phone.device.send(tabletId(), [file("small", 100)]);
+  await eventually(() => expect(tablet.first().label).toBe("small"));
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+}
+
+test("a folder that doesn't fit is refused before anyone accepts, and files still arrive", async () => {
+  const devices = await twoDevices();
+  const { phone, tablet, tabletId } = devices;
+  limitStorage(tablet, 2.5 * CHUNK_SIZE, "told");
+  await sendSmall(devices);
+  await eventually(() => phone.is("done"));
+
+  await phone.device.send(tabletId(), folderOf(4));
+  await eventually(() => phone.is("failed"));
+  // Nobody accepted, so the other device doesn't hear how much there is.
+  expect(phone.first().message).toMatch(/^Tablet doesn’t have enough space for this/);
+  const heard = FakeChannel.controlSent.filter((text) => text.includes('"full"'));
+  expect(heard).toEqual(['{"type":"cancel","reason":"full"}']);
+  await eventually(() => tablet.is("failed"));
+  // 4 and 2.5 pieces of 8 MiB
+  expect(tablet.first().message).toMatch(/33.6 MB.*this page store only 20.9 MB/);
+
+  await sendSmall(devices);
+  await eventually(() => phone.is("done"));
+  expect(downloads.map(({ name }) => name)).toEqual(["small", "small"]);
+});
+
+test("offers that are refused for lack of space count as tries", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  limitStorage(tablet, 10, "told");
+  for (let i = 0; i < 5; i++) {
+    await phone.device.send(tabletId(), [file(`big${i}`, 1000)]);
+    await eventually(() => phone.is("failed"));
+  }
+  await eventually(() => expect(tablet.device.state.warning).not.toBe(null));
+});
+
+test("the 10 GiB that Chrome tells every page are no limit", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const estimate = async () => ({ quota: 5 + 10 * 2 ** 30, usage: 5 });
+  vi.stubGlobal("navigator", { storage: { estimate } });
+  const film = file("film", 1);
+  Object.defineProperty(film.file, "size", { value: 12e9 });
+  await phone.device.send(tabletId(), [film]);
+  await eventually(() => tablet.is("waiting"));
+  await pause(50);
+  tablet.is("waiting");
+  expect(tablet.first().lacksSpace).toBe(false);
+});
+
+test("declining keeps the notes about files that are in a folder already", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  const forget = vi.spyOn(tablet.store, "forget");
+  tablet.device.decline(tablet.first().id);
+  await eventually(() => phone.is("declined"));
+  await pause(50);
+  expect(forget).not.toHaveBeenCalled();
+});
+
+test("what arrived of a folder that doesn't fit can be deleted, and files arrive again", async () => {
+  const devices = await twoDevices();
+  const { phone, tablet, tabletId } = devices;
+  limitStorage(tablet, 2 * CHUNK_SIZE + 150, "untold");
+  await sendSmall(devices);
+  await eventually(() => phone.is("done"));
+
+  await phone.device.send(tabletId(), folderOf(4));
+  await eventually(() => expect(tablet.first().label).toBe("trip"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => tablet.is("failed"));
+  expect(tablet.first().message).toMatch(/33.6 MB.*this page store only 16.7 MB/);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/33.6 MB.*Tablet.*only 16.7 MB/);
+  await eventually(() => expect(tablet.first().held).toBe(2 * CHUNK_SIZE));
+  const { id } = tablet.first();
+
+  await sendSmall(devices);
+  await eventually(() => tablet.is("failed"));
+  expect(tablet.first().lacksSpace).toBe(true);
+
+  await tablet.device.dismiss(id);
+  await sendSmall(devices);
+  await eventually(() => phone.is("done"));
+});
+
+test("space is judged again after something was deleted while an offer waits", async () => {
+  vi.stubGlobal("showDirectoryPicker", () => {});
+  const { phone, tablet, tabletId } = await twoDevices();
+  limitStorage(tablet, 4 * CHUNK_SIZE, "told");
+  await phone.device.send(tabletId(), folderOf(3));
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("done"));
+  const { id } = tablet.first();
+  await phone.device.send(tabletId(), [...folderOf(1), file("b", CHUNK_SIZE)]);
+  await eventually(() => expect(tablet.first().lacksSpace).toBe(true));
+  tablet.is("waiting");
+  await tablet.device.dismiss(id);
+  await eventually(() => expect(tablet.first().lacksSpace).toBe(false));
+  expect(tablet.first().message).toBe(null);
+});
+
+test("a folder that was chosen takes what the page itself has no space for", async () => {
+  vi.stubGlobal("showDirectoryPicker", () => {});
+  const { phone, tablet, tabletId } = await twoDevices();
+  limitStorage(tablet, 2.5 * CHUNK_SIZE, "told");
+  await phone.device.send(tabletId(), folderOf(4));
+  await eventually(() => expect(tablet.first().lacksSpace).toBe(true));
+  tablet.is("waiting");
+  phone.is("waiting");
+  tablet.device.decline(tablet.first().id);
+});
+
+test.each(["cancel", "decline"] as const)(
+  "%s by the receiver gives back the space at once",
+  async (way) => {
+    const { phone, tablet, tabletId } = await twoDevices();
+    const files = [file("big", 4 * CHUNK_SIZE)];
+    await phone.device.send(tabletId(), files);
+    await eventually(() => tablet.is("waiting"));
+    await tablet.device.accept(tablet.first().id);
+    await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+    if (way === "decline") {
+      phone.device.cancel(phone.first().id);
+      await eventually(() => tablet.is("cancelled"));
+      // It can go on later, so this is for the person to delete.
+      await eventually(() => expect(tablet.first().held).toBeGreaterThan(0));
+      await phone.device.send(tabletId(), files);
+      await eventually(() => tablet.is("waiting"));
+      expect(await heldBy(tablet)).toBeGreaterThan(0);
+    }
+    tablet.device[way](tablet.first().id);
+    await eventually(async () => expect(await heldBy(tablet)).toBe(0));
+    expect(await tablet.store.transfers()).toEqual([]);
+    await eventually(() => expect(tablet.first().held).toBe(0));
+  },
+);
 
 test("another device with the same id and files leaves a running transfer alone", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
