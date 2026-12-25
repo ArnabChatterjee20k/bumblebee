@@ -166,12 +166,26 @@ export function Home(props: {
     if (!isDirect && recipient) session?.send(recipient, files);
     else if (isDirect && peerId) sendDirectly(peerId, files);
   };
-  const sendAgain = ({ id, message }: DirectTransfer) =>
-    setOpen({ is: "code", files: direct.filesOf(id), why: message ?? undefined, insteadOf: id });
-  const silent = byHand && direct.state.transfers.find(({ unsent }) => unsent === "silent");
+  const askAgain = (is: "recipient" | "code", { id, message }: DirectTransfer) =>
+    setOpen({ is, files: direct.filesOf(id), why: message ?? undefined, insteadOf: id });
+  const resend = (peerId: string, id: string) => {
+    sendDirectly(peerId, direct.filesOf(id));
+    void direct.dismiss(id);
+  };
+  const sendAgain = (transfer: DirectTransfer) => {
+    // One that waits for an answer is connected, and that didn't help.
+    if (!transfer.unsent || recipients.length === 0) return askAgain("code", transfer);
+    const { id } = transfer.peer;
+    if (recipients.some(({ peerId }) => peerId === id)) resend(id, transfer.id);
+    else askAgain("recipient", transfer);
+  };
+  const silent = direct.state.transfers.filter(({ unsent }) => unsent === "silent");
+  const saidBefore = useRef<string[]>([]);
   useEffect(() => {
-    if (silent && !open) sendAgain(silent);
-  }, [silent?.id]);
+    const news = silent.find(({ id }) => !saidBefore.current.includes(id));
+    saidBefore.current = silent.map(({ id }) => id);
+    if (byHand && news && !open) askAgain("code", news);
+  }, [silent.map(({ id }) => id).join()]);
   const replaced =
     open && "insteadOf" in open
       ? direct.state.transfers.find(({ id }) => id === open.insteadOf)
@@ -180,14 +194,10 @@ export function Home(props: {
   useEffect(() => {
     if (hasBegun) close(); // the other device answered after all
   }, [hasBegun]);
-  /** Only to the device that the files were for. */
-  const sendUnsent = (peerId: string, isAgain: boolean) => {
-    const { peers, transfers } = direct.state;
-    const name = peers.find(({ id }) => id === peerId)?.name;
-    for (const { id, unsent, peer } of transfers) {
-      if (!unsent || !(peer.id === peerId || (isAgain && peer.name === name))) continue;
-      sendDirectly(peerId, direct.filesOf(id));
-      void direct.dismiss(id);
+  /** Only to the device that the files were for. It has proven that, which a name doesn't. */
+  const sendUnsent = (peerId: string) => {
+    for (const { id, unsent, peer } of direct.state.transfers) {
+      if (unsent && peer.id === peerId) resend(peerId, id);
     }
   };
   const newest = useRef<OutgoingFile[]>(undefined);
@@ -383,10 +393,11 @@ export function Home(props: {
               state={session?.state ?? null}
               newcomer={open.newcomer ?? null}
               onSend={(target, isDirect) => {
-                sendTo(target, isDirect, open.files);
                 close();
+                sendTo(target, isDirect, open.files); // it may open the window again
+                if (open.insteadOf) void direct.dismiss(open.insteadOf);
               }}
-              onOther={() => setOpen({ is: "code", files: open.files })}
+              onOther={() => setOpen({ ...open, is: "code" })}
             />
           )}
           {open.is === "code" && !byHand && (
@@ -422,7 +433,8 @@ export function Home(props: {
                 if (open.is === "code") {
                   sendDirectly(id, open.files);
                   if (open.insteadOf) void direct.dismiss(open.insteadOf);
-                } else sendUnsent(id, open.is === "again");
+                }
+                sendUnsent(id);
                 // A transfer that goes on is what they want to see. Otherwise files are still to come.
                 if (open.is !== "receive" || direct.state.transfers.some(directActive)) close();
               },

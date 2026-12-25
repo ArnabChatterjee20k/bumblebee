@@ -986,12 +986,45 @@ test.describe("files, then a folder, then files again", () => {
     await laptop.closeDialog();
     await expect(laptop.transfer("Album")).toContainText(SILENT);
     goOn();
-    await laptop.transfer("Album").getByRole("button", { name: "Connect again" }).click();
-    await connectAgain(laptop, phone, album);
+    // Connected for other files, the device gets these too.
+    await (await laptop.openChooser()).setFiles(three);
+    await connectAgain(laptop, phone, three);
     await expect(page.getByText(SILENT)).toHaveCount(0);
     await arrives(laptop, phone, "Album");
-    await (await laptop.openChooser()).setFiles(three);
     await arrives(laptop, phone, "three.jpg");
+  });
+
+  test("never to another device that only has the same name", async ({
+    phone,
+    laptop,
+    newDevice,
+    baseURL,
+    scratch,
+  }) => {
+    test.slow();
+    const { one, three } = await make(scratch);
+    const twin = await prepare(await newDevice("computer", LAPTOP), baseURL ?? "");
+    await phone.stallDirectAfter(1);
+    await connect(phone, laptop, one);
+    await laptop.transfer("one.jpg").getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(phone.transfer("one.jpg")).toContainText("Sending");
+    const goOn = await stopPage(laptop);
+    await (await phone.openChooser()).setFiles(three);
+    await expect(
+      phone.transfer("three.jpg").getByRole("button", { name: "Connect again" }),
+    ).toBeVisible({ timeout: 60_000 });
+    goOn();
+    if (await phone.page.getByRole("dialog").isVisible()) await phone.closeDialog();
+    await phone.page.getByRole("alert").getByRole("button", { name: "Connect again" }).click();
+    await openInWindow(twin, phone);
+    await finishWith(phone, twin.page);
+    await expect(phone.page.getByRole("dialog")).toHaveCount(0);
+    await phone.page.waitForTimeout(3000);
+    await expect(twin.transfer("three.jpg")).toHaveCount(0);
+    // Now the person can choose it.
+    await phone.transfer("three.jpg").getByRole("button", { name: "Connect again" }).click();
+    await phone.page.getByRole("dialog").getByRole("button", { name: LAPTOP, exact: true }).click();
+    await expect(twin.transfer("three.jpg")).toContainText("wants to send you");
   });
 });
 
