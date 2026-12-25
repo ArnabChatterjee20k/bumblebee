@@ -22,6 +22,7 @@ export abstract class Session {
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
   checkNumber: string | null = null;
+  protected unsent: DirectTransfer["unsent"] = null;
   private readonly speed = new SpeedMeter();
 
   constructor(
@@ -40,6 +41,10 @@ export abstract class Session {
 
   get ended(): boolean {
     return ["done", "declined", "cancelled", "failed"].includes(this.stage);
+  }
+
+  get isConnected(): boolean {
+    return this.control !== null;
   }
 
   /** The other page should have told its part of the number by now. */
@@ -63,6 +68,7 @@ export abstract class Session {
       checkNumber: this.checkNumber,
       numberMissing: this.numberMissing,
       message: this.message,
+      unsent: this.unsent,
       savedTo: this.savedTo,
     };
   }

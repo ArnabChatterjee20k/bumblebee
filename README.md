@@ -203,6 +203,9 @@ started with `--tls` too.
 If the phone can't open the page, the computer's firewall is the usual reason: allow incoming connections on port 7878. Guest
 Wi-Fi often keeps devices apart; use your normal network.
 
+If two devices don't connect directly and one has Android 17 or newer, look there at Settings > Apps > Chrome (or your browser) >
+Permissions > **Nearby devices**. Choose Allow, reload the page and try again.
+
 ## Pausing and resuming
 
 Tap **Pause**, and later **Resume**. After a reload or a closed browser, open the page again and tap **Choose the same files** on

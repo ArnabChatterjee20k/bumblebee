@@ -1241,6 +1241,7 @@ test("devices that cannot reach each other", async () => {
   await phone.device.send(tabletId(), [file("a", 5)]);
   for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(7300);
   phone.is("failed");
+  expect(phone.first()).toMatchObject({ unsent: "unreached" });
   expect(phone.first().message).toMatch(/use a computer running bumblebee/);
   expect(tablet.device.state.transfers).toEqual([]);
 });

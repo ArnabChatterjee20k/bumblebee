@@ -1,9 +1,9 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { ConnectionDetails } from "./connection-details";
+import { ConnectionHints } from "./connection-hints";
 import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
-import { hasFailedTry } from "./direct/connection-log";
 import { formatSize, percent } from "./format";
 import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
@@ -15,6 +15,25 @@ import { findReceiver, type UnfinishedSend } from "./unfinished-sends";
 const ENDED = ["done", "declined", "cancelled", "failed"];
 
 export const directActive = ({ status }: DirectTransfer) => !ENDED.includes(status);
+
+/** Someone who looks at the other device has seen the question by then. */
+const ASKED_LONG_AFTER = 15_000;
+
+/**
+ * Whether the other person has not answered for a while. The page there can be alive and out of
+ * sight, and nothing tells.
+ */
+function useAskedLong({ id, direction, status }: DirectTransfer): boolean {
+  const asks = direction === "send" && status === "waiting";
+  const [isLong, setLong] = useState(false);
+  useEffect(() => {
+    setLong(false);
+    if (!asks) return;
+    const timer = setTimeout(() => setLong(true), ASKED_LONG_AFTER);
+    return () => clearTimeout(timer);
+  }, [id, asks]);
+  return asks && isLong;
+}
 
 /** The folders people chose when they accepted, by transfer. */
 const chosenFolders = new Map<string, string>();
@@ -207,12 +226,14 @@ export function DirectCard(props: {
   direct: Direct;
   /** People connected the devices themselves. */
   byHand: boolean;
+  onSendAgain?: (transfer: DirectTransfer) => void;
 }) {
-  const { transfer, direct, byHand } = props;
+  const { transfer, direct, byHand, onSendAgain } = props;
   const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
   const settling = useSettling(status);
+  const isAskedLong = useAskedLong(transfer);
   const asksMe = !sending && status === "waiting";
   const started = ["active", "paused", "reconnecting", "saving"].includes(status);
 
@@ -288,7 +309,18 @@ export function DirectCard(props: {
           )}
         </>
       )}
-      {sending && status === "failed" && hasFailedTry() && <ConnectionDetails />}
+      {transfer.unsent === "unreached" && (
+        <>
+          <ConnectionHints problem={transfer.message} other={peer.name} />
+          <ConnectionDetails />
+        </>
+      )}
+      {isAskedLong && (
+        <p class="hint">
+          Does {peer.name} show no question? Turn its screen on and open the bumblebee page there.
+          {onSendAgain && " If still nothing comes, connect again."}
+        </p>
+      )}
       <div class={`actions ${settling}`}>
         {asksMe && (
           <>
@@ -325,6 +357,15 @@ export function DirectCard(props: {
         {status === "done" && transfer.savedTo === "downloads" && (
           <button type="button" class="button" onClick={() => direct.downloadAgain(id)}>
             Download again
+          </button>
+        )}
+        {(transfer.unsent || isAskedLong) && onSendAgain && (
+          <button
+            type="button"
+            class={transfer.unsent ? "button primary" : "button"}
+            onClick={() => onSendAgain(transfer)}
+          >
+            Connect again
           </button>
         )}
         {!directActive(transfer) && (

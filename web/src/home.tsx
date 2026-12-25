@@ -4,7 +4,7 @@ import { getSettings, type Recipient, type ServerState, type Settings, type Tran
 import { ChooseComputer } from "./choose-computer";
 import { ChooseRecipient, describeFiles } from "./choose-recipient";
 import { onComputer } from "./device-name";
-import type { Direct, OutgoingFile } from "./direct";
+import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import {
   DirectCard,
   directActive,
@@ -39,7 +39,8 @@ import { Dialog, errorText, StepTitle } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
 
 /** Why two devices get connected: to send these files, to get some, or to go on with a transfer. */
-export type Purpose = { is: "send"; what: string } | { is: "receive" } | { is: "again" };
+export type Purpose =
+  { is: "send"; what: string; why: string | null } | { is: "receive" } | { is: "again" };
 
 /** Whether closing the window would end something. */
 export type Connecting = "no" | "yes" | "done";
@@ -60,12 +61,19 @@ type Open =
   | {
       is: "recipient" | "code";
       files: OutgoingFile[];
+      /** Why the devices have to be connected again. */
+      why?: string;
+      /** The send of these files that failed for that. */
+      insteadOf?: string;
       /** Who has just connected, after the code was shown. */
       newcomer?: string;
     }
   | { is: "receive" | "again" | "settings" };
 
 const ANSWER_AT_MOST = 1500;
+
+const HAS_LEFT =
+  "The other device is not connected any more. Connect it again, and it gets these files.";
 
 /** On the computer itself its files are already there. */
 const recipientsOf = (targets: Target[]) =>
@@ -148,11 +156,39 @@ export function Home(props: {
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   const sendDirectly = (peerId: string, files: OutgoingFile[]) => {
     setSendProblem(null);
+    // It may leave between the last look at the page and the tap.
+    if (byHand && !direct.state.peers.some(({ id }) => id === peerId)) {
+      return setOpen({ is: "code", files, why: HAS_LEFT });
+    }
     directSends.send(peerId, files).catch((error) => setSendProblem(errorText(error)));
   };
   const sendTo = ({ peerId, recipient }: Target, isDirect: boolean, files: OutgoingFile[]) => {
     if (!isDirect && recipient) session?.send(recipient, files);
     else if (isDirect && peerId) sendDirectly(peerId, files);
+  };
+  const sendAgain = ({ id, message }: DirectTransfer) =>
+    setOpen({ is: "code", files: direct.filesOf(id), why: message ?? undefined, insteadOf: id });
+  const silent = byHand && direct.state.transfers.find(({ unsent }) => unsent === "silent");
+  useEffect(() => {
+    if (silent && !open) sendAgain(silent);
+  }, [silent?.id]);
+  const replaced =
+    open && "insteadOf" in open
+      ? direct.state.transfers.find(({ id }) => id === open.insteadOf)
+      : undefined;
+  const hasBegun = replaced !== undefined && !replaced.unsent && replaced.status !== "waiting";
+  useEffect(() => {
+    if (hasBegun) close(); // the other device answered after all
+  }, [hasBegun]);
+  /** Only to the device that the files were for. */
+  const sendUnsent = (peerId: string, isAgain: boolean) => {
+    const { peers, transfers } = direct.state;
+    const name = peers.find(({ id }) => id === peerId)?.name;
+    for (const { id, unsent, peer } of transfers) {
+      if (!unsent || !(peer.id === peerId || (isAgain && peer.name === name))) continue;
+      sendDirectly(peerId, direct.filesOf(id));
+      void direct.dismiss(id);
+    }
   };
   const newest = useRef<OutgoingFile[]>(undefined);
   /** `to`: who was named when the person began to choose. Without it, or when it left, the page asks. */
@@ -167,7 +203,13 @@ export function Home(props: {
       byHand?.onClose();
       // The step stays, so a code that someone is scanning is still good.
       setOpen((now) =>
-        now && "files" in now ? { ...now, files } : { is: isAnyone ? "recipient" : "code", files },
+        now && "files" in now
+          ? { ...now, files }
+          : {
+              is: isAnyone ? "recipient" : "code",
+              files,
+              why: byHand && to ? HAS_LEFT : undefined,
+            },
       );
     };
     if (recipients.length > 0 || !session) return ask(recipients.length > 0);
@@ -328,6 +370,7 @@ export function Home(props: {
           waiting={waiting}
           handled={handled}
           onHandled={handle}
+          onSendAgain={byHand && sendAgain}
         />
       </main>
       {/* One window for all steps: closing it goes back in the history, and would close the next. */}
@@ -369,10 +412,17 @@ export function Home(props: {
             byHand?.codes({
               purpose:
                 open.is === "code"
-                  ? { is: "send", what: describeFiles(open.files) }
+                  ? {
+                      is: "send",
+                      what: describeFiles(open.files),
+                      why: open.why ?? null,
+                    }
                   : { is: open.is },
               onConnected: (id) => {
-                if (open.is === "code") sendDirectly(id, open.files);
+                if (open.is === "code") {
+                  sendDirectly(id, open.files);
+                  if (open.insteadOf) void direct.dismiss(open.insteadOf);
+                } else sendUnsent(id, open.is === "again");
                 // A transfer that goes on is what they want to see. Otherwise files are still to come.
                 if (open.is !== "receive" || direct.state.transfers.some(directActive)) close();
               },
@@ -479,6 +529,8 @@ function Transfers(props: {
   waiting: Waiting[];
   handled: Handled;
   onHandled: (id: string, how: Handled[string]) => void;
+  /** Connects first. Only where people do that by hand. */
+  onSendAgain?: (transfer: DirectTransfer) => void;
 }) {
   const { session, direct, directSends, saveDir, waiting, handled, onHandled } = props;
   const state = session?.state ?? null;
@@ -534,6 +586,7 @@ function Transfers(props: {
           transfer={transfer}
           direct={direct}
           byHand={props.connectsByHand}
+          onSendAgain={props.onSendAgain}
         />
       ),
     })),

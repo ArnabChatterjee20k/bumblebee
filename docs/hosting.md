@@ -118,6 +118,8 @@ location / {
 - When a first try fails, the page asks for the camera. It records nothing: browsers only tell a page the address of the device when it may
   use the camera, and on a hotspot that can be the only way.
 - Chrome may ask whether the site may reach devices on your local network. That is needed: allow it.
+- Android 17 and newer can keep a browser from nearby devices without a question. Then both devices only say that they could not reach each
+  other. Allow it at Settings > Apps > Chrome (or the browser you use) > Permissions > **Nearby devices**, and reload the page.
 
 ## Check that it works
 

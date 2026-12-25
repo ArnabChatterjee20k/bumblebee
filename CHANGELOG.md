@@ -7,6 +7,8 @@
 - You can try direct transfers without installing anything: <https://arnabchatterjee20k.github.io/bumblebee/>. Two devices connect with two QR codes.
 - When two devices don't connect, "Details for a problem report" shows on both how far each try got, to copy or photograph. It has no names, codes
   or whole addresses, and is sent to nobody.
+- When two devices hear nothing of each other, the page says what to check: the Wi-Fi, whether the browser blocks
+  this page from the local network, and Android's permission **Nearby devices**, which newer phones may need for the browser.
 
 ### Changed
 
@@ -19,6 +21,11 @@
 
 ### Fixed
 
+- Devices connected by codes can send again after one of them was away, for example while a folder was chosen or its screen was off. Before,
+  the page still said "To …", tried for 20 seconds, blamed the Wi-Fi, and did the same for every next try. Now it notices within 3 seconds
+  that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
+- When nobody answers an offer for a while, the sender hears what to do: the other page may be out of sight.
+- When two devices are connected but no files come, the one that waits says so, and what to do.
 - Making a code, or connecting, no longer fails now and then with a technical message of the browser.
 - Two phones connect when the hotspot was turned on while the page was already open. Chrome on Android did not hear of it, so the code had the
   wrong addresses until the page was reloaded. Also with "Desktop site" switched on.
