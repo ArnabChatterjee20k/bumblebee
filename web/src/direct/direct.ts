@@ -254,13 +254,15 @@ export class DirectMode extends Observable implements Direct {
     const chosen = this.choose(peer);
     try {
       const transfer = await fileListHash(metas);
+      const ownId = await this.deviceId();
+      // Nothing to wait for from here on, or two sends of the same files would not see each other.
       this.replaceEarlier((earlier) => isSame(earlier, transfer, peer));
       const sending = new Sending(
         randomId(),
         { id: peer.id, name: peer.name },
         files,
         transfer,
-        await this.deviceId(),
+        ownId,
         this.store,
         () => this.transferChanged(),
       );
