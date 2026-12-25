@@ -113,7 +113,7 @@ test("rounds on two phones", async ({ scratch }) => {
     let isDwelt = false;
     let isPicked = false;
     const folder = what === "many" ? "Many photos" : "Goa trip";
-    while (Date.now() - start < 75_000 + dwell && count < 0) {
+    while (Date.now() - start < 120_000 + dwell && count < 0) {
       const items = await phone.screen().catch(() => []);
       const has = (text: string) =>
         items.find((i) => [i.text, i.about].some((t) => t.toLowerCase() === text.toLowerCase()));
@@ -133,6 +133,8 @@ test("rounds on two phones", async ({ scratch }) => {
         isDwelt = true;
         await wait(dwell);
       }
+      // The emulator is slow at times.
+      if (await tap("Wait")) continue;
       if (has("Download file again?")) {
         await tap("Download");
         continue;
@@ -291,7 +293,7 @@ test("rounds on two phones", async ({ scratch }) => {
     for (const name of names) await both[name].device.page.goto(SITE);
     await wait(1500);
   };
-  for (const n of [1, 2]) {
+  for (const n of [1, 2, 3]) {
     await session(`before the fix ${n}`, async () => {
       await round("host", "files");
       await round("host", "folder", { dwell: 60_000 });
