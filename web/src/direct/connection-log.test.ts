@@ -34,8 +34,18 @@ const sdp = (...addresses: string[]) =>
 
 class FakeConnection extends EventTarget {
   connectionState = "new";
-  localDescription = { sdp: sdp("192.168.43.1", "2001:db8:1:2::5") };
-  remoteDescription = { sdp: sdp("192.168.43.77", "0f0f0f0f-aaaa.local") };
+  remote: { sdp: string } | null = { sdp: sdp("192.168.43.77", "0f0f0f0f-aaaa.local") };
+  get localDescription() {
+    return this.unlessClosed({ sdp: sdp("192.168.43.1", "2001:db8:1:2::5") });
+  }
+  get remoteDescription() {
+    return this.unlessClosed(this.remote);
+  }
+  /** As in Firefox. */
+  private unlessClosed<T>(description: T): T {
+    if (this.connectionState === "closed") throw new Error("Peer connection is closed");
+    return description;
+  }
   stats = new Map<string, object>([
     ["a", { address: "192.168.43.1", networkType: "wifi" }],
     ["b", { address: "192.168.43.77" }],
@@ -128,8 +138,13 @@ test("silence is told apart from a device that was heard or never known", async 
   const silent = new FakeConnection();
   Object.assign(silent.stats.get("pair") as object, { requestsReceived: 0 });
   expect(await follow(silent)).toBe(true);
-  silent.turn("connected");
+  silent.turn("closed");
+  expect(wasUnanswered()).toBe(true);
+  const open = new FakeConnection();
+  open.stats.clear();
+  expect(await follow(open)).toBe(true);
+  open.turn("connected");
   expect(wasUnanswered()).toBe(false);
-  const alone = Object.assign(new FakeConnection(), { remoteDescription: null });
+  const alone = Object.assign(new FakeConnection(), { remote: null });
   expect(await follow(alone)).toBe(false);
 });

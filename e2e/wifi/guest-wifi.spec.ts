@@ -17,6 +17,8 @@ test("phones that can't reach each other are told to use a computer, and that wo
   await expect(card).toContainText("guest Wi-Fi");
   await expect(card).toContainText("use a computer running bumblebee");
   await expect(card).toContainText("Nearby devices");
+  await card.getByText("Details for a problem report").click();
+  await expect(card).toContainText("For files");
   await expect(otherPhone.transfer("song.mp3")).toHaveCount(0);
 
   phone.sendTo(otherPhone.name, "Through a computer");

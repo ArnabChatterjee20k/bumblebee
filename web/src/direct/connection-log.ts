@@ -10,6 +10,9 @@ interface Try {
   began: Date;
   wasOpen: boolean;
   events: string[];
+  /** Addresses, as far as told. Firefox forgets them when the connection closes. */
+  here: string[];
+  there: string[] | null;
   /** What the browser did with each pair of addresses. It forgets those that failed. */
   pairs: Map<string, Pair>;
 }
@@ -31,10 +34,20 @@ const tries: Try[] = [];
 /** Follows a new connection until it is open or closed. Returns a function that adds an event. */
 export function logTry(title: string, rtc: RTCPeerConnection): (event: string) => void {
   const began = new Date();
-  const attempt: Try = { title, rtc, began, wasOpen: false, events: [], pairs: new Map() };
+  const attempt: Try = {
+    title,
+    rtc,
+    began,
+    wasOpen: false,
+    events: [],
+    here: [],
+    there: null,
+    pairs: new Map(),
+  };
   tries.push(attempt);
   if (tries.length > MAX_TRIES) tries.shift();
   const note = (event: string) => {
+    readAddresses(attempt);
     const seconds = ((Date.now() - began.getTime()) / 1000).toFixed(1);
     if (attempt.events.length < MAX_EVENTS) attempt.events.push(`${seconds} s ${event}`);
   };
@@ -57,7 +70,7 @@ export const hasFailedTry = () =>
 /** The last try knew where the other device is, asked it, and heard nothing at all. */
 export function wasUnanswered(): boolean {
   const last = tries.at(-1);
-  if (!last || last.wasOpen || !last.rtc.remoteDescription) return false;
+  if (!last || last.wasOpen || !last.there) return false;
   return [...last.pairs.values()].every(({ answered, received }) => answered + received === 0);
 }
 
@@ -68,8 +81,17 @@ export async function describeTries(): Promise<string> {
 
 const look = (attempt: Try) => orElse(undefined, () => readPairs(attempt));
 
-async function readPairs({ rtc, pairs }: Try): Promise<void> {
+function readAddresses(attempt: Try): void {
+  const { rtc } = attempt;
   if (rtc.connectionState === "closed") return;
+  attempt.here = addressesIn(rtc.localDescription);
+  attempt.there = rtc.remoteDescription && addressesIn(rtc.remoteDescription);
+}
+
+async function readPairs(attempt: Try): Promise<void> {
+  const { rtc, pairs } = attempt;
+  if (rtc.connectionState === "closed") return;
+  readAddresses(attempt);
   const stats = new Map<string, RTCStats>(await rtc.getStats());
   for (const entry of stats.values()) {
     if (entry.type !== "candidate-pair") continue;
@@ -102,16 +124,15 @@ function kindOfCandidate(candidate: CandidateStats | undefined): string {
   return networkType && networkType !== "unknown" ? `${kind} (${networkType})` : kind;
 }
 
-function describeTry({ title, rtc, began, events, pairs }: Try, i: number): string {
-  const [here, there] = [rtc.localDescription, rtc.remoteDescription].map(addressesIn);
+function describeTry({ title, began, events, here, there, pairs }: Try, i: number): string {
   const best = [...pairs.values()].sort(
     (a, b) => b.answered - a.answered || b.received - a.received || b.sent - a.sent,
   );
   return [
     `${i + 1}. ${title}, ${clock(began)}`,
     events.join(", "),
-    `Here: ${here?.map(kindOfAddress).join(", ") || "no address"}`,
-    `There: ${there?.map((address) => withNetwork(address, here ?? [])).join(", ") || "no address"}`,
+    `Here: ${here.map(kindOfAddress).join(", ") || "no address"}`,
+    `There: ${there?.map((address) => withNetwork(address, here)).join(", ") || "no address"}`,
     ...best
       .slice(0, MAX_PAIRS)
       .map(
