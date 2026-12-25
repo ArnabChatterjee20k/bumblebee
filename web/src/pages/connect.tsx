@@ -325,12 +325,11 @@ export function Connect(props: {
       {step.at === "connected" && (
         <>
           <p class="untrusted" role="status">
-            Connected to <strong>{step.name}</strong>.{" "}
-            {!props.hasTransfer && "Its files show up here in a moment. "}Keep this page open on
-            both.
+            Connected to <strong>{step.name}</strong>. Its files show up here in a moment. Keep this
+            page open on both.
           </p>
           <button type="button" class="button primary" onClick={props.onClose}>
-            {props.hasTransfer ? "Show the transfer" : "OK"}
+            OK
           </button>
         </>
       )}
