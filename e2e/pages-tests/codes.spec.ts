@@ -738,6 +738,39 @@ test("two people who both tapped Send and scan each other get on", async ({
   await expect(phone.transfer("from-laptop.txt")).toContainText("wants to send you");
 });
 
+test("a camera that reads nothing gets a hint and details, and still works", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  test.slow();
+  const { page } = phone;
+  await page.setViewportSize({ width: 360, height: 560 });
+  const film = await makeFile(scratch, "film.mp4", 100);
+  await send(phone, film);
+  await openCode(phone, laptop);
+  const next = page.getByRole("button", { name: NEXT });
+  const camera = page.getByLabel("What the camera sees");
+  await expect(camera.or(next)).toBeVisible();
+  if (await next.isVisible()) await next.click();
+  await expect(camera).toBeVisible();
+  const hint = page.getByText("No code read yet");
+  const details = page.getByText("Details for a problem report");
+  await expect(hint).toHaveCount(0);
+  await expect(details).toHaveCount(0);
+  await expect(hint).toBeInViewport({ ratio: 1, timeout: 30_000 });
+  await expect(camera).toBeInViewport({ ratio: 1 });
+  await details.click();
+  await expect(page.locator(".report")).toContainText("made its code");
+
+  await page.getByRole("button", { name: "Back to my code" }).click();
+  await expect(details).toBeVisible();
+  await next.click();
+  await expect(camera).toBeVisible();
+  await look(phone, laptop);
+  await isOffered(phone, laptop, film);
+});
+
 test("without a camera the other way is there at once", async ({ phone, laptop }) => {
   for (const { page } of [phone, laptop]) {
     await page.evaluate(() => {
