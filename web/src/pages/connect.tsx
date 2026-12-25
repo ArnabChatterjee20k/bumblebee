@@ -11,7 +11,6 @@ import { CodeError, readCode } from "./codes";
 import type { HandIntroducer } from "./hand-introducer";
 import { HandLink } from "./hand-link";
 import { Scanner } from "./scanner";
-import { NothingRead, useSlowScan } from "./slow-scan";
 
 type Step =
   /** Opened with the code of a device that began. Nothing is contacted before the person agrees. */
@@ -60,6 +59,8 @@ export function Connect(props: {
   };
   const [step, setStep] = useState<Step>(first);
   const [problem, setProblem] = useState<string | null>(null);
+  /** The camera reads nothing. */
+  const [isSlow, setSlow] = useState(false);
   const link = useRef<HandLink | null>(null);
   /** This device showed a first code, and then read the one of the other. Theirs may have too. */
   const own = useRef<{ link: HandLink; code: string } | null>(null);
@@ -76,6 +77,7 @@ export function Connect(props: {
     const number = ++tries.current;
     closeAll();
     setProblem(null);
+    setSlow(false);
     setStep(next);
     return () => tries.current === number;
   };
@@ -190,7 +192,6 @@ export function Connect(props: {
   }, [isWaiting]);
 
   const [hasNoCamera, setHasNoCamera] = useState(false);
-  const { isSlow, heard } = useSlowScan(step.at === "scan");
   const showScanner = (code: string | null) => setStep({ at: "scan", code });
   return (
     // With a key, so that a step begins with its title, also for the keyboard and screen readers.
@@ -250,14 +251,22 @@ export function Connect(props: {
                 : "Tap “Connect again” there. Then it shows a code."}
             </p>
           )}
-          <Scanner
-            onText={(text) => {
-              heard();
-              take(text).catch((error) => setProblem(errorText(error)));
-            }}
-            onProblem={() => setHasNoCamera(true)}
-          />
-          {isSlow && !hasNoCamera && !problem && <NothingRead />}
+          <div class="viewfinder">
+            <Scanner
+              onText={(text) => {
+                setSlow(false);
+                take(text).catch((error) => setProblem(errorText(error)));
+              }}
+              onProblem={() => setHasNoCamera(true)}
+              onSlow={() => setSlow(true)}
+            />
+            {/* Always there, because screen readers only tell what changes in it. */}
+            <p role="status">
+              {isSlow && !hasNoCamera && !problem
+                ? "No code read yet. Move back a little, or wipe the lens."
+                : null}
+            </p>
+          </div>
           <p class="error" role="alert">
             {problem}
           </p>

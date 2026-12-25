@@ -13,6 +13,8 @@ interface DetectorClass {
 const LOOK_EVERY = 150;
 /** Enough for a code that fills a third of the picture, and quick on old phones. */
 const LONGEST_SIDE = 960;
+/** Long enough to hold up the phone, and for the other person to get to their code. */
+const SLOW_AFTER = 20_000;
 
 // Loaded with the page: on a hotspot the internet may be gone when it is needed.
 if (isSecureContext && !("BarcodeDetector" in window)) import("qr/decode.js").catch(() => {});
@@ -58,6 +60,8 @@ export function Scanner(props: {
   onText: (text: string) => void;
   /** There is no camera, or this page may not use it. */
   onProblem: () => void;
+  /** The camera has been on for a while without reading anything new. */
+  onSlow?: () => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const onText = useRef(props.onText);
@@ -66,10 +70,16 @@ export function Scanner(props: {
   useEffect(() => {
     let stream: MediaStream | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let slow: ReturnType<typeof setTimeout> | undefined;
     let isOver = false;
+    const waitAgain = () => {
+      clearTimeout(slow);
+      slow = setTimeout(() => props.onSlow?.(), SLOW_AFTER);
+    };
     const stop = () => {
       isOver = true;
       clearTimeout(timer);
+      clearTimeout(slow);
       for (const track of stream?.getTracks() ?? []) track.stop();
     };
     const run = async () => {
@@ -78,6 +88,7 @@ export function Scanner(props: {
         video: { facingMode: "environment", width: size, height: size },
       });
       if (isOver) return stop();
+      waitAgain(); // not before: the person may take their time to allow it
       const element = video.current;
       if (!element) return;
       element.srcObject = stream;
@@ -89,6 +100,7 @@ export function Scanner(props: {
         if (isOver) return;
         if (text !== null && text !== last) {
           last = text;
+          waitAgain();
           onText.current(text);
         }
         timer = setTimeout(look, LOOK_EVERY);
