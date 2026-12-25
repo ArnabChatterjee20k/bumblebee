@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Making a code, or connecting, no longer fails now and then with a technical message of the browser.
 - Two phones connect when the hotspot was turned on while the page was already open. Chrome on Android did not hear of it, so the code had the
   wrong addresses until the page was reloaded.
 - Two phones connect when one is on the hotspot of the other, also without mobile data. Browsers hide a device's address until the page may
