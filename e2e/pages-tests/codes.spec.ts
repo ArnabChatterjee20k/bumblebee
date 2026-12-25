@@ -472,7 +472,35 @@ test("a person may take a minute to scan the second code", async ({ phone, lapto
   const film = await makeFile(scratch, "film.mp4", 100);
   await send(phone, film);
   await openCode(phone, laptop);
-  await phone.page.waitForTimeout(60_000);
+  const { page } = laptop;
+  await page.setViewportSize({ width: 360, height: 560 });
+  // Whoever has the details open keeps them, with what is selected in them.
+  await page.getByText("Details for a problem report").click();
+  const report = page.locator(".report");
+  await expect(report).toContainText("made its code");
+  await report.evaluate((element) => getSelection()?.selectAllChildren(element));
+  const selected = () => page.evaluate(() => getSelection()?.toString().trim());
+  const text = await selected();
+  expect(text).toContain("made its code");
+  const calm = page.getByText("Take your time: this code still works.");
+  await expect(calm).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("dialog").getByRole("alert")).toHaveCount(0);
+  await expect(report).toBeVisible();
+  expect(await selected()).toBe(text);
+
+  // On a small phone too, all that matters is seen together.
+  await page.getByRole("dialog").evaluate((dialog) => {
+    for (const element of [dialog, ...dialog.querySelectorAll("*")]) element.scrollTop = 0;
+  });
+  const more = page.getByText("Scanned, but nothing happens?");
+  const code = page.getByRole("img", { name: "QR code" });
+  for (const seen of [calm, more, code]) await expect(seen).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 740, height: 330 });
+  expect((await code.boundingBox())?.width).toBeGreaterThanOrEqual(200);
+  await page.setViewportSize({ width: 360, height: 560 });
+  await more.click();
+  await expect(page.getByText("The devices could not reach each other")).toBeInViewport();
+  await page.waitForTimeout(15_000);
   await phone.page.goto(await codeLink(laptop.page));
   await isOffered(phone, laptop, film);
 });

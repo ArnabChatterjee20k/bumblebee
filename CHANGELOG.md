@@ -27,6 +27,7 @@
   bumblebee server on the internet when a first try fails.
 - After two devices are connected again with the camera app, nothing stays in front of the transfer that goes on.
 - When two devices can't connect, both say so and what to try. Before, the second one went on waiting for ever.
+- When two devices are not connected yet, the page says first that there is still time, and what to try is above the code, where it is seen.
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
 - A tab that waits for a code from another tab also finds it when the browser didn't tell it.

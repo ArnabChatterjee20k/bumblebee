@@ -176,7 +176,7 @@ test("without the camera both hear why it can't work", async ({ serve, newDevice
   const why = "Allow the camera for this page";
   await expect(host.page.getByRole("dialog")).toContainText(why, { timeout: 30_000 });
   await expect(guest.page.getByRole("dialog")).toContainText(why, { timeout: 60_000 });
-  await expect(guest.page.getByText("it still works")).toBeVisible();
+  await expect(guest.page.getByText("this code still works")).toBeVisible();
   for (const { page } of [host, guest]) {
     await page.getByText("Details for a problem report").click();
     const report = page.locator(".report");

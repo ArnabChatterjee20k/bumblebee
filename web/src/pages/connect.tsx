@@ -311,18 +311,20 @@ export function Connect(props: {
       {step.at === "second" && (
         <>
           <StepTitle>Now show this to the other device</StepTitle>
-          <p>Hold it in front of its camera. If that is not on, tap “{NEXT}” there.</p>
-          <CodeImage code={step.code} />
           <p role="status">
             {step.late
-              ? "Not connected yet. If the other device has not scanned this code, take your time: it still works."
-              : "Waiting for the other device…"}
+              ? "Not connected yet. Take your time: this code still works."
+              : `Hold it in front of its camera. If that is not on, tap “${NEXT}” there.`}
           </p>
+          {/* Above the code, because on a small phone nothing below it is seen. */}
           {step.late && (
-            <p class="error" role="alert">
-              If it has: {step.late} Then start again there with a new code.
-            </p>
+            <details class="not-yet">
+              <summary>Scanned, but nothing happens?</summary>
+              <p>{step.late} Then start again there with a new code.</p>
+            </details>
           )}
+          <CodeImage code={step.code} />
+          <p>Waiting for the other device…</p>
           {own.current && (
             <>
               <p>Do both show “Now show this to the other device”? Then tap here on one of them:</p>
