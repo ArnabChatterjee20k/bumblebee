@@ -75,6 +75,8 @@ test("a folder from Android's picker is sent directly", async ({
     };
     document.addEventListener("change", look, { capture: true });
   });
+  // As long as the phone knows only the computer, the folder would go there without a question.
+  await expect(bare.device.page.getByRole("button", { name: "Someone else" })).toHaveCount(0);
   bare.device.sendTo("Ravi’s laptop", "Directly");
   await bare.chooseFolder("Goa trip");
   const { path } = await laptop.accept("Goa trip");
