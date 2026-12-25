@@ -367,7 +367,7 @@ const NOT_FIRST =
 const NotConnectedYet = ({ why }: { why: string }) => (
   <div class="not-yet">
     <p class="error" role="alert">
-      Not connected yet. If the other device has scanned this code, it didn’t work.
+      Not connected yet. If the other device read this code, it failed.
     </p>
     <details>
       <summary>What to try, and details to report</summary>
