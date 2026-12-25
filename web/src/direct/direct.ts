@@ -54,7 +54,10 @@ const LOOK_EVERY = 3000;
 const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
-const ASK_EVERY = 2000;
+/** So soon after its first answer a device is asked again while it is connected to. */
+const ASK_AGAIN_AFTER = 1000;
+/** It has much to do then, and answers late. */
+const PATIENCE = 5000;
 const READ_AGAIN_AFTER = 3000;
 const DISTRUST_FOR = 60_000;
 const OTHERS_FIRST = 1000;
@@ -435,7 +438,7 @@ export class DirectMode extends Observable implements Direct {
         const { id, name } = now;
         if (!(await this.isThere(id))) throw new SilentError(name);
         // It may get lost right after its answer.
-        const watch = setInterval(() => void this.isThere(id), ASK_EVERY);
+        const watch = setTimeout(() => void this.isThere(id, PATIENCE), ASK_AGAIN_AFTER);
         const wasAsking: boolean = camera?.isAllowed === null;
         try {
           const connection = this.openConnection(randomId(), now);
@@ -449,7 +452,7 @@ export class DirectMode extends Observable implements Direct {
         } catch (error) {
           if (opening) this.opening.delete(opening);
           await pause(RETRY_AFTER);
-          if (this.hasLeft(id)) continue; // which the next try says
+          if (this.hasLeft(id)) throw new SilentError(name);
           // Only right after the person tapped, and not when a computer that both reach has told
           // their addresses already.
           const mayAsk = !camera && !sending.searchTag && !now.device;
@@ -464,7 +467,7 @@ export class DirectMode extends Observable implements Direct {
           if (tries < CONNECT_TRIES || (wasAsking && !isRefused)) continue;
           throw isRefused ? new Error(NO_ADDRESS) : error;
         } finally {
-          clearInterval(watch);
+          clearTimeout(watch);
         }
       }
     } finally {
@@ -851,11 +854,11 @@ export class DirectMode extends Observable implements Direct {
   }
 
   /** One that files go to or come from is there, but may be too busy to say so. */
-  private async isThere(peerId: string): Promise<boolean> {
+  private async isThere(peerId: string, patience?: number): Promise<boolean> {
     const isBusy = this.transfers.some(
       ({ peer, status }) => peer.id === peerId && (status === "active" || status === "saving"),
     );
-    return isBusy || ((await this.introducer.isThere?.(peerId)) ?? true);
+    return isBusy || ((await this.introducer.isThere?.(peerId, patience)) ?? true);
   }
 
   /** Without a server, whoever is not listed is gone. With one, the list may only be late. */
