@@ -42,7 +42,11 @@ test("rounds on two phones", async ({ scratch }) => {
     await makeFiles(own, { "movie.mp4": 6_000_000, "note.txt": 12 });
     await phone.adb("push", `${own}/.`, "/sdcard/Download/");
     const trip = join(scratch, name, "Goa trip");
-    await makeFiles(trip, { "beach.jpg": 300_000, "day 1/sunrise.jpg": 200_000, "day 2/b.mp4": 4_000_000 });
+    await makeFiles(trip, {
+      "beach.jpg": 300_000,
+      "day 1/sunrise.jpg": 200_000,
+      "day 2/b.mp4": 4_000_000,
+    });
     await phone.adb("push", trip, "/sdcard/Pictures/");
     const many = join(scratch, `${name}-many`, "Many photos");
     await makeFiles(
@@ -82,7 +86,11 @@ test("rounds on two phones", async ({ scratch }) => {
       for (const type of ["visibilitychange", "freeze", "resume"]) {
         document.addEventListener(type, () => note(`${type} ${document.visibilityState}`));
       }
-      addEventListener("change", (e) => note(`chosen ${(e.target as HTMLInputElement).files?.length}`), true);
+      addEventListener(
+        "change",
+        (e) => note(`chosen ${(e.target as HTMLInputElement).files?.length}`),
+        true,
+      );
     });
     return page;
   };
@@ -103,17 +111,23 @@ test("rounds on two phones", async ({ scratch }) => {
     );
     chosen.catch(() => {});
     let count = -1;
-    chosen.then((n) => {
-      count = n;
-    }, () => {});
+    chosen.then(
+      (n) => {
+        count = n;
+      },
+      () => {},
+    );
     await page
-      .getByRole("button", { name: what === "files" ? "Choose files" : "Choose folder", exact: true })
+      .getByRole("button", {
+        name: what === "files" ? "Choose files" : "Choose folder",
+        exact: true,
+      })
       .click();
     const taps: string[] = [];
     let isDwelt = false;
     let isPicked = false;
     const folder = what === "many" ? "Many photos" : "Goa trip";
-    while (Date.now() - start < 75_000 + dwell && count < 0) {
+    while (Date.now() - start < 120_000 + dwell && count < 0) {
       const items = await phone.screen().catch(() => []);
       const has = (text: string) =>
         items.find((i) => [i.text, i.about].some((t) => t.toLowerCase() === text.toLowerCase()));
@@ -133,6 +147,8 @@ test("rounds on two phones", async ({ scratch }) => {
         isDwelt = true;
         await wait(dwell);
       }
+      // The emulator is slow at times.
+      if (await tap("Wait")) continue;
       if (has("Download file again?")) {
         await tap("Download");
         continue;
@@ -159,20 +175,40 @@ test("rounds on two phones", async ({ scratch }) => {
           continue;
         }
         if (isPicked) {
-          say("in the folder", items.map((i) => i.text || i.about).filter(Boolean).join(" | ").slice(0, 300));
+          say(
+            "in the folder",
+            items
+              .map((i) => i.text || i.about)
+              .filter(Boolean)
+              .join(" | ")
+              .slice(0, 300),
+          );
           await wait(1000);
           continue;
         }
         if (await tap("Pictures")) continue;
       }
-      say(`${name} on screen`, items.map((i) => i.text || i.about).filter(Boolean).join(" | ").slice(0, 400));
+      say(
+        `${name} on screen`,
+        items
+          .map((i) => i.text || i.about)
+          .filter(Boolean)
+          .join(" | ")
+          .slice(0, 400),
+      );
       await wait(1500);
     }
-    say(`${name} picked`, `${what}: ${count} files after ${Math.round((Date.now() - start) / 1000)} s, taps ${taps.slice(0, 12).join(", ")}`);
+    say(
+      `${name} picked`,
+      `${what}: ${count} files after ${Math.round((Date.now() - start) / 1000)} s, taps ${taps.slice(0, 12).join(", ")}`,
+    );
     if (count < 0) {
       say("screen", (await phone.readScreen()).replace(/\n/g, " | ").slice(0, 600));
-      for (let i = 0; i < 3; i++) await phone.shell("input keyevent KEYCODE_BACK").then(() => wait(500));
-      await phone.shell("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.android.chrome");
+      for (let i = 0; i < 3; i++)
+        await phone.shell("input keyevent KEYCODE_BACK").then(() => wait(500));
+      await phone.shell(
+        "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.android.chrome",
+      );
     }
     if (count < 0) throw new Error("nothing was picked");
   };
@@ -183,7 +219,10 @@ test("rounds on two phones", async ({ scratch }) => {
     await second.evaluate((hash) => {
       location.hash = hash;
     }, new URL(link).hash);
-    await second.getByRole("dialog").getByRole("button", { name: /^(Receive|Connect)$/ }).click();
+    await second
+      .getByRole("dialog")
+      .getByRole("button", { name: /^(Receive|Connect)$/ })
+      .click();
     const answer = await linkOf(second);
     const next = first.getByRole("button", { name: "The other device shows a code" });
     if (await next.isVisible()) await next.click({ timeout: 2000 }).catch(() => {});
@@ -209,16 +248,44 @@ test("rounds on two phones", async ({ scratch }) => {
           )
           .catch(String);
         say(`${name} packets`, lines.replace(/\s*\n\s*/g, " ; "));
-        say(`${name} networks`, (await phone.shell("ip -4 -o addr; ip rule | head -30; ip route show table all | grep -i 'wlan\\|ap_\\|eth' | head").catch(String)).replace(/\n/g, " ; ").slice(0, 1800));
-        say(`${name} firewall`, (await phone.shell("dumpsys netpolicy | grep -i 'blocked\\|background' | grep -i \"$(dumpsys package com.android.chrome | grep -m1 -o 'appId=[0-9]*' | cut -d= -f2)\" | head -5").catch(String)).slice(0, 500));
+        say(
+          `${name} networks`,
+          (
+            await phone
+              .shell(
+                "ip -4 -o addr; ip rule | head -30; ip route show table all | grep -i 'wlan\\|ap_\\|eth' | head",
+              )
+              .catch(String)
+          )
+            .replace(/\n/g, " ; ")
+            .slice(0, 1800),
+        );
+        say(
+          `${name} firewall`,
+          (
+            await phone
+              .shell(
+                "dumpsys netpolicy | grep -i 'blocked\\|background' | grep -i \"$(dumpsys package com.android.chrome | grep -m1 -o 'appId=[0-9]*' | cut -d= -f2)\" | head -5",
+              )
+              .catch(String)
+          ).slice(0, 500),
+        );
         continue;
       }
       await phone.shell("su 0 pkill -INT tcpdump").catch(() => {});
-      await phone.shell("su 0 sh -c 'nohup tcpdump -i any -c 20000 -w /data/local/tmp/d.pcap udp >/dev/null 2>&1 &'").catch(() => {});
+      await phone
+        .shell(
+          "su 0 sh -c 'nohup tcpdump -i any -c 20000 -w /data/local/tmp/d.pcap udp >/dev/null 2>&1 &'",
+        )
+        .catch(() => {});
     }
   };
   let number = 0;
-  const round = async (from: Name, what: What, options: { dwell?: number; codes?: boolean } = {}) => {
+  const round = async (
+    from: Name,
+    what: What,
+    options: { dwell?: number; codes?: boolean } = {},
+  ) => {
     const title = `${++number} ${from} sends ${what}${options.dwell ? ` dwell ${options.dwell}` : ""}`;
     const to: Name = from === "host" ? "guest" : "host";
     const sender = both[from].device.page;
@@ -226,7 +293,10 @@ test("rounds on two phones", async ({ scratch }) => {
     const start = Date.now();
     try {
       await ping();
-      say(`${title}, before`, `sender: ${await screenOf(sender)} || receiver: ${await screenOf(receiver)}`);
+      say(
+        `${title}, before`,
+        `sender: ${await screenOf(sender)} || receiver: ${await screenOf(receiver)}`,
+      );
       const other = sender.getByRole("button", { name: "Someone else" });
       if (options.codes && (await other.isVisible())) await other.click();
       await dump("start");
@@ -236,9 +306,13 @@ test("rounds on two phones", async ({ scratch }) => {
       const accept = receiver.getByRole("button", { name: "Accept", exact: true });
       await wait(2500);
       const isCode = (await code.count()) > 0 || (await list.isVisible());
-      say(`${title}, way`, (await code.count()) > 0 ? "code" : (await list.isVisible()) ? "list" : "direct");
+      say(
+        `${title}, way`,
+        (await code.count()) > 0 ? "code" : (await list.isVisible()) ? "list" : "direct",
+      );
       if (isCode) {
-        if (await list.isVisible()) await sender.getByRole("button", { name: "Another device" }).click();
+        if (await list.isVisible())
+          await sender.getByRole("button", { name: "Another device" }).click();
         await withCodes(sender, receiver);
       }
       const before = await receiver.getByText(/^Arrived/).count();
@@ -252,13 +326,19 @@ test("rounds on two phones", async ({ scratch }) => {
     } catch (error) {
       say(`RESULT ${title}`, `FAILED ${String(error).slice(0, 300)}`);
       await dump("read");
-      for (const [who, page] of [["sender", sender], ["receiver", receiver]] as const) {
+      for (const [who, page] of [
+        ["sender", sender],
+        ["receiver", receiver],
+      ] as const) {
         say(`${title} ${who} shows`, await screenOf(page));
         const summary = page.getByText("Details for a problem report").first();
         if (await summary.isVisible().catch(() => false)) {
           await summary.click().catch(() => {});
           await wait(2500);
-          say(`${title} ${who} details`, String(await page.locator(".report").first().textContent().catch(String)));
+          say(
+            `${title} ${who} details`,
+            String(await page.locator(".report").first().textContent().catch(String)),
+          );
         }
       }
       await ping();
@@ -291,27 +371,69 @@ test("rounds on two phones", async ({ scratch }) => {
     for (const name of names) await both[name].device.page.goto(SITE);
     await wait(1500);
   };
-  await session("new codes, one page", async () => {
-    for (const from of ["host", "guest"] as const) {
-      await round(from, "files", { codes: true });
-      await round(from, "folder", { codes: true });
-      await round(from, "files", { codes: true });
-      await round(from, "folder", { codes: true, dwell: 60_000 });
-      await round(from, "files", { codes: true });
+  const short = (page: Page) =>
+    Promise.race([
+      screenOf(page).catch(String),
+      wait(4000).then(() => "no answer, the page is stopped"),
+    ]);
+  /** The receiver has another app in front, or its screen off, while the sender chooses. */
+  const receiverAway = async (what: What, how: "home" | "screen off", seconds: number) => {
+    const title = `${++number} host sends ${what}, receiver ${how} ${seconds} s before`;
+    const sender = host.device.page;
+    const receiver = guest.device.page;
+    try {
+      const before = await receiver.getByText(/^Arrived/).count();
+      await guest.shell(
+        how === "home" ? "input keyevent KEYCODE_HOME" : "input keyevent KEYCODE_SLEEP",
+      );
+      await wait(seconds * 1000);
+      await pick("host", what);
+      const start = Date.now();
+      let last = "";
+      while (Date.now() - start < 45_000) {
+        const now = (await short(sender)).slice(0, 420);
+        const isNew = now.replace(/\d+/g, "") !== last.replace(/\d+/g, "");
+        if (isNew) say(`${title}, sender after ${Math.round((Date.now() - start) / 1000)} s`, now);
+        last = now;
+        await wait(1000);
+      }
+      const link = await sender.locator(".code-link").count();
+      say(`RESULT ${title}`, `code by itself: ${link > 0}`);
+      say(`${title}, receiver away`, (await short(receiver)).slice(0, 300));
+      await guest.shell("input keyevent KEYCODE_WAKEUP");
+      await guest.shell("wm dismiss-keyguard");
+      await guest.shell(
+        "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.android.chrome",
+      );
+      await wait(5000);
+      say(`${title}, receiver back`, (await short(receiver)).slice(0, 400));
+      say(`${title}, sender then`, (await short(sender)).slice(0, 400));
+      if (link > 0) {
+        await withCodes(sender, receiver);
+        await receiver
+          .getByRole("button", { name: "Accept", exact: true })
+          .first()
+          .click({ timeout: 45_000 });
+      }
+      await expect
+        .poll(() => receiver.getByText(/^Arrived/).count(), { timeout: 60_000 })
+        .toBeGreaterThan(before);
+      say(`RESULT ${title}`, "ARRIVED");
+    } catch (error) {
+      say(`RESULT ${title}`, `NOT ARRIVED ${String(error).slice(0, 200)}`);
+      say(`${title}, sender at the end`, (await short(sender)).slice(0, 500));
+      await guest.shell("input keyevent KEYCODE_WAKEUP").catch(() => {});
     }
-  });
-  await session("connected, then the folder without a code", async () => {
-    await round("host", "files");
-    await round("host", "folder", { dwell: 60_000 });
-    await round("host", "files");
-    await round("host", "many");
-    await round("host", "files");
-  });
-  await session("both reload every time", async () => {
-    for (const what of ["files", "folder", "files", "folder", "files"] as const) {
-      await reload("host", "guest");
-      await round("guest", what, { codes: true });
-    }
-  });
+  };
+  for (const [how, seconds] of [
+    ["home", 0],
+    ["home", 70],
+    ["screen off", 70],
+  ] as const) {
+    await session(`receiver ${how} ${seconds}`, async () => {
+      await round("host", "files");
+      await receiverAway("folder", how, seconds);
+    });
+  }
   server.kill();
 });
