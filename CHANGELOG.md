@@ -10,6 +10,8 @@
 
 ### Changed
 
+- **Settings** says which version it is. The page on GitHub Pages also has it in the details for a problem report, and offers **Reload** when a newer
+  one is there and nothing would be lost.
 - The page starts with **Send** and **Receive**. Choose files or a folder, then tap who gets them. If no other device is there yet, a code shows at
   once, and the files are offered as soon as the other device has scanned it. **Receive** says what to do on the other device, or opens the camera
   where the page may use it, or shows the files that wait already. "Add device" is gone.

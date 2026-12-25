@@ -124,6 +124,8 @@ async function openCode(first: Device, second: Device): Promise<void> {
   await expect(second.page.getByRole("heading", { name: SECOND })).toBeVisible();
 }
 
+const receiveCard = (page: Page) => page.getByRole("button", { name: "Receive", exact: true });
+
 const receiveButton = (page: Page) =>
   page.getByRole("dialog").getByRole("button", { name: "Receive", exact: true });
 
@@ -883,6 +885,72 @@ test("the hint at the camera waits for the picture, and moves nothing", async ({
     await page.getByRole("button", { name: "Close" }).click();
     await expect(status).toHaveCount(0);
   }
+});
+
+test("the page says which version it is, and offers a newer one when nothing is lost by it", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  const { page } = phone;
+  let published = "25 December, 17:40 UTC (f310b91)";
+  let asked = 0;
+  await page.route(/\/bumblebee\/$/, async (route) => {
+    asked++;
+    const response = await route.fetch();
+    const html = (await response.text()).replace(/<meta name="bumblebee-version".*/, "");
+    const version = `<meta name="bumblebee-version" content="${published}" />`;
+    await route.fulfill({ response, body: html.replace("</head>", `${version}</head>`) });
+  });
+  /** Resolves when it has the answer, and so would have told of it. */
+  const comeBack = async () => {
+    const answer = page.waitForResponse(/\/bumblebee\/$/);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await (await answer).finished();
+    await page.waitForTimeout(300);
+  };
+  const newer = page.getByText("There is a newer version of this page.");
+  const reload = page.getByRole("button", { name: "Reload" });
+  await page.reload();
+  await expect(receiveCard(page)).toBeVisible();
+  await comeBack();
+  await expect(newer).toHaveCount(0);
+  const settings = await phone.openSettings();
+  await expect(settings.getByText("Version of 25 December, 17:40 UTC (f310b91)")).toBeVisible();
+  await phone.closeDialog();
+
+  published = "26 December, 08:05 UTC (0123abc)";
+  const before = await receiveCard(page).boundingBox();
+  await comeBack();
+  await expect(newer).toBeVisible();
+  expect(await receiveCard(page).boundingBox()).toEqual(before);
+  await reload.click();
+  await expect(newer).toHaveCount(0);
+  await phone.openSettings();
+  await expect(settings.getByText("Version of 26 December, 08:05 UTC (0123abc)")).toBeVisible();
+  await phone.closeDialog();
+
+  published = "27 December, 09:00 UTC (4567def)";
+  await comeBack();
+  await expect(newer).toBeVisible();
+  const film = await makeFile(scratch, "film.mp4", 100);
+  await send(laptop, film);
+  await receiveCard(page).click();
+  await look(phone, laptop);
+  await page.getByText("Details for a problem report").click();
+  await expect(page.locator(".report")).toContainText(
+    "Version of 26 December, 08:05 UTC (0123abc)",
+  );
+  await laptop.page.getByRole("button", { name: NEXT }).or(laptop.page.locator("video")).waitFor();
+  const next = laptop.page.getByRole("button", { name: NEXT });
+  if (await next.isVisible()) await next.click();
+  await look(laptop, phone);
+  await isOffered(laptop, phone, film);
+  await expect(newer).toHaveCount(0);
+  const askedUntilNow = asked;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForTimeout(1000);
+  expect(asked).toBe(askedUntilNow);
 });
 
 test("without a camera the other way is there at once", async ({ phone, laptop }) => {
