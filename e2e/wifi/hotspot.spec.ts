@@ -177,6 +177,14 @@ test("without the camera both hear why it can't work", async ({ serve, newDevice
   await expect(host.page.getByRole("dialog")).toContainText(why, { timeout: 30_000 });
   await expect(guest.page.getByRole("dialog")).toContainText(why, { timeout: 60_000 });
   await expect(guest.page.getByText("it still works")).toBeVisible();
+  for (const { page } of [host, guest]) {
+    await page.getByText("Details for a problem report").click();
+    const report = page.locator(".report");
+    await expect(report).toContainText("With codes");
+    await expect(report).toContainText("Here: hidden");
+    await expect(report).toContainText("There: hidden");
+    await expect(report).not.toContainText(/\d+\.\d+\.\d+\.\d+ →|\.local/);
+  }
 });
 
 test("files still go when the browser allowed the camera only once", async ({

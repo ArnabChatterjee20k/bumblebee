@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
+import { ConnectionDetails } from "../connection-details";
 import { isHandheld } from "../device-name";
 import { WHY_CAMERA } from "../direct/own-address";
 import type { Connecting, Purpose } from "../home";
-import { errorText, FieldForm, StepTitle } from "../ui";
+import { errorText, FieldForm, StepTitle, useCopy } from "../ui";
 import type { Opened } from "./app";
 import { awaitHandedOver, codeIn, codeLink } from "./code-link";
 import { CodeError, readCode } from "./codes";
@@ -319,6 +320,8 @@ export function Connect(props: {
             text="Send yourself this link, for example by email. Open it on the device where you began, in the same browser."
             code={step.code}
           />
+          {/* Only the other device notices when it fails. */}
+          <ConnectionDetails />
         </>
       )}
       {step.at === "connecting" && <p role="status">Connecting…</p>}
@@ -346,6 +349,7 @@ export function Connect(props: {
           >
             {props.begins ? "Start again with a new code" : "Scan again"}
           </button>
+          <ConnectionDetails />
         </>
       )}
       {(step.at === "first" || step.at === "second" || step.at === "connecting") && (
@@ -375,12 +379,7 @@ function CodeImage({ code }: { code: string }) {
 /** For devices without a camera. */
 function OtherWay({ title, text, code }: { title: string; text: string; code: string }) {
   const url = codeLink(code);
-  const [copied, setCopied] = useState<string | null>(null);
-  const copy = () =>
-    navigator.clipboard.writeText(url).then(
-      () => setCopied("Copied."),
-      () => setCopied("This browser didn’t copy it. Select the link and copy it yourself."),
-    );
+  const { copy, copied } = useCopy(url);
   return (
     <details>
       <summary>{title}</summary>
