@@ -161,7 +161,7 @@ export class DirectMode extends Observable implements Direct {
       warning: this.warning,
       stored: this.stored.filter(({ id }) => !this.transfer(id)),
       refusedFrom: this.refusedFrom,
-      isFreeingSpace: this.store.spaceToCome.isAwaited,
+      deletedSpace: this.store.spaceToCome.state,
       lost: lostText(this.lost),
     };
   }

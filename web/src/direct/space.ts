@@ -60,6 +60,9 @@ export async function freeSpace(): Promise<number | null> {
 /** How much this page takes, or null. Unlike the limit, Chrome tells this truly. */
 export const usedSpace = async () => (await estimate())?.usage ?? null;
 
+/** Whether deleted space can be used again. Unknown when the browser never showed it. */
+export type DeletedSpace = "free" | "awaited" | "unknown";
+
 /**
  * Space that was deleted and is not free yet. In a normal window, Chrome 159 waits until the page
  * has let go of every Blob that it read of it, and it does so when it likes: after 10 to 20 seconds
@@ -67,12 +70,14 @@ export const usedSpace = async () => (await estimate())?.usage ?? null;
  */
 export class SpaceToCome {
   private awaited: { below: number | null; since: number } | null = null;
+  private wasSeenFree = true;
   private looking: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly onFree: () => void) {}
 
-  get isAwaited(): boolean {
-    return this.awaited !== null;
+  get state(): DeletedSpace {
+    if (this.awaited) return "awaited";
+    return this.wasSeenFree ? "free" : "unknown";
   }
 
   /** Trying again makes sense, but not for ever. */
@@ -100,11 +105,12 @@ export class SpaceToCome {
     if (!awaited || this.awaited !== awaited) return;
     const { below, since } = awaited;
     const isCounted = used !== null && below !== null;
-    // Without a number nobody can know, and by then it mostly is. With one, something else may have
-    // taken the space meanwhile.
+    const isFree = isCounted && used <= below;
+    // Without a number there is nothing to see. With one, something else may have taken the space.
     const isOver = Date.now() - since > (isCounted ? LOOK_FOR : UNSEEN);
-    if (isOver || (isCounted && used <= below)) {
+    if (isFree || isOver) {
       this.awaited = null;
+      this.wasSeenFree = isFree;
       this.onFree();
     } else this.looking = setTimeout(() => this.look(), LOOK_EVERY);
   }

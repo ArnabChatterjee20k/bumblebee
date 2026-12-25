@@ -90,8 +90,9 @@ Files for a chosen folder need space here only until each is whole.
 **Deleted pieces take space for a while.** In a normal window, Chrome 159 frees them only when the page has let go of every Blob that it read
 of them, and when that is, the browser decides: 10 to 20 seconds in a busy page, and longer in a quiet one. So the page counts what it holds from
 the sizes it noted, and doesn't read the pieces for that. A finished download has been read, so there it waits: a write that finds no space within
-30 seconds after a deletion is tried again, and the page says "can send again" only when the browser's own count has gone down.
-After three minutes it stops looking and says so anyway, and for less than 1 MB it doesn't wait: the notes about the deletion can take more.
+30 seconds after a deletion is tried again, and the page says "can send again now" only when the browser's own count has gone down.
+When that isn't seen within three minutes, or within 15 seconds on plain http, where the browser gives no number, it says only that the
+other device can try again. For less than 1 MB it doesn't wait: the notes about the deletion can take more than was freed.
 
 **A mark in a cookie says what was stored.** When the disk is full, Chrome deletes the page's database, and with it the PIN for direct
 transfers, without a word. So the page notes in localStorage and in a cookie that there was a PIN or a connected device, never which, and

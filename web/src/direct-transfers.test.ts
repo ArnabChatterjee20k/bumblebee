@@ -41,9 +41,10 @@ test("the space that other transfers take is offered, never that of running ones
 
 test("says that files can be sent again only when that is true", () => {
   const failed: DirectTransfer = { ...lost, status: "failed", shortBy: 9_000_000 };
-  expect(deletedText(failed, 4_000_000, false)).toMatch(/needs 5.0 MB more/);
-  expect(deletedText(failed, 9_000_000, true)).toMatch(/needs a moment/);
-  expect(deletedText(failed, 9_000_000, false)).toMatch(/Pixel can send these files again now/);
+  expect(deletedText(failed, 4_000_000, "free")).toMatch(/needs 5.0 MB more/);
+  expect(deletedText(failed, 9_000_000, "awaited")).toMatch(/needs a moment/);
+  expect(deletedText(failed, 9_000_000, "free")).toMatch(/Pixel can send these files again now/);
+  expect(deletedText(failed, 9_000_000, "unknown")).toBe("Deleted. Pixel can try again.");
 });
 
 test("a lost connection says what can help, when that is known", () => {

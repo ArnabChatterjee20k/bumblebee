@@ -1,7 +1,8 @@
 import { DirectMode, type Introduce } from "./direct";
+import type { DeletedSpace } from "./space";
 import type { StoredFiles } from "./store";
 
-export type { StoredFiles };
+export type { DeletedSpace, StoredFiles };
 
 /**
  * Direct mode: devices send to each other over WebRTC. See docs/protocol.md.
@@ -89,8 +90,7 @@ export interface DirectState {
   refusedFrom: string | null;
   /** What arrived before the page was reloaded and still takes space in the browser. */
   stored: StoredFiles[];
-  /** Something was deleted here, and the browser has not freed its space yet. */
-  isFreeingSpace: boolean;
+  deletedSpace: DeletedSpace;
   /** The browser deleted what was stored here. Says what the person has to set up again. */
   lost: string | null;
 }

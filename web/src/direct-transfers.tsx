@@ -4,7 +4,14 @@ import { connectedSince } from "./connected-since";
 import { ConnectionDetails } from "./connection-details";
 import { ConnectionHints } from "./connection-hints";
 import { afterDownload, shortKeepHint } from "./device-name";
-import type { Direct, DirectState, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
+import type {
+  DeletedSpace,
+  Direct,
+  DirectState,
+  DirectTransfer,
+  OutgoingFile,
+  StoredFiles,
+} from "./direct";
 import { formatSize, percent } from "./format";
 import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
@@ -207,7 +214,7 @@ function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Dir
   return (
     <>
       {deleted > 0 && !directActive(transfer) && (
-        <p role="status">{deletedText(transfer, deleted, direct.state.isFreeingSpace)}</p>
+        <p role="status">{deletedText(transfer, deleted, direct.state.deletedSpace)}</p>
       )}
       {others.length > 0 && (
         <p>This page still keeps files from before. Deleting them here makes space:</p>
@@ -243,14 +250,15 @@ function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Dir
 export function deletedText(
   { shortBy, peer }: DirectTransfer,
   deleted: number,
-  isFreeing: boolean,
+  space: DeletedSpace,
 ): string {
   if (deleted < shortBy) {
     return `Deleted. It needs ${formatSize(shortBy - deleted)} more than there is now.`;
   }
-  return isFreeing
-    ? "Deleted. The browser needs a moment until the space is free…"
-    : `Deleted. ${peer.name} can send these files again now.`;
+  if (space === "awaited") return "Deleted. The browser needs a moment until the space is free…";
+  return space === "free"
+    ? `Deleted. ${peer.name} can send these files again now.`
+    : `Deleted. ${peer.name} can try again.`;
 }
 
 const whatCancelDeletes = ({ savedTo }: DirectTransfer) =>

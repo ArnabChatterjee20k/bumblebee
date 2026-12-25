@@ -980,17 +980,17 @@ describe("space that was deleted", () => {
     space.stored(10 * MB); // something else goes on meanwhile
     usage = 109 * MB;
     await vi.advanceTimersByTimeAsync(1200);
-    expect(space.isAwaited).toBe(true);
+    expect(space.state).toBe("awaited");
     usage = 70 * MB;
     await vi.advanceTimersByTimeAsync(600);
-    expect(space.isAwaited).toBe(false);
+    expect(space.state).toBe("free");
     expect(onFree).toHaveBeenCalledOnce();
   });
 
   test("is not awaited when it is too little to matter", () => {
     usage = 15_500; // more than before, as the notes about the deletion take space too
     space.deleted(100, 11_108);
-    expect(space.isAwaited).toBe(false);
+    expect(space.state).toBe("free");
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -998,9 +998,22 @@ describe("space that was deleted", () => {
     usage = 100 * MB;
     space.deleted(40 * MB, usage);
     await vi.advanceTimersByTimeAsync(4 * 60_000);
-    expect(space.isAwaited).toBe(false);
+    expect(space.state).toBe("unknown");
     expect(vi.getTimerCount()).toBe(0);
     expect(onFree).toHaveBeenCalledOnce();
+    space.deleted(40 * MB, usage);
+    usage = 60 * MB;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(space.state).toBe("free");
+  });
+
+  test("is not called free when the browser gives no number", async () => {
+    vi.stubGlobal("navigator", {});
+    space.deleted(40 * MB, null);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(space.state).toBe("awaited");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(space.state).toBe("unknown");
   });
 
   test("is counted from now when an earlier wait took too long", async () => {
@@ -1010,7 +1023,7 @@ describe("space that was deleted", () => {
     space.deleted(20 * MB, usage);
     usage = 80 * MB;
     await vi.advanceTimersByTimeAsync(600);
-    expect(space.isAwaited).toBe(false);
+    expect(space.state).toBe("free");
   });
 });
 
