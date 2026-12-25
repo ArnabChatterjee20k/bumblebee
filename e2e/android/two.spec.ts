@@ -43,15 +43,37 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
     await host.shell("su 0 cmd wifi stop-softap").catch(() => {});
     await wait(3000);
   };
-  const openPage = async (phone: AndroidPhone, version: keyof typeof PORTS, camera: boolean) => {
+  const openPage = async (phone: AndroidPhone, version: keyof typeof PORTS, camera: boolean, near: boolean) => {
     const device = await phone.openChrome(phone === host ? "Host" : "Guest");
     const port = PORTS[version];
     await phone.adb("reverse", `tcp:${port}`, `tcp:${port}`);
     await phone.shell("pm grant com.android.chrome android.permission.CAMERA");
     const origin = `http://localhost:${port}`;
     const { page } = device;
+    await phone.shell(
+      `pm ${near ? "grant" : "revoke"} com.android.chrome android.permission.ACCESS_LOCAL_NETWORK`,
+    ).catch((error) => say("permission", String(error).slice(0, 300)));
     if (camera) await page.context().grantPermissions(["camera"], { origin });
     await expect(() => page.goto(`${origin}/bumblebee/`)).toPass();
+    if (!camera) {
+      await page.evaluate(() => {
+        navigator.mediaDevices.getUserMedia = () => Promise.reject(new Error("refused"));
+      });
+    }
+    const state = await page.evaluate(async () =>
+      Promise.all(
+        ["local-network-access", "local-network"].map(async (name) =>
+          navigator.permissions.query({ name: name as PermissionName }).then(
+            ({ state }) => `${name} ${state}`,
+            () => `${name} unknown`,
+          ),
+        ),
+      ),
+    );
+    const real = await phone.shell(
+      "dumpsys package com.android.chrome | grep -E 'LOCAL_NETWORK|NEARBY' | tr -s ' ' | tr '\\n' ';'",
+    );
+    say(`${phone === host ? "host" : "guest"} wants near ${near}`, `${state.join(", ")} || ${real}`);
     return page;
   };
   type Page = Awaited<ReturnType<typeof openPage>>;
@@ -107,14 +129,15 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
   };
   const attempt = async (
     title: string,
-    one: { version: keyof typeof PORTS; camera: boolean; hostBegins: boolean; late?: boolean },
+    one: { version: keyof typeof PORTS; camera: boolean; hostBegins: boolean; late?: boolean; near?: string },
   ) => {
+    const near = one.near ?? "hg";
     try {
       await hotspotOff();
       if (!one.late) await hotspotOn();
       const pages = {
-        host: await openPage(host, one.version, one.camera),
-        guest: await openPage(guest, one.version, one.camera),
+        host: await openPage(host, one.version, one.camera, near.includes("h")),
+        guest: await openPage(guest, one.version, one.camera, near.includes("g")),
       };
       if (one.late) {
         // The page is used once, as when the first try fails, and then the hotspot is turned on.
@@ -146,20 +169,23 @@ test("two phones over a hotspot", async ({ scratch: _ }) => {
   await hotspotOn();
   await shell("guest", `ping -c 3 -W 2 ${await address("host")}`);
   await shell("host", `ping -c 3 -W 2 ${await address("guest")}`);
-  for (const phone of [host, guest])
-    say(
-      "grant",
-      await phone
-        .shell("pm grant com.android.chrome android.permission.ACCESS_LOCAL_NETWORK 2>&1; echo ok")
-        .catch(String),
-    );
-  for (const hostBegins of [true, false]) {
-    const who = hostBegins ? "host begins" : "guest begins";
-    await attempt(`camera, ${who}`, { version: "new", camera: true, hostBegins });
-    await attempt(`no camera, ${who}`, { version: "new", camera: false, hostBegins });
-    await attempt(`late hotspot, fixed, ${who}`, { version: "new", camera: true, hostBegins, late: true });
-    await attempt(`late hotspot, before the fix, ${who}`, { version: "old", camera: true, hostBegins, late: true });
-  }
+  const base = { version: "new", camera: true, hostBegins: true } as const;
+  await attempt("nobody near", { ...base, near: "" });
+  await attempt("both near", base);
+  await attempt("only host near", { ...base, near: "h" });
+  await attempt("only guest near", { ...base, near: "g" });
+  await attempt("both near, no camera", { ...base, camera: false });
+  await attempt("both near, no camera, guest begins", { ...base, camera: false, hostBegins: false });
+  await attempt("both near, late, before the fix", { ...base, version: "old", late: true });
+  await attempt("both near, late, fixed", { ...base, late: true });
+  await attempt("both near, late, before the fix, guest begins", {
+    ...base,
+    version: "old",
+    late: true,
+    hostBegins: false,
+  });
+  await attempt("both near, late, fixed, guest begins", { ...base, late: true, hostBegins: false });
+  await attempt("nobody near, again", { ...base, near: "" });
   await hotspotOff();
   for (const server of servers) server.kill();
 });
