@@ -13,6 +13,7 @@ import {
   isAnswer,
   isTransferElsewhere,
   leave,
+  noteTransfer,
   takeCode,
 } from "./code-link";
 import { Connect } from "./connect";
@@ -39,8 +40,7 @@ function viewFor(code: string | null): View {
   return { is: isAnswer(code) ? "passing on" : "deciding", opened: { code } };
 }
 
-/** A transfer that nobody went on with. Codes for new files must not end up at it. */
-const LEFT_AFTER = 5 * 60_000;
+const NOTE_EVERY = 60_000;
 
 /** The page without a server: people connect two devices with two codes. */
 export function App() {
@@ -119,16 +119,14 @@ function Main(props: {
   const { transfers } = direct.state;
   const hasTransfer = transfers.some(directActive);
   const isCutOff = transfers.every((one) => !directActive(one) || one.status === "reconnecting");
-  const [isLeft, setLeft] = useState(false);
   useEffect(() => {
-    setLeft(false);
-    if (!isCutOff) return;
-    const timer = setTimeout(() => setLeft(true), LEFT_AFTER);
-    return () => clearTimeout(timer);
+    if (isCutOff) return;
+    noteTransfer();
+    const timer = setInterval(noteTransfer, NOTE_EVERY);
+    return () => clearInterval(timer);
   }, [isCutOff]);
-  const takesCodes = hasTransfer && !isLeft;
   useEffect(() => {
-    if (!takesCodes) return;
+    if (!hasTransfer) return;
     const release = holdTransfer();
     const stop = awaitHandedOver(
       (code) => !isAnswer(code),
@@ -138,7 +136,7 @@ function Main(props: {
       stop();
       release();
     };
-  }, [takesCodes]);
+  }, [hasTransfer]);
   const { lost } = introducer;
   return (
     <>

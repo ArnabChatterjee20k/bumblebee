@@ -191,7 +191,8 @@ The connection has one negotiated data channel, id 0, with JSON text messages of
 
 A camera app opens a first code in a new tab. When another tab of the browser has a transfer, which it says with the web lock
 `bumblebee.transfer`, the new tab leaves the code for it in `localStorage` in the same way as a second code, because only there the transfer
-goes on by itself. A tab whose transfers have all been cut off for 5 minutes lets go of the lock.
+goes on by itself. It notes the time in
+`localStorage` every minute while a transfer is connected. When that is older than 5 minutes, a new tab ignores the lock and connects by itself.
 
 Each page gives every device a ticket of its own. Both keep a secret made of it: blake3 hex of `<ticket>:returns:<fingerprint of the offer>:<of the answer>`, the
 fingerprints of that connection as decimal bytes with commas. So a ticket that a device passes on to another one makes a different secret there. A device

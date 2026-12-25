@@ -468,6 +468,7 @@ test("a transfer that was cut off goes on in the new tab, where only the rest is
   const download = tab.waitForEvent("download");
   await card.getByRole("button", { name: "Accept", exact: true }).click();
   expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
+  await expect(laptop.transfer("film.mp4")).toContainText("goes on in another tab");
 });
 
 test("a tab with a transfer that nobody goes on with leaves later codes to new tabs", async ({
@@ -475,16 +476,16 @@ test("a tab with a transfer that nobody goes on with leaves later codes to new t
   laptop,
   scratch,
 }) => {
-  await laptop.page.clock.install();
   await phone.stallDirectAfter(CHUNK);
   await connect(phone, laptop, await makeFile(scratch, "film.mp4", 3 * CHUNK));
   await laptop.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
   await expect(laptop.transfer("film.mp4")).toContainText("Receiving");
   await phone.page.reload();
   await expect(laptop.transfer("film.mp4")).toContainText("ended");
-  await laptop.page.clock.fastForward(6 * 60_000);
   await send(phone, await makeFile(scratch, "note.txt", 100));
   const tab = await laptop.page.context().newPage();
+  // The phone may have stopped the old tab, so only the new one knows how late it is.
+  await tab.clock.install({ time: Date.now() + 6 * 60_000 });
   await tab.goto(await codeLink(phone.page));
   await receiveButton(tab).click();
   await finishWith(phone, tab);
