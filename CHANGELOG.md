@@ -5,6 +5,8 @@
 ### New
 
 - You can try direct transfers without installing anything: <https://arnabchatterjee20k.github.io/bumblebee/>. Two devices connect with two QR codes.
+- When two devices don't connect, "Details for a problem report" shows on both how far each try got, to copy or photograph. It has no names, codes
+  or whole addresses, and is sent to nobody.
 
 ### Changed
 
