@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bumblebee_core::chunk::CHUNK_SIZE;
 use reqwest::Method;
@@ -526,22 +526,18 @@ async fn remove_tablet(server: &Server) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn send_does_not_name_a_removed_device() {
-    let size = 30_000_000;
-    for all_arrives in [true, false] {
-        let lines = end_of_send(size, async |server, cookie, offer| {
-            let mut stream = begin_download(server, cookie, offer);
-            stream.read_exact(&mut vec![0; 3_000_000]).unwrap();
-            remove_tablet(server).await;
-            // What is under way when the device is removed still arrives.
-            stream.read_exact(&mut vec![0; 10_000_000]).unwrap();
-            if all_arrives {
-                assert!(stream.read_to_end(&mut Vec::new()).unwrap() > 16_000_000);
-            }
-        })
-        .await;
-        assert!(!lines.contains(&NOT_ALL.to_string()), "{lines:?}");
-    }
+async fn send_neither_names_nor_waits_for_a_removed_device() {
+    let mut paused = None;
+    let begun = Instant::now();
+    let lines = end_of_send(30_000_000, async |server, cookie, offer| {
+        let mut stream = begin_download(server, cookie, offer);
+        stream.read_exact(&mut vec![0; 3_000_000]).unwrap();
+        paused = Some(stream);
+        remove_tablet(server).await;
+    })
+    .await;
+    assert!(begun.elapsed() < Duration::from_secs(20), "{lines:?}");
+    assert!(!lines.contains(&NOT_ALL.to_string()), "{lines:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -36,6 +36,10 @@ goes on. The page has to ask for the files again because a browser forgets them 
 give up sooner (`TCP_USER_TIMEOUT`), but then it also cut a paused connection. So `send` says what it waits for after two minutes
 and leaves the end to the system: about 18 minutes on Linux when the phone doesn't answer any more.
 
+**What runs for a removed device ends.** Each request of a device holds a receiver that is closed when the device is removed, and
+the connection waits for that next to its work. So a piece of a file costs nothing extra, and a paused download ends too, although
+nothing is sent there. What the system still holds ready, up to a few megabytes, is thrown away with a reset of the connection.
+
 **The server keeps its records in SQLite, next to the data.** Which pieces have arrived has to survive a crash together with the
 pieces themselves. A file gets its final name only when it is complete.
 
