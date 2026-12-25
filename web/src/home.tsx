@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { getSettings, type Recipient, type ServerState, type Settings, type Transfer } from "./api";
 import { ChooseComputer } from "./choose-computer";
 import { ChooseRecipient, describeFiles } from "./choose-recipient";
+import { ClosedWhileChoosing } from "./closed-while-choosing";
 import { onComputer } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile } from "./direct";
 import {
@@ -16,6 +17,7 @@ import { goneText } from "./gone";
 import { type Handled, useHandled } from "./handled";
 import { Icon } from "./icons";
 import { sentYou, useIncoming, type Waiting, waitingFiles } from "./incoming";
+import { forgetInterruptedChoice, interruptedChoice, noteConnected } from "./interrupted-choice";
 import { useKnownDevices } from "./known-devices";
 import { newestFirst } from "./newest-first";
 import { useChanges } from "./observable";
@@ -206,10 +208,18 @@ export function Home(props: {
       if (unsent && peer.id === peerId) resend(peerId, id);
     }
   };
+  const [interrupted, setInterrupted] = useState(interruptedChoice);
+  const byHandNames = byHand ? direct.state.peers.map((peer) => peer.name) : [];
+  useEffect(() => noteConnected(byHandNames), [byHandNames.join()]);
+  const forgetInterrupted = () => {
+    forgetInterruptedChoice();
+    setInterrupted(null);
+  };
   const newest = useRef<OutgoingFile[]>(undefined);
   /** `to`: who was named when the person began to choose. Without it, or when it left, the page asks. */
   const chosen = (files: OutgoingFile[], to?: string) => {
     setSendProblem(null);
+    forgetInterrupted();
     const target = to === undefined ? undefined : recipients.find(({ key }) => key === to);
     if (target) return sendTo(target, byHand !== undefined, files);
     newest.current = files;
@@ -334,6 +344,14 @@ export function Home(props: {
           </section>
         )}
         <div class="sending">
+          {interrupted && (
+            <ClosedWhileChoosing
+              {...interrupted}
+              onChoose={chosen}
+              onProblem={setSendProblem}
+              onClose={forgetInterrupted}
+            />
+          )}
           <SendPanel
             named={only}
             onSomeoneElse={() => setWantsOther(true)}
