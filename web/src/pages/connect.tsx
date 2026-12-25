@@ -11,6 +11,7 @@ import { CodeError, readCode } from "./codes";
 import type { HandIntroducer } from "./hand-introducer";
 import { HandLink } from "./hand-link";
 import { Scanner } from "./scanner";
+import { NothingRead, useSlowScan } from "./slow-scan";
 
 type Step =
   /** Opened with the code of a device that began. Nothing is contacted before the person agrees. */
@@ -189,6 +190,7 @@ export function Connect(props: {
   }, [isWaiting]);
 
   const [hasNoCamera, setHasNoCamera] = useState(false);
+  const { isSlow, heard } = useSlowScan(step.at === "scan");
   const showScanner = (code: string | null) => setStep({ at: "scan", code });
   return (
     // With a key, so that a step begins with its title, also for the keyboard and screen readers.
@@ -230,6 +232,8 @@ export function Connect(props: {
             text="Open this link in its browser and tap Receive. You can send it to yourself, for example by email."
             code={step.code}
           />
+          {/* Back from the camera, which read nothing. */}
+          {isSlow && <ConnectionDetails />}
         </>
       )}
       {step.at === "scan" && (
@@ -248,10 +252,12 @@ export function Connect(props: {
           )}
           <Scanner
             onText={(text) => {
+              heard();
               take(text).catch((error) => setProblem(errorText(error)));
             }}
             onProblem={() => setHasNoCamera(true)}
           />
+          {isSlow && !hasNoCamera && !problem && <NothingRead />}
           <p class="error" role="alert">
             {problem}
           </p>
@@ -290,6 +296,7 @@ export function Connect(props: {
               onSubmit={take}
             />
           </details>
+          {isSlow && <ConnectionDetails />}
         </>
       )}
       {step.at === "second" && (

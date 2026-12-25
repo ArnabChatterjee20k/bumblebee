@@ -985,7 +985,8 @@ code {
 
 .camera {
   justify-self: center;
-  width: min(320px, 100%);
+  /* On a small phone what is said below stays on the screen. */
+  width: min(320px, 100%, 45svh);
   aspect-ratio: 1;
   border-radius: 12px;
   background: var(--ink);
