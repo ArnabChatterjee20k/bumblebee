@@ -23,6 +23,17 @@ export function shareSecret(secret: string, max: number): void {
   }
 }
 
+/** When the page starts. Until then old ones are only ignored. */
+export function forgetOldSecrets(): void {
+  const recent = read();
+  try {
+    if (recent.length > 0) localStorage.setItem(KEY, JSON.stringify(recent));
+    else localStorage.removeItem(KEY);
+  } catch {
+    // Then nothing is stored either.
+  }
+}
+
 function read(): [string, number][] {
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
