@@ -354,9 +354,11 @@ export class Receiving extends Session {
       } catch (error) {
         const isFull = isError(error) && error.name === "QuotaExceededError";
         if (!isFull || !mayBeFreed || this.ended) throw error;
+        this.sayWaiting(began);
+        await sleep(TRY_AGAIN_AFTER);
+        // Everything was deleted meanwhile, and another write would bring some of it back.
+        if (this.ended) throw error;
       }
-      this.sayWaiting(began);
-      await sleep(TRY_AGAIN_AFTER);
     }
   }
 

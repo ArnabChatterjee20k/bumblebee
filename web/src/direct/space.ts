@@ -8,6 +8,9 @@ const TOLD_IN = 100_000;
 const LOOK_EVERY = 500;
 const WORTH_WAITING = 30_000;
 const UNSEEN = 15_000;
+/** The records about a deletion can take more than a small file did, and then the count never goes down. */
+const TOO_LITTLE = 1_000_000;
+const LOOK_FOR = 3 * 60_000;
 /** Chrome tells a page at most this much, whatever the real limit is. */
 const SAID_TO_ALL = 10 * 2 ** 30;
 
@@ -78,7 +81,8 @@ export class SpaceToCome {
   }
 
   deleted(bytes: number, usedBefore: number | null): void {
-    const before = this.awaited ? this.awaited.below : usedBefore;
+    if (bytes < TOO_LITTLE) return;
+    const before = this.awaited && this.isWorthWaiting ? this.awaited.below : usedBefore;
     // The records of it take a little too, so it is never exact.
     const below = before === null ? null : before - bytes * 0.9;
     this.awaited = { below, since: Date.now() };
@@ -95,9 +99,11 @@ export class SpaceToCome {
     const used = await usedSpace();
     if (!awaited || this.awaited !== awaited) return;
     const { below, since } = awaited;
-    // Without a number nobody can know, and by then it mostly is.
-    const isFree = used === null || below === null ? Date.now() - since > UNSEEN : used <= below;
-    if (isFree) {
+    const isCounted = used !== null && below !== null;
+    // Without a number nobody can know, and by then it mostly is. With one, something else may have
+    // taken the space meanwhile.
+    const isOver = Date.now() - since > (isCounted ? LOOK_FOR : UNSEEN);
+    if (isOver || (isCounted && used <= below)) {
       this.awaited = null;
       this.onFree();
     } else this.looking = setTimeout(() => this.look(), LOOK_EVERY);

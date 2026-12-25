@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CHUNK_SIZE, encodeFrame, fileListHash } from "../chunk";
 import { zip } from "../zip";
 import { agreeOnNumber } from "./check-number";
@@ -10,6 +10,7 @@ import { Receiving } from "./receiving";
 import { FolderSaver, settleUnfinished, whileSaving } from "./save";
 import { Sending } from "./sending";
 import { prove, type Session } from "./session";
+import { SpaceToCome } from "./space";
 import { Store, type TransferRecord } from "./store";
 import { FakeFolder, FakeLink, FakeLocks, pause } from "./testing";
 
@@ -946,20 +947,71 @@ test("after a deletion it waits until the browser has freed the space, and only 
   await reaches(sending, "done");
 });
 
-test("space is there again when the browser counts what was deleted no more", async () => {
-  let usage = 1000;
-  const estimate = async () => ({ quota: 1e12, usage });
-  vi.stubGlobal("navigator", { locks: new FakeLocks(), storage: { estimate } });
+test("a cancel while the first record waits for space leaves nothing behind", async () => {
+  const { receiving } = await connect(await makeSending([file("a", "x")]));
+  const put = vi.spyOn(store, "putTransfer");
+  put.mockRejectedValueOnce(new DOMException("", "QuotaExceededError"));
+  store.spaceToCome.deleted(5 * CHUNK_SIZE, null);
+  await receiving.accept();
+  await until(() => put.mock.calls.length === 1);
+  receiving.cancel();
+  await pause(1500);
+  expect(put).toHaveBeenCalledOnce();
+  expect(await store.transfers()).toEqual([]);
+});
+
+describe("space that was deleted", () => {
+  const MB = 1e6;
+  let usage = 0;
   const onFree = vi.fn();
-  store.onFree = onFree;
-  store.spaceToCome.deleted(400, 1000);
-  store.spaceToCome.stored(100); // something else goes on meanwhile
-  usage = 1090;
-  await pause(1200);
-  expect(store.spaceToCome.isAwaited).toBe(true);
-  usage = 700;
-  await until(() => !store.spaceToCome.isAwaited);
-  expect(onFree).toHaveBeenCalledOnce();
+  let space: SpaceToCome;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    onFree.mockClear();
+    vi.stubGlobal("navigator", { storage: { estimate: async () => ({ quota: 1e12, usage }) } });
+    space = new SpaceToCome(onFree);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  test("is there again when the browser counts it no more", async () => {
+    usage = 100 * MB;
+    space.deleted(40 * MB, usage);
+    space.stored(10 * MB); // something else goes on meanwhile
+    usage = 109 * MB;
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(space.isAwaited).toBe(true);
+    usage = 70 * MB;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(space.isAwaited).toBe(false);
+    expect(onFree).toHaveBeenCalledOnce();
+  });
+
+  test("is not awaited when it is too little to matter", () => {
+    usage = 15_500; // more than before, as the notes about the deletion take space too
+    space.deleted(100, 11_108);
+    expect(space.isAwaited).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("is not looked for for ever", async () => {
+    usage = 100 * MB;
+    space.deleted(40 * MB, usage);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(space.isAwaited).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(onFree).toHaveBeenCalledOnce();
+  });
+
+  test("is counted from now when an earlier wait took too long", async () => {
+    usage = 100 * MB;
+    space.deleted(40 * MB, usage);
+    await vi.advanceTimersByTimeAsync(60_000);
+    space.deleted(20 * MB, usage);
+    usage = 80 * MB;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(space.isAwaited).toBe(false);
+  });
 });
 
 test("counting what is held never reads the pieces, or their space would stay taken", async () => {
