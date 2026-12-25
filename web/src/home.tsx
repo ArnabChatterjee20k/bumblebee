@@ -373,7 +373,8 @@ export function Home(props: {
                   : { is: open.is },
               onConnected: (id) => {
                 if (open.is === "code") sendDirectly(id, open.files);
-                if (open.is !== "receive") close();
+                // A transfer that goes on is what they want to see. Otherwise files are still to come.
+                if (open.is !== "receive" || direct.state.transfers.some(directActive)) close();
               },
               onConnecting: setConnecting,
               onClose: close,
