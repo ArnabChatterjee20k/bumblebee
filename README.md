@@ -9,10 +9,12 @@ the phone: it uses the browser.
 
 ## Try it without installing
 
-Open <https://arnabchatterjee20k.github.io/bumblebee/> on two devices on the same Wi-Fi, or with one on the hotspot of the other: tap **Add device** on one, scan its code with the
-other and tap **Connect** there, then scan the code that the other one shows. Now both can send to each other, directly and encrypted. No server sees the
-files or introduces the devices, so you connect them again after a reload. Allow the camera when the browser asks: besides scanning,
-it lets the page know the address of the device, without which phones on a hotspot may not find each other. To save into a folder on your PC, or to send to
+Open <https://arnabchatterjee20k.github.io/bumblebee/> on two devices on the same Wi-Fi, or with one on the hotspot
+of the other: tap **Choose files** under **Send** on one, and **Receive** on the other. Hold the camera of the second one in front of the code on the first, then the other way round. The
+files are offered at once, and **Accept** gets them. While both pages stay open, either can send more without new codes. Everything goes directly and
+encrypted. No server sees the files or introduces the devices, so you connect them again after a reload. Allow the
+camera when the browser asks: besides scanning, it lets the page know the address of the device, without which phones on a hotspot may not find
+each other. To save into a folder on your PC, or to send to
 a device that isn't there right now, install it.
 
 ## Install
@@ -105,12 +107,12 @@ Press Enter to use ~/Downloads/bumblebee, or type another folder:
 It remembers your answer and shows it on every later start; `bumblebee serve --dir <folder>`
 changes it. The phone is never asked: what it sends to the computer goes into this folder.
 
-Scan the QR code with the phone, or open the address and type the PIN; both are in the terminal. On the phone the computer is
-chosen at first: tap **Choose files** or **Choose folder**, and what you choose is sent right away. If the QR code is missing, the window is too
+Scan the QR code with the phone, or open the address and type the PIN; both are in the terminal. On the phone, tap
+**Choose files** or **Choose folder**. What you choose is sent to the computer right away. When other devices are connected too, tap who gets it. If the QR code is missing, the window is too
 small for it.
 
-For the PC's own browser, open the link that the terminal shows after **On this computer**. There you see what arrived. To send to the phone, pick
-it under **Send to** first, then choose the files. The phone shows them with a **Download** button. The PIN and the connected devices are in
+For the PC's own browser, open the link that the terminal shows after **On this computer**. There you see what arrived. To send to the phone, choose
+the files, then tap the phone. Without a phone in the list the code shows by itself, and the first phone that connects with it gets the files. The phone shows them with a **Download** button. The PIN and the connected devices are in
 the settings: the button with two sliders at the top right.
 
 When everything is saved, the phone shows the name of the folder. If there was already a file with the same name, it also shows the new
@@ -141,15 +143,14 @@ Other phones can join too, and send to each other through the PC.
 
 ### 2. Phone and PC, directly
 
-Run `bumblebee serve` and open the page on both. Pick the other device under **Send to**, tap **Directly** below it, and send. On the phone,
-the PC is the row with its name. The other side is asked first and taps **Accept**, then the files go straight from browser to browser,
+Run `bumblebee serve` and open the page on both. Choose the files, tap **Directly** below the list, then the other device. On the
+phone, the PC is the row with its name. The other side is asked first and taps **Accept**, then the files go straight from browser to browser,
 encrypted. The server only introduces the two.
 
 They arrive in the browser's downloads, not in bumblebee's save folder, and a folder arrives as a zip. Some browsers, such as Chrome on the PC
 itself, also have **Accept into folder…**, where you choose the folder.
 
-The page keeps to **Directly**, also after a reload, until you pick another device or tap **Through a computer**. For the PC itself that
-is called **Save it there**.
+The page keeps to **Directly**, also after a reload, until you tap **Through a computer**.
 
 ### 3. Phone to phone, directly
 
@@ -161,8 +162,8 @@ bumblebee introduce
 ```
 
 This only serves the page and introduces devices. It never sees files, so it can run on a small public server; see
-[docs/hosting.md](docs/hosting.md). At home, scan its QR code with one phone and tap **Add device** there. The other phone
-scans the QR code that appears, or opens the page and types the number there. On a public server, phones on the same Wi-Fi find each other.
+[docs/hosting.md](docs/hosting.md). At home, scan its QR code with one phone and choose the files there. The other phone
+scans the QR code that appears, or opens the page, taps **Receive** and types the number. On a public server, phones on the same Wi-Fi find each other.
 
 ### Which one?
 

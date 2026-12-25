@@ -52,7 +52,7 @@ test("Resume in the browser fetches only the rest of a download", async ({
   scratch,
 }) => {
   const film = await makeFile(scratch, FILM, SIZE);
-  await pc.sendTo(otherPhone.name, "Through a computer");
+  pc.sendTo(otherPhone.name, "Through a computer");
   await pc.chooseFiles(film);
   const link = wifi.device(otherPhone.name, "phone");
   const start = link.traffic().received;
@@ -92,7 +92,7 @@ for (const lost of ["sender", "receiver"] as const) {
     scratch,
   }) => {
     const film = await makeFile(scratch, FILM, SIZE);
-    await phone.sendTo(otherPhone.name, "Directly");
+    phone.sendTo(otherPhone.name, "Directly");
     await phone.chooseFiles(film);
     const downloading = otherPhone.page.waitForEvent("download", { timeout: 100_000 });
     await otherPhone.transfer(FILM).getByRole("button", { name: "Accept", exact: true }).click();

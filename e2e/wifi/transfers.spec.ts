@@ -48,14 +48,14 @@ test("files and a folder go to the computer and back through it", async ({
   const sent = { ...(await contentsOf(join(scratch, "files"))) };
   const folder = inFolder("Goa trip", await contentsOf(trip));
 
-  await phone.sendTo(COMPUTER, "Save it there");
+  phone.sendTo(COMPUTER);
   await phone.chooseFiles(files);
   await expect(phone.transfer("movie.mp4 and 1 more")).toContainText(`Saved on ${COMPUTER}`);
   await phone.chooseFolder(trip);
   await expect(phone.transfer("Goa trip")).toContainText(`Saved on ${COMPUTER}`);
   expect(await contentsOf(saveDir)).toEqual({ ...sent, ...folder });
 
-  await pc.sendTo(phone.name, "Through a computer");
+  pc.sendTo(phone.name, "Through a computer");
   await pc.chooseFiles(files);
   await pc.chooseFolder(trip);
   for (const [label, contents] of [
@@ -86,7 +86,7 @@ for (const [from, to] of [
     const devices = { pc, phone, otherPhone };
     const [sender, receiver] = [devices[from], devices[to]];
     const { files, trip } = await makeAll(scratch);
-    await sender.sendTo(receiver.name, "Directly");
+    sender.sendTo(receiver.name, "Directly");
 
     await sender.chooseFiles(files);
     const several = await receiver.accept("movie.mp4 and 1 more");

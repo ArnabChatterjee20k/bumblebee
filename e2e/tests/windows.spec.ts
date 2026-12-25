@@ -3,9 +3,13 @@ import { Device } from "../support/device";
 import { contentsOf, hashFile, makeFile } from "../support/files";
 import { COMPUTER, expect, PIN, test } from "../support/test";
 
-test("the Back button closes a window and stays on the page", async ({ phone, server }) => {
+test("the Back button closes a window and stays on the page", async ({
+  phone,
+  server,
+  scratch,
+}) => {
   const { page } = phone;
-  for (const name of ["Add device", "Settings", "Change computer"]) {
+  for (const name of ["Receive", "Settings", "Change computer"]) {
     await page.getByRole("button", { name }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.goBack();
@@ -15,11 +19,52 @@ test("the Back button closes a window and stays on the page", async ({ phone, se
   // Closed another way, a window leaves nothing behind for Back.
   await page.getByRole("button", { name: "Settings" }).click();
   await phone.closeDialog();
-  await page.getByRole("button", { name: "Add device" }).click();
-  await expect(page.getByRole("dialog", { name: "Add device" })).toBeVisible();
+  await page.getByRole("button", { name: "Receive" }).click();
+  await expect(page.getByRole("dialog", { name: "Receive" })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await phone.isReady();
+
+  // Files that were chosen go nowhere then.
+  await phone.askWho(await makeFile(scratch, "note.txt", 10));
+  await page.getByRole("button", { name: "Another device" }).click();
+  await expect(page.getByRole("img", { name: "QR code" })).toBeVisible();
+  await page.getByRole("button", { name: "Show the devices that are here" }).click();
+  await page.getByRole("button", { name: "Another device" }).click();
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(phone.transfer("note.txt")).toHaveCount(0);
+  expect(page.url()).toBe(`${server.address}/`);
+});
+
+test("every window closes once, with Back, Escape and its button", async ({ phone, scratch }) => {
+  const { page } = phone;
+  const index = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation
+          .currentEntry.index,
+    );
+  const before = await index();
+  const file = await makeFile(scratch, "note.txt", 10);
+  const windows = ["Receive", "Settings", "Change computer", "Send"];
+  const ways = [
+    () => page.goBack(),
+    () => page.keyboard.press("Escape"),
+    () => page.getByRole("button", { name: "Close" }).click(),
+  ];
+  for (const name of windows) {
+    for (const close of ways) {
+      if (name === "Send") await phone.askWho(file);
+      else await page.getByRole("button", { name, exact: true }).click();
+      await page.waitForFunction(() => history.state?.window);
+      await close();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await page.waitForFunction(() => !history.state?.window);
+      await page.waitForTimeout(100); // a second step back would come late
+      expect(await index(), name).toBe(before);
+    }
+  }
 });
 
 test("another computer opens next to this page, and gets this device's name", async ({
@@ -63,7 +108,6 @@ test("another computer opens next to this page, and gets this device's name", as
   await expect(again.getByText("Others see this device as")).toContainText("Red phone");
   await again.close();
   expect(page.url()).toBe(`${server.address}/`);
-  await expect(page.getByRole("radio", { name: COMPUTER })).toBeChecked();
 });
 
 test("a phone sends through one computer, then through another", async ({
@@ -91,7 +135,7 @@ test("a phone sends through one computer, then through another", async ({
   await phone.closeDialog();
 
   const film = await makeFile(scratch, "film.mp4", 200_000);
-  await there.sendTo(tablet.name, "Through a computer");
+  there.sendTo(tablet.name, "Through a computer");
   await there.chooseFiles(film);
   const got = await tablet.download(tablet.page.getByRole("link", { name: "Download" }));
   expect(await hashFile(got.path)).toBe(await hashFile(film));
@@ -104,7 +148,7 @@ test("a phone sends through one computer, then through another", async ({
   // It asks for the PIN only once.
   await there.page.goto(other.address);
   await there.isReady();
-  await there.sendTo("other-pc");
+  there.sendTo("other-pc");
   await there.chooseFiles(await makeFile(scratch, "b.txt", 100));
   await expect(there.transfer("b.txt")).toContainText("Saved on other-pc");
   expect(Object.keys(await contentsOf(otherDir))).toEqual(["b.txt"]);

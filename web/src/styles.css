@@ -11,6 +11,7 @@
   --control: #8d8471;
   --danger: #b3261e;
   --panel: var(--honey);
+  --receive: var(--ink);
   --radius: 14px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 16px;
@@ -29,6 +30,7 @@
     --control: #857c68;
     --danger: #ff9d8f;
     --panel: #f2b81c;
+    --receive: #2b2619;
   }
 }
 
@@ -335,6 +337,13 @@ label {
   outline: none;
 }
 
+/* What the person asked for is here. */
+.incoming.pointed-at {
+  border-radius: 12px;
+  outline: 4px solid var(--honey);
+  outline-offset: 4px;
+}
+
 .name-note {
   padding: 8px 6px 0;
   font-size: 0.9rem;
@@ -365,22 +374,16 @@ label {
 }
 
 .send-panel h1 {
-  margin-bottom: 12px;
+  margin-bottom: 4px;
   font-size: 1.75rem;
   font-weight: 800;
-}
-
-.no-targets {
-  padding: 16px;
-  border: 2px dashed var(--ink);
-  border-radius: var(--radius);
-  font-weight: 500;
 }
 
 .targets {
   overflow: hidden;
   border-radius: var(--radius);
   background: var(--honey-soft);
+  color: var(--ink);
 }
 
 .target,
@@ -393,8 +396,13 @@ label {
 }
 
 .target {
+  width: 100%;
   min-height: 60px;
   padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  touch-action: manipulation;
 }
 
 .fold {
@@ -417,30 +425,17 @@ label {
   outline-offset: -5px;
 }
 
-.target + .target,
-.fold + .target,
-.target + .fold {
+.target-row + .target-row {
   border-top: 1.5px solid var(--panel);
 }
 
-/* Covers the row, so the whole row is the control. */
-.target input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
+.target:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
-.target:has(:checked) {
-  background: var(--ink);
-  color: #fffdf6;
-}
-
-.target:has(:focus-visible) {
-  outline: 3px solid #fffdf6;
+.target:focus-visible {
+  outline: 3px solid var(--ink);
   outline-offset: -5px;
 }
 
@@ -469,15 +464,11 @@ label {
   color: var(--honey-soft);
 }
 
-.target:has(:checked) .cell {
-  background: var(--honey);
-  color: var(--ink);
-}
-
 .target-text {
   display: grid;
 }
 
+.target-title,
 .target-name {
   font-weight: 700;
   line-height: 1.25;
@@ -488,33 +479,42 @@ label {
   font-weight: 400;
 }
 
-.routes {
-  margin-top: 16px;
+.ways {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
 }
 
-.routes legend {
-  padding: 0;
-  font-weight: 700;
+.route-name {
+  font-size: 0.95rem;
 }
 
 .route {
-  align-items: flex-start;
+  gap: 8px;
   min-height: 44px;
-  padding: 8px 4px;
+}
+
+/* The longer text is there too, but not to be seen. */
+.roomy {
+  display: grid;
+}
+
+.roomy > *,
+.roomy::after {
+  grid-area: 1 / 1;
+}
+
+.roomy::after {
+  content: attr(data-room);
+  visibility: hidden;
 }
 
 .route input {
   flex: none;
   width: 20px;
   height: 20px;
-  margin: 1px 0 0;
-  accent-color: var(--ink);
-  color-scheme: light;
-}
-
-.route-name,
-.route-about {
-  display: block;
+  margin: 0;
+  accent-color: var(--honey);
 }
 
 .route-about {
@@ -523,8 +523,49 @@ label {
 }
 
 .recipient {
-  margin-top: 16px;
+  /* As high with a button, so that nothing below moves when someone connects. */
+  min-height: 44px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   overflow-wrap: anywhere;
+}
+
+.recipient .button {
+  border-color: var(--ink);
+}
+
+.receive {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 88px;
+  margin-top: 12px;
+  padding: 16px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--receive);
+  color: #fffdf6;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.receive .cell {
+  background: var(--honey);
+  color: var(--ink);
+}
+
+.receive strong {
+  display: block;
+  color: var(--honey);
+  font-size: min(1.75rem, 11vw); /* it is one word */
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
 }
 
 .choose {
@@ -561,7 +602,6 @@ label {
   }
 }
 
-.away:not(:empty),
 .send-problem:not(:empty) {
   margin-top: 12px;
   padding: 10px 12px;
@@ -594,17 +634,13 @@ label {
   gap: 12px;
   margin-top: 12px;
   padding: 4px 4px 4px 12px;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--honey-soft);
   overflow-wrap: anywhere;
 }
 
 .relay strong {
   display: block;
-}
-
-.relay .button {
-  border-color: var(--ink);
 }
 
 /* Transfers */
@@ -715,6 +751,16 @@ label {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .incoming.pointed-at {
+    animation: point 0.75s ease-in-out 2;
+  }
+
+  @keyframes point {
+    50% {
+      outline-offset: 10px;
+    }
+  }
+
   .moving .fill {
     animation: fly 1.1s linear infinite;
     transition: width 0.3s linear;
@@ -840,6 +886,14 @@ summary {
   overflow-wrap: anywhere;
 }
 
+.dialog.pinned {
+  --top: clamp(12px, 8svh, 80px);
+  margin-top: var(--top);
+  max-height: calc(100dvh - var(--top) - 12px);
+  /* A bar for scrolling would make the texts narrower, and rows higher. */
+  scrollbar-gutter: stable;
+}
+
 .dialog::backdrop {
   background: rgb(20 16 6 / 0.6);
 }
@@ -868,6 +922,11 @@ summary {
 
 .dialog h3 {
   font-size: 1rem;
+}
+
+.dialog .step {
+  font-size: 1.35rem;
+  outline: none;
 }
 
 .rows li {
@@ -917,6 +976,24 @@ code {
   background: #ffffff;
 }
 
+.camera {
+  justify-self: center;
+  width: min(320px, 100%);
+  aspect-ratio: 1;
+  border-radius: 12px;
+  background: var(--ink);
+  object-fit: cover;
+}
+
+.also-waiting {
+  margin-top: 12px;
+}
+
+.to-list {
+  width: 100%;
+  margin-top: 12px;
+}
+
 .address {
   overflow-wrap: anywhere;
   font-size: 1.1rem;
@@ -958,7 +1035,7 @@ code {
     background: color-mix(in srgb, var(--text) 8%, transparent);
   }
 
-  .target:hover:not(:has(:checked)) {
+  .target:hover:not(:disabled) {
     background: #ffe394;
   }
 

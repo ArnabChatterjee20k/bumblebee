@@ -3,12 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Browser, test as base, devices, expect } from "@playwright/test";
 import { Bumblebee, type Host, thisComputer } from "./bumblebee";
-import { Device } from "./device";
+import { COMPUTER, Device } from "./device";
 import { watchPage } from "./page-checks";
 
-export { expect };
+export { COMPUTER, expect };
 export const PIN = "482913";
-export const COMPUTER = "office-pc";
 
 interface Options {
   /** Set it where a test cuts the connection, because browsers then write errors themselves. */

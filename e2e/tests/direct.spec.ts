@@ -27,7 +27,7 @@ test("a phone sends a file and a folder directly to another phone", async ({
   const video = await makeFile(scratch, "video.mp4", 60_000_000);
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, TRIP);
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
 
   await phone.chooseFiles(video);
   const question = otherPhone.transfer("video.mp4");
@@ -78,11 +78,11 @@ test("the computer's page and a phone send to each other directly", async ({
     "song.mp3": 5_000_000,
     "photo.jpg": 3_000_000,
   });
-  await pc.sendTo(phone.name, "Directly");
+  pc.sendTo(phone.name, "Directly");
   await pc.chooseFiles(song);
   expect(await hashFile((await phone.accept("song.mp3")).path)).toBe(await hashFile(song));
 
-  await phone.sendTo(COMPUTER, "Directly");
+  phone.sendTo(COMPUTER, "Directly");
   await phone.chooseFiles(photo);
   expect(await hashFile((await pc.accept("photo.jpg")).path)).toBe(await hashFile(photo));
   expect(await contentsOf(saveDir)).toEqual({});
@@ -130,7 +130,7 @@ test("thousands of files go into a folder of choice", async ({
   const folder = join(scratch, "Notes");
   const names = Array.from({ length: 1500 }, (_, i) => `note ${i}.txt`);
   await makeFiles(folder, Object.fromEntries(names.map((name) => [name, 4000])));
-  await phone.sendTo(laptop.name, "Directly");
+  phone.sendTo(laptop.name, "Directly");
   await phone.chooseFolder(folder);
   await laptop.page.getByRole("button", { name: "Accept into folder…" }).click();
   await expect(phone.transfer("Notes")).toContainText("Everything arrived at Meera’s laptop", {
@@ -148,7 +148,7 @@ test("files sent directly go into a folder of choice, next to what is there", as
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, TRIP);
   await useBrowserFolder(pc);
-  await phone.sendTo(COMPUTER, "Directly");
+  phone.sendTo(COMPUTER, "Directly");
   const folder = inFolder("Goa trip", await contentsOf(trip));
 
   for (const time of ["first", "second"]) {
@@ -204,7 +204,7 @@ for (const moment of ["is made", "is still empty", "is whole"]) {
         };
       }
     }, moment);
-    await phone.sendTo(COMPUTER, "Directly");
+    phone.sendTo(COMPUTER, "Directly");
     await phone.chooseFiles(film);
     const accept = pc.page.getByRole("button", { name: "Accept into folder…" });
     await accept.click();
@@ -223,7 +223,7 @@ for (const moment of ["is made", "is still empty", "is whole"]) {
 }
 
 test("the other person says no", async ({ phone, otherPhone, scratch }) => {
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "video.mp4", 1_000_000));
   const question = otherPhone.transfer("video.mp4");
   await question.getByRole("button", { name: "Decline" }).click();
@@ -239,7 +239,7 @@ test("a device with its own PIN asks for it", async ({ phone, otherPhone, scratc
   await otherPhone.closeDialog();
   const note = await makeFile(scratch, "note.txt", 100);
 
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(note);
   const sent = phone.transfer("note.txt");
   await sent.getByLabel("PIN for Ravi’s phone").fill("1111");

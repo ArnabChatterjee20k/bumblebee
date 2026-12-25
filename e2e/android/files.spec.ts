@@ -75,7 +75,7 @@ test("a file and a folder from the computer end up in Downloads", async ({
   const song = await makeFile(scratch, "song.mp3", 5_000_000);
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, TRIP);
-  await pc.sendTo("Anna’s phone", "Through a computer");
+  pc.sendTo("Anna’s phone", "Through a computer");
 
   await pc.chooseFiles(song);
   const { device } = android;

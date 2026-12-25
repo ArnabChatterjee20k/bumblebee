@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
@@ -86,15 +87,15 @@ export function UnfinishedSendCard(props: {
   const peerId = receiver?.peerId;
   const isHere = findReceiver(unfinished, shownTargets)?.peerId;
   const kind = chosenAs === "folder" ? "folder" : "files";
-  const byHand = `Not finished. To continue, choose ${to}${inServerMode ? " and “Directly”" : ""} under “Send to”, then ${
+  const byHand = `Not finished. To continue, ${
     chosenAs === "mixed"
-      ? "drop the same files and folders on this page"
-      : `choose the same ${kind}`
-  } again.`;
+      ? "drop the same files and folders on this page again"
+      : `choose the same ${kind} again under “Send”`
+  }, then ${inServerMode ? "“Directly” and " : ""}${to}.`;
   const status = () => {
     if (problem) return problem;
     if (props.connectsByHand && !shownTargets.some(({ name }) => name === to)) {
-      return `Not finished. To continue, connect to ${to} again. Then choose the same files again.`;
+      return `Not finished. To continue, choose the same files again under “Send”, and connect ${to} again.`;
     }
     if (receiver && !isHere) return `Not finished. To continue, open bumblebee on ${to} too.`;
     if (!peerId || chosenAs === "mixed") return byHand;
@@ -104,7 +105,7 @@ export function UnfinishedSendCard(props: {
     const size = files.reduce((sum, { file }) => sum + file.size, 0);
     if (!peerId || files.length !== unfinished.files || size !== unfinished.size) {
       return setProblem(
-        `Those are different files. Choose “${label}” again, or send them with the buttons under “Send to”.`,
+        `Those are different files. Choose “${label}” again, or send them with the buttons under “Send”.`,
       );
     }
     onSend(peerId, files).catch((error) => setProblem(errorText(error)));
@@ -136,6 +137,20 @@ export function UnfinishedSendCard(props: {
     </TransferCard>
   );
 }
+
+/**
+ * With codes that were scanned nobody can get in between, because they say whose connection it is.
+ * One that was sent as a link could have been changed on the way.
+ */
+const CheckNumber = (props: { isFolded: boolean; children: ComponentChildren }) =>
+  props.isFolded ? (
+    <details>
+      <summary>Check that it’s them</summary>
+      <p class="check-number">{props.children}</p>
+    </details>
+  ) : (
+    <p class="check-number">{props.children}</p>
+  );
 
 function storedText(stored: StoredFiles): string {
   const { from, size, arrived, bytes, downloaded } = stored;
@@ -185,7 +200,13 @@ export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Di
   );
 }
 
-export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
+export function DirectCard(props: {
+  transfer: DirectTransfer;
+  direct: Direct;
+  /** People connected the devices themselves. */
+  byHand: boolean;
+}) {
+  const { transfer, direct, byHand } = props;
   const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
@@ -233,14 +254,14 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
       }
     >
       {checkNumber && (status === "waiting" || status === "pinNeeded") && (
-        <p class="check-number">
+        <CheckNumber isFolded={byHand}>
           <strong>{checkNumber.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</strong>
           <span>
             {peer.name} should show the same number. If you want to check, compare them before{" "}
             {sending ? `${peer.name} accepts` : "you accept"}. If they differ, someone may be in
             between: press {sending ? "Cancel" : "Decline"}.
           </span>
-        </p>
+        </CheckNumber>
       )}
       {numberMissing && directActive(transfer) && (
         <p class="check-number">

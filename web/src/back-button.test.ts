@@ -65,6 +65,36 @@ test("a window opened right after another one was closed stays open", async () =
   await vi.waitFor(() => expect(entries).toHaveLength(1));
 });
 
+test("a window opened by a link stays, although the one that was open is closed for it", async () => {
+  skipClosedWindows();
+  const undo = closeOnBack(vi.fn());
+  await pushed();
+  entries.push(null); // the link, on top of the entry of the first window
+  vi.stubGlobal("location", { hash: "#c=abc" });
+  dispatchEvent(new Event("popstate"));
+  vi.stubGlobal("location", { hash: "" });
+  undo();
+  const close = vi.fn();
+  const undoSecond = closeOnBack(close);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(close).not.toHaveBeenCalled();
+  expect(entries).toEqual([null, { window: true }]);
+  undoSecond();
+  await vi.waitFor(() => expect(entries).toEqual([null]));
+});
+
+test("a window that opens while a link brings a code waits until the page has taken it", async () => {
+  vi.stubGlobal("location", { hash: "#c=abc" });
+  const undo = closeOnBack(vi.fn());
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(entries).toEqual([null]);
+  vi.stubGlobal("location", { hash: "" });
+  dispatchEvent(new Event("hashchange"));
+  expect(entries).toEqual([null, { window: true }]);
+  undo();
+  await vi.waitFor(() => expect(entries).toEqual([null]));
+});
+
 test("the entry of a window that is closed is left again", async () => {
   entries.push({ window: true });
   skipClosedWindows();
