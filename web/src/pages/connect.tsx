@@ -26,11 +26,14 @@ type Step =
   /** `late`: what to do when this takes long. */
   | { at: "second"; code: string; late?: string }
   | { at: "connecting" }
-  | { at: "connected"; name: string }
+  /** `isLate`: the files should have been here by now. */
+  | { at: "connected"; name: string; isLate?: boolean }
   | { at: "failed"; message: string };
 
 /** Most people have scanned the second code by then. */
 const LATE_AFTER = 45_000;
+/** The other device offers its files by itself. */
+const FILES_LATE_AFTER = 12_000;
 const NEXT = "The other device shows a code";
 
 /**
@@ -179,6 +182,11 @@ export function Connect(props: {
     },
     [],
   );
+  useEffect(() => {
+    if (step.at !== "connected") return;
+    const timer = setTimeout(() => setStep({ ...step, isLate: true }), FILES_LATE_AFTER);
+    return () => clearTimeout(timer);
+  }, [step.at]);
   const isIdle = step.at === "scan" && step.code === null;
   const connecting = step.at === "connected" ? "done" : isIdle ? "no" : "yes";
   // Before anything that comes from the new connection.
@@ -220,6 +228,7 @@ export function Connect(props: {
       {step.at === "first" && (
         <>
           <StepTitle>Scan this with the other device</StepTitle>
+          {purpose.is === "send" && purpose.why && <p class="untrusted notice">{purpose.why}</p>}
           <p>
             {purpose.is === "send" ? "Tap “Receive” there" : "Tap “Connect again” there"}, or use
             its camera app.
@@ -348,12 +357,25 @@ export function Connect(props: {
       {step.at === "connected" && (
         <>
           <p class="untrusted" role="status">
-            Connected to <strong>{step.name}</strong>. Its files show up here in a moment. Keep this
-            page open on both.
+            Connected to <strong>{step.name}</strong>.{" "}
+            {step.isLate
+              ? "But no files have come yet. Choose them again there, or start again on both with a new code."
+              : "Its files show up here in a moment. Keep this page open on both."}
           </p>
-          <button type="button" class="button primary" onClick={props.onClose}>
-            OK
-          </button>
+          <div class="actions">
+            <button type="button" class="button primary" onClick={props.onClose}>
+              OK
+            </button>
+            {step.isLate && (
+              <button
+                type="button"
+                class="button"
+                onClick={() => startOver({ at: "scan", code: null })}
+              >
+                Scan a new code
+              </button>
+            )}
+          </div>
         </>
       )}
       {step.at === "failed" && (

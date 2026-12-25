@@ -907,7 +907,7 @@ test("full storage gives a clear message and keeps what arrived", async () => {
   expect(receiving.snapshot.message).toMatch(/this page store only 8.3 MB/);
   await reaches(sending, "failed");
   expect(sending.snapshot.message).toMatch(/Pixel has space for only 8.3 MB/);
-  expect(sending.snapshot.unreached).toBe(false);
+  expect(sending.snapshot.unsent).toBeNull();
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
 });
 
