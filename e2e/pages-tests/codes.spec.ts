@@ -502,6 +502,9 @@ test("when the browser fails to start a connection, the page tries again by itse
   const alert = page.getByRole("dialog").getByRole("alert");
   await expect(alert).toContainText("The browser could not start the connection.");
   await expect(alert).not.toContainText("Failed to execute");
+  await page.getByText("Details for a problem report").click();
+  await expect(page.locator(".report")).toContainText("s OperationError, ");
+  await expect(page.locator(".report")).not.toContainText("Failed to execute");
   await page.getByRole("button", { name: "Start again with a new code" }).click();
   await expect(code).toBeVisible();
 });
@@ -539,6 +542,8 @@ test("a person may take a minute to scan the second code", async ({ phone, lapto
   await page.setViewportSize({ width: 360, height: 560 });
   await more.click();
   await expect(page.getByText("The devices could not reach each other")).toBeInViewport();
+  // Nothing is wrong yet: the phone already answers, it only doesn't know this code.
+  await expect(page.getByText("Nearby devices")).toHaveCount(0);
   await page.waitForTimeout(15_000);
   await phone.page.goto(await codeLink(laptop.page));
   await isOffered(phone, laptop, film);

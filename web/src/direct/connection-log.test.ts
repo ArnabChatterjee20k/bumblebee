@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { describeTries, hasFailedTry, kindOfAddress, logTry } from "./connection-log";
+import { describeTries, kindOfAddress, logTry, seemApart, wasUnanswered } from "./connection-log";
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date("2026-12-25T10:00:00") });
@@ -28,8 +28,19 @@ const sdp = (...addresses: string[]) =>
 
 class FakeConnection extends EventTarget {
   connectionState = "new";
-  localDescription = { sdp: sdp("192.168.43.1", "2001:db8:1:2::5") };
-  remoteDescription = { sdp: sdp("192.168.43.77", "0f0f0f0f-aaaa.local") };
+  local = { sdp: sdp("192.168.43.1", "2001:db8:1:2::5") };
+  remote: { sdp: string } | null = { sdp: sdp("192.168.43.77", "0f0f0f0f-aaaa.local") };
+  get localDescription() {
+    return this.unlessClosed(this.local);
+  }
+  get remoteDescription() {
+    return this.unlessClosed(this.remote);
+  }
+  /** As in Firefox. */
+  private unlessClosed<T>(description: T): T {
+    if (this.connectionState === "closed") throw new Error("Peer connection is closed");
+    return description;
+  }
   stats = new Map<string, object>([
     ["a", { address: "192.168.43.1", networkType: "wifi" }],
     ["b", { address: "192.168.43.77" }],
@@ -63,9 +74,7 @@ test("a failed try says how far it got, without a whole address", async () => {
   await vi.advanceTimersByTimeAsync(1000);
   rtc.stats.clear(); // as the browser does with pairs that failed
   await vi.advanceTimersByTimeAsync(1000);
-  expect(hasFailedTry()).toBe(false);
   rtc.connectionState = "closed";
-  expect(hasFailedTry()).toBe(true);
   const text = await describeTries();
   expect(text).toContain("Internet: cellular\ncamera granted");
   expect(text).toContain(`1. With codes, 10:00:00
@@ -109,4 +118,41 @@ test.each([
   ["fd00::1", "private v6"],
 ])("%s is %s", (address, kind) => {
   expect(kindOfAddress(address)).toBe(kind);
+});
+
+test("silence is told apart from a device that was heard or never known", async () => {
+  const follow = async (rtc: FakeConnection) => {
+    logTry("With codes", rtc as unknown as RTCPeerConnection);
+    await vi.advanceTimersByTimeAsync(1000);
+    return wasUnanswered();
+  };
+  const heard = new FakeConnection();
+  expect(await follow(heard)).toBe(false);
+  const silent = new FakeConnection();
+  Object.assign(silent.stats.get("pair") as object, { requestsReceived: 0 });
+  expect(await follow(silent)).toBe(true);
+  silent.turn("closed");
+  expect(wasUnanswered()).toBe(true);
+  const open = new FakeConnection();
+  open.stats.clear();
+  expect(await follow(open)).toBe(true);
+  open.turn("connected");
+  expect(wasUnanswered()).toBe(false);
+  const alone = Object.assign(new FakeConnection(), { remote: null });
+  expect(await follow(alone)).toBe(false);
+});
+
+test.each([
+  ["the same network", ["192.168.43.1"], ["192.168.43.77"], false],
+  ["mobile data and a Wi-Fi", ["10.81.2.3"], ["192.168.43.77"], true],
+  ["one of two addresses fits", ["10.81.2.3", "192.168.43.1"], ["192.168.43.77"], false],
+  ["one hides its address", ["10.81.2.3"], ["0f0f0f0f-aaaa.local"], false],
+  ["addresses of different kinds", ["10.81.2.3"], ["2001:db8:1:2::5"], false],
+  ["the other one told none", ["10.81.2.3"], [], false],
+])("%s: %s and %s seem apart: %s", async (_, here, there, expected) => {
+  const rtc = new FakeConnection();
+  rtc.local = { sdp: sdp(...here) };
+  rtc.remote = { sdp: sdp(...there) };
+  logTry("With codes", rtc as unknown as RTCPeerConnection)("gave up");
+  expect(seemApart()).toBe(expected);
 });

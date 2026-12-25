@@ -82,7 +82,9 @@ async function open(device: Device, address: string): Promise<void> {
 
 /** From now on the person taps Allow when the browser asks for the camera. Otherwise it is refused. */
 async function allowsCamera({ page }: Device): Promise<void> {
-  await page.exposeFunction("allowCamera", () => page.context().grantPermissions(["camera"]));
+  // Playwright blocks what is not named.
+  const permissions = ["camera", "local-network-access"];
+  await page.exposeFunction("allowCamera", () => page.context().grantPermissions(permissions));
   await page.evaluate(() => {
     const devices = navigator.mediaDevices;
     const open = devices.getUserMedia.bind(devices);
@@ -177,6 +179,9 @@ test("without the camera both hear why it can't work", async ({ serve, newDevice
   await expect(host.page.getByRole("dialog")).toContainText(why, { timeout: 30_000 });
   await expect(guest.page.getByRole("dialog")).toContainText(why, { timeout: 60_000 });
   await expect(guest.page.getByText("this code still works")).toBeVisible();
+  // That is the reason, so nothing else is suggested.
+  for (const { page } of [host, guest])
+    await expect(page.getByText("Nearby devices")).toHaveCount(0);
   for (const { page } of [host, guest]) {
     await page.getByText("Details for a problem report").click();
     const report = page.locator(".report");
@@ -192,6 +197,42 @@ test("without the camera both hear why it can't work", async ({ serve, newDevice
     expect(await selected()).toBe(word);
     await expect(report).not.toContainText(/\d+\.\d+\.\d+\.\d+ →|\.local/);
   }
+});
+
+test("phones that hear nothing of each other learn what to check", async ({
+  hotspot,
+  serve,
+  newDevice,
+  scratch,
+}) => {
+  await pages(serve);
+  hotspot.separate();
+  const [host, guest] = [await newDevice("phone", HOST), await newDevice("phone", GUEST)];
+  for (const device of [host, guest]) await open(device, `${SITE}/bumblebee/`);
+  await host.page.evaluate(() => {
+    const { userAgentData } = navigator as unknown as { userAgentData: object };
+    const newest = { platform: "Android", platformVersion: "17.0.0" };
+    Object.assign(Object.getPrototypeOf(userAgentData), {
+      getHighEntropyValues: async () => newest,
+    });
+  });
+  await host.page.setViewportSize({ width: 360, height: 560 });
+  await allowsCamera(host);
+  // This denies everything else, as when the person tapped Block.
+  await guest.page.context().grantPermissions(["geolocation"]);
+  await connect(host, guest, await makeFile(scratch, "there.jpg", 1000));
+  await expect(host.page.getByText("On this phone and the other one")).toContainText(
+    "Nearby devices",
+    { timeout: 30_000 },
+  );
+  const again = host.page.getByRole("button", { name: "Start again with a new code" });
+  await expect(again).toBeInViewport({ ratio: 1 });
+  await guest.page.getByText("Scanned, but nothing happens?").click({ timeout: 60_000 });
+  const blocked = "The browser blocks this page";
+  await expect(guest.page.getByText(blocked)).toBeVisible();
+  await expect(host.page.getByText(blocked)).toHaveCount(0);
+  // Playwright's phone has an Android from before that permission.
+  await expect(guest.page.getByText("Nearby devices")).toHaveCount(0);
 });
 
 test("files still go when the browser allowed the camera only once", async ({

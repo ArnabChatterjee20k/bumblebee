@@ -1,4 +1,4 @@
-import { within } from "./within";
+import { agentData, orElse } from "./blocked";
 
 /**
  * How the last tries to connect went, for a person to pass on when none worked. Kept in this page
@@ -10,6 +10,9 @@ interface Try {
   began: Date;
   wasOpen: boolean;
   events: string[];
+  /** Addresses, as far as told. Firefox forgets them when the connection closes. */
+  here: string[];
+  there: string[] | null;
   /** What the browser did with each pair of addresses. It forgets those that failed. */
   pairs: Map<string, Pair>;
 }
@@ -26,17 +29,25 @@ const MAX_TRIES = 4;
 const MAX_EVENTS = 12;
 const MAX_PAIRS = 8;
 const LOOK_EVERY = 1000;
-/** For the browser to answer one question. */
-const ANSWER_TIME = 1000;
 const tries: Try[] = [];
 
 /** Follows a new connection until it is open or closed. Returns a function that adds an event. */
 export function logTry(title: string, rtc: RTCPeerConnection): (event: string) => void {
   const began = new Date();
-  const attempt: Try = { title, rtc, began, wasOpen: false, events: [], pairs: new Map() };
+  const attempt: Try = {
+    title,
+    rtc,
+    began,
+    wasOpen: false,
+    events: [],
+    here: [],
+    there: null,
+    pairs: new Map(),
+  };
   tries.push(attempt);
   if (tries.length > MAX_TRIES) tries.shift();
   const note = (event: string) => {
+    readAddresses(attempt);
     const seconds = ((Date.now() - began.getTime()) / 1000).toFixed(1);
     if (attempt.events.length < MAX_EVENTS) attempt.events.push(`${seconds} s ${event}`);
   };
@@ -52,13 +63,25 @@ export function logTry(title: string, rtc: RTCPeerConnection): (event: string) =
   return note;
 }
 
-/** Whether there is anything to tell about a transfer that failed. */
-export const hasFailedTry = () =>
-  tries.some(({ rtc, wasOpen }) => !wasOpen && rtc.connectionState === "closed");
+/** The last try knew where the other device is, asked it, and heard nothing at all. */
+export function wasUnanswered(): boolean {
+  const last = tries.at(-1);
+  if (!last || last.wasOpen || !last.there) return false;
+  return [...last.pairs.values()].every(({ answered, received }) => answered + received === 0);
+}
 
-/** One question that the browser refuses or never answers must not leave the details empty. */
-const orElse = <T>(other: T, ask: () => Promise<T>): Promise<T> =>
-  within(ANSWER_TIME, Promise.resolve().then(ask)).catch(() => other);
+/**
+ * Both told addresses in the last try, and none fit together. A phone that doesn't know the address
+ * of its own hotspot looks the same.
+ */
+export function seemApart(): boolean {
+  const { here, there } = tries.at(-1) ?? {};
+  const pairs = (here ?? []).flatMap((own) =>
+    (there ?? []).filter((other) => isIpv6(own) === isIpv6(other)).map((other) => [own, other]),
+  );
+  const known = pairs.filter((pair) => !pair.some((address) => address.endsWith(".local")));
+  return known.length > 0 && known.every(([own = "", other = ""]) => !shareNetwork(own, other));
+}
 
 export async function describeTries(): Promise<string> {
   await Promise.all(tries.map(look));
@@ -67,8 +90,17 @@ export async function describeTries(): Promise<string> {
 
 const look = (attempt: Try) => orElse(undefined, () => readPairs(attempt));
 
-async function readPairs({ rtc, pairs }: Try): Promise<void> {
+function readAddresses(attempt: Try): void {
+  const { rtc } = attempt;
   if (rtc.connectionState === "closed") return;
+  attempt.here = addressesIn(rtc.localDescription);
+  attempt.there = rtc.remoteDescription && addressesIn(rtc.remoteDescription);
+}
+
+async function readPairs(attempt: Try): Promise<void> {
+  const { rtc, pairs } = attempt;
+  if (rtc.connectionState === "closed") return;
+  readAddresses(attempt);
   const stats = new Map<string, RTCStats>(await rtc.getStats());
   for (const entry of stats.values()) {
     if (entry.type !== "candidate-pair") continue;
@@ -101,16 +133,15 @@ function kindOfCandidate(candidate: CandidateStats | undefined): string {
   return networkType && networkType !== "unknown" ? `${kind} (${networkType})` : kind;
 }
 
-function describeTry({ title, rtc, began, events, pairs }: Try, i: number): string {
-  const [here, there] = [rtc.localDescription, rtc.remoteDescription].map(addressesIn);
+function describeTry({ title, began, events, here, there, pairs }: Try, i: number): string {
   const best = [...pairs.values()].sort(
     (a, b) => b.answered - a.answered || b.received - a.received || b.sent - a.sent,
   );
   return [
     `${i + 1}. ${title}, ${clock(began)}`,
     events.join(", "),
-    `Here: ${here?.map(kindOfAddress).join(", ") || "no address"}`,
-    `There: ${there?.map((address) => withNetwork(address, here ?? [])).join(", ") || "no address"}`,
+    `Here: ${here.map(kindOfAddress).join(", ") || "no address"}`,
+    `There: ${there?.map((address) => withNetwork(address, here)).join(", ") || "no address"}`,
     ...best
       .slice(0, MAX_PAIRS)
       .map(
@@ -132,7 +163,7 @@ const addressesIn = (description: RTCSessionDescription | null): string[] => [
 /** Says enough to tell the causes apart, and not where the device is. */
 export function kindOfAddress(address: string): string {
   if (address.endsWith(".local")) return "hidden";
-  if (address.includes(":")) {
+  if (isIpv6(address)) {
     if (/^f[cd]/i.test(address)) return "private v6";
     return /^fe[89ab]/i.test(address) ? "link-local v6" : "public v6";
   }
@@ -147,13 +178,17 @@ export function kindOfAddress(address: string): string {
 }
 
 const withNetwork = (address: string, here: string[]) =>
-  here.some((own) => networkOf(own) === networkOf(address) && !address.endsWith(".local"))
+  here.some((own) => shareNetwork(own, address) && !address.endsWith(".local"))
     ? `${kindOfAddress(address)} (same network as here)`
     : kindOfAddress(address);
 
+const isIpv6 = (address: string) => address.includes(":");
+
+const shareNetwork = (a: string, b: string) => networkOf(a) === networkOf(b);
+
 /** The part that devices on one network usually share. */
 const networkOf = (address: string) =>
-  address.includes(":")
+  isIpv6(address)
     ? address.split(":").slice(0, 4).join(":")
     : address.split(".").slice(0, 3).join(".");
 
@@ -176,20 +211,14 @@ async function describeBrowser(): Promise<string> {
   ].join("\n");
 }
 
-interface AgentData {
-  getHighEntropyValues(names: string[]): Promise<{
-    platform?: string;
-    platformVersion?: string;
-    model?: string;
-    fullVersionList?: { brand: string; version: string }[];
-  }>;
-}
-
 async function browserVersion(): Promise<string> {
-  const { userAgentData } = navigator as { userAgentData?: AgentData };
-  if (!userAgentData) return navigator.userAgent;
-  const { platform, platformVersion, model, fullVersionList } =
-    await userAgentData.getHighEntropyValues(["platformVersion", "model", "fullVersionList"]);
+  const agent = agentData();
+  if (!agent) return navigator.userAgent;
+  const { platform, platformVersion, model, fullVersionList } = await agent.getHighEntropyValues([
+    "platformVersion",
+    "model",
+    "fullVersionList",
+  ]);
   const brands = (fullVersionList ?? []).filter(({ brand }) => !/not.?a.?brand/i.test(brand));
   return [
     ...brands.map(({ brand, version }) => `${brand} ${version}`),
