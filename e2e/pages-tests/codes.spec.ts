@@ -616,19 +616,38 @@ test("after a reload the sender hears that the same files go on", async ({
 test("files chosen for one device never go to another that came meanwhile", async ({
   phone,
   laptop,
+  newDevice,
+  baseURL,
+  scratch,
+}) => {
+  const twin = await prepare(await newDevice("computer", LAPTOP), baseURL ?? "");
+  await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
+  await laptop.accept("one.txt");
+  await expect(phone.transfer("one.txt")).toContainText("Everything arrived");
+  const chooser = await phone.openChooser();
+  await laptop.page.close();
+  await expect(phone.page.getByText("Tap Send or Receive to connect.")).toBeVisible();
+  await connect(twin, phone, await makeFile(scratch, "two.txt", 100));
+  await chooser.setFiles(await makeFile(scratch, "three.txt", 100));
+  await expect(phone.page.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
+  await expect(phone.transfer("three.txt")).toHaveCount(0);
+  await phone.page.getByRole("dialog").getByRole("button", { name: LAPTOP }).click();
+  await expect(twin.transfer("three.txt")).toContainText("wants to send you");
+});
+
+test("files chosen for a device go to it after it was reloaded and connected again", async ({
+  phone,
+  laptop,
   scratch,
 }) => {
   await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
   await laptop.accept("one.txt");
   await expect(phone.transfer("one.txt")).toContainText("Everything arrived");
   const chooser = await phone.openChooser();
-  await laptop.page.reload(); // nothing shows that it is the same one afterwards
+  await laptop.page.reload();
   await expect(phone.page.getByText("Tap Send or Receive to connect.")).toBeVisible();
   await connect(laptop, phone, await makeFile(scratch, "two.txt", 100));
   await chooser.setFiles(await makeFile(scratch, "three.txt", 100));
-  await expect(phone.page.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
-  await expect(phone.transfer("three.txt")).toHaveCount(0);
-  await phone.page.getByRole("dialog").getByRole("button", { name: LAPTOP }).click();
   await expect(laptop.transfer("three.txt")).toContainText("wants to send you");
 });
 
