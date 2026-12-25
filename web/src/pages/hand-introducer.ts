@@ -172,7 +172,15 @@ export class HandIntroducer implements Introducing {
       other.link.close();
     }
     const { name, computer } = hello;
-    const peer = { id, name, computer, device: null, rooms: [], nearby: true, address: null };
+    const peer = {
+      id,
+      name,
+      computer,
+      device: null,
+      rooms: [],
+      nearby: true,
+      address: guest.link.address,
+    };
     guest.peer = peer;
     this.lost = this.lost.filter((lost) => lost !== name);
     this.handlers.onChange();

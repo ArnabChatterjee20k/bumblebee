@@ -1,6 +1,7 @@
 import { WINDOW } from "./chunk-sender";
 import { Lane, type LaneSignal } from "./lane";
 import type { Link } from "./link";
+import { UNREACHABLE } from "./own-address";
 
 /** `confirms`: this page tells how much data arrived. Pages of an earlier version do not. */
 export type ConnectionSignal = { lane: number; confirms?: true } & LaneSignal;
@@ -26,10 +27,9 @@ const DATA_LOW = 1024 * 1024;
 const CONTROL_HIGH = 1024 * 1024;
 const CONTROL_LOW = 256 * 1024;
 
+const UNREACHED = `${UNREACHABLE} Then use a computer running bumblebee.`;
 const NOT_STARTED =
   "This browser could not start a direct connection. Close and open the page on this device, then send again.";
-const UNREACHABLE =
-  "The devices could not reach each other. Check that both are on the same Wi-Fi. Some networks, like guest Wi-Fi, stop devices from talking to each other: then use a computer running bumblebee.";
 
 interface DataLane {
   readonly channel: RTCDataChannel;
@@ -141,7 +141,7 @@ export class Connection implements Link {
   drop(): void {
     for (const { rtc } of this.lanes) rtc.close();
     this.onGone();
-    this.failOpening(new Error(UNREACHABLE));
+    this.failOpening(new Error(UNREACHED));
     if (this.closed) return;
     this.closed = true;
     this.wakeData();
@@ -151,7 +151,7 @@ export class Connection implements Link {
   private async open(): Promise<void> {
     const channels = this.lanes.flatMap((lane) => lane.channels);
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error(UNREACHABLE)), CONNECT_TIMEOUT);
+      const timeout = setTimeout(() => reject(new Error(UNREACHED)), CONNECT_TIMEOUT);
       this.failOpening = (error) => {
         clearTimeout(timeout);
         reject(error);

@@ -14,7 +14,10 @@ const LOOK_EVERY = 150;
 /** Enough for a code that fills a third of the picture, and quick on old phones. */
 const LONGEST_SIDE = 960;
 
-/** The browser's own reader where there is one, or a small one that is only loaded then. */
+// Loaded with the page: on a hotspot the internet may be gone when it is needed.
+if (!("BarcodeDetector" in window)) import("qr/decode.js").catch(() => {});
+
+/** The browser's own reader where there is one, or a small one. */
 async function makeReader(): Promise<Read> {
   const { BarcodeDetector } = window as { BarcodeDetector?: DetectorClass };
   const formats = await BarcodeDetector?.getSupportedFormats().catch((): string[] => []);

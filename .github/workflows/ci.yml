@@ -150,6 +150,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p bumblebee-share
       - run: npm ci
+      - run: npm run build:pages
       - run: npx playwright install --with-deps chromium firefox
       # sudo passes on nothing by itself.
       - run: >-
