@@ -9,6 +9,10 @@ export const NO_ADDRESS =
 export const UNREACHABLE =
   "The devices could not reach each other. Check that both are on the same Wi-Fi, or one on the hotspot of the other. If the browser asks whether this page may reach devices on your network, allow it. Some networks, like guest Wi-Fi, stop devices from talking to each other.";
 
+/** Said before that is certain. */
+export const slowText = (name: string) =>
+  `Waiting for ${name} to answer. Its screen has to be on, with this page in front.`;
+
 /** Nothing is known to be wrong with the network, so this doesn't talk about it. */
 export class SilentError extends Error {
   constructor(name: string) {
