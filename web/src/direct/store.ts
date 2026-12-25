@@ -1,10 +1,12 @@
+import { sizeOf } from "../zip";
 import type { Chunk } from "./chunk-receiver";
 import type { ReconnectKey } from "./messages";
+import { PageFullError } from "./space";
 
 const DAY = 24 * 60 * 60 * 1000;
 const ABANDONED_AFTER = 7 * DAY;
 /** The browser may still be copying a download out of our storage. */
-const DOWNLOADED_AFTER = DAY / 24;
+export const DOWNLOADED_AFTER = DAY / 24;
 const UNUSED_ROOM_AFTER = DAY;
 const SENDING = "sending";
 
@@ -184,13 +186,10 @@ export class Store {
   async storedFiles(): Promise<StoredFiles[]> {
     const found: StoredFiles[] = [];
     for (const { id, about, downloaded, updated, owner } of await this.transfers()) {
-      // Refers to the pieces without loading them.
-      const pieces = await this.read<Blob[]>("chunks", (s) => s.getAll(within(id)));
-      if (pieces.length === 0) continue;
+      const bytes = await this.heldBytes(id);
+      if (bytes === 0) continue;
       const { saved, chunks } = await this.arrived(id);
-      const sum = (items: { size: number }[]) => items.reduce((all, { size }) => all + size, 0);
-      const bytes = sum(pieces);
-      const arrived = bytes + sum(saved);
+      const arrived = bytes + sizeOf(saved);
       found.push({
         ...{ label: "Files from before", from: null, files: chunks.size, size: arrived },
         ...about,
@@ -198,6 +197,12 @@ export class Store {
       });
     }
     return found;
+  }
+
+  /** The space a transfer takes here. */
+  async heldBytes(id: string): Promise<number> {
+    // Refers to the pieces without loading them.
+    return sizeOf(await this.read<Blob[]>("chunks", (s) => s.getAll(within(id))));
   }
 
   /** Only while the transfer is recorded: without the record nobody would ever delete them. */
@@ -385,7 +390,7 @@ export class Store {
       });
     } catch (error) {
       if (!isFull(error)) throw new StorageError(error);
-      throw new DOMException("The disk is full.", "QuotaExceededError");
+      throw new PageFullError();
     }
   }
 }

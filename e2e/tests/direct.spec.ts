@@ -1,4 +1,6 @@
+import { truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Browser } from "@playwright/test";
 import { Device } from "../support/device";
 import {
   CHUNK,
@@ -115,6 +117,126 @@ const inChosenFolder = (device: Device): Promise<Record<string, string>> =>
     return files;
   });
 
+/** A phone whose browser itself refuses to store more than this for the page. */
+async function phoneWithLittleSpace(browser: Browser, address: string, bytes: number) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  // Before the page is opened, because Chrome goes on for a while with what it counted before.
+  const session = await context.newCDPSession(page);
+  const { origin } = new URL(address);
+  await session.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: bytes });
+  const device = new Device(page, "Tara’s phone");
+  await device.pair(address, PIN);
+  return device;
+}
+
+test("after a folder that didn't fit, its pieces can be deleted and files arrive again", async ({
+  browser,
+  server,
+  phone,
+  scratch,
+}) => {
+  test.slow();
+  const otherPhone = await phoneWithLittleSpace(browser, server.address, 40_000_000);
+  const [first = "", second = ""] = await makeFiles(join(scratch, "files"), {
+    "first.jpg": 3_000_000,
+    "second.jpg": 9_000_000,
+  });
+  const trip = join(scratch, "Goa trip");
+  const films = Array.from({ length: 24 }, (_, i) => [`film ${i}.mp4`, CHUNK]);
+  await makeFiles(trip, Object.fromEntries(films));
+  phone.sendTo(otherPhone.name, "Directly");
+  await phone.chooseFiles(first);
+  await otherPhone.accept("first.jpg");
+
+  await phone.chooseFolder(trip);
+  const folder = otherPhone.transfer("Goa trip");
+  await folder.getByRole("button", { name: "Accept" }).click();
+  const numbers = /This needs 201 MB, but .* only [\d.]+ MB\./;
+  await expect(folder).toContainText(numbers, { timeout: 90_000 });
+  await expect(phone.transfer("Goa trip")).toContainText(numbers);
+
+  await phone.chooseFiles(second);
+  const small = otherPhone.transfer("second.jpg");
+  await small.getByRole("button", { name: "Accept" }).click();
+  await expect(small).toContainText("This needs 9.0 MB, but the browser lets this page store");
+  await small.getByRole("button", { name: /^Delete “Goa trip” \([\d.]+ MB\)$/ }).click();
+  await small.getByRole("button", { name: /^Delete [\d.]+ MB\?$/ }).click();
+  await expect(folder).toHaveCount(0);
+  await expect(small).toContainText("Deleted. Anna’s phone can send these files again now.");
+
+  await phone.chooseFiles(second);
+  const again = otherPhone.transfer("second.jpg");
+  await expect(again.getByRole("button", { name: "Accept" })).toBeVisible();
+  expect(await hashFile((await otherPhone.accept("second.jpg")).path)).toBe(await hashFile(second));
+  await otherPhone.page.context().close();
+});
+
+test("what the browser has no space for goes into a folder, or is refused at once", async ({
+  pc,
+  phone,
+  scratch,
+}) => {
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, { "a.mp4": 3_000_000, "b.mp4": 3_000_000 });
+  await pc.page.evaluate(() => {
+    navigator.storage.estimate = async () => ({ quota: 5_000_000, usage: 1_000_000 });
+  });
+  await useBrowserFolder(pc);
+  phone.sendTo(COMPUTER, "Directly");
+  await phone.chooseFolder(trip);
+  const card = pc.transfer("Goa trip");
+  await expect(card).toContainText(
+    "This needs 6.0 MB, but the browser lets this page store only 4.0 MB.",
+  );
+  await expect(card.getByRole("button", { name: "Accept", exact: true })).toHaveCount(0);
+  await card.getByRole("button", { name: "Accept into folder…" }).click();
+  await expect(phone.transfer("Goa trip")).toContainText("Everything arrived");
+  expect(await inChosenFolder(pc)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
+
+  await pc.page.evaluate(() => Object.assign(window, { showDirectoryPicker: undefined }));
+  const film = await makeFile(scratch, "film.mp4", 6_000_000);
+  await phone.chooseFiles(film);
+  await expect(phone.transfer("film.mp4")).toContainText("doesn’t have enough space for this");
+  await expect(phone.transfer("film.mp4")).not.toContainText("4.0 MB");
+  await expect(pc.transfer("film.mp4")).toContainText("Private windows get little");
+});
+
+/** With a profile on disk, as people have. Playwright's usual pages are private windows. */
+async function laptopWithProfile(browser: Browser, address: string, scratch: string) {
+  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
+  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
+  await laptop.pair(address.replace(/\/\/[^:]+/, "//localhost"), PIN);
+  return { profile, laptop };
+}
+
+test("a film larger than the 10 GiB that Chrome tells every page can be accepted", async ({
+  browser,
+  server,
+  phone,
+  scratch,
+}) => {
+  // Takes no space on the disk, and only its size is told before anyone accepts.
+  const film = join(scratch, "film.mp4");
+  await writeFile(film, "");
+  await truncate(film, 12_000_000_000);
+  const { profile, laptop } = await laptopWithProfile(browser, server.address, scratch);
+  const free = await laptop.page.evaluate(async () => {
+    const { quota = 0, usage = 0 } = await navigator.storage.estimate();
+    return quota - usage;
+  });
+  // Otherwise this test shows nothing, and the page may have to look at the number in another way.
+  expect(free).toBe(10 * 2 ** 30);
+  phone.sendTo(laptop.name, "Directly");
+  await phone.chooseFiles(film);
+  await expect(phone.transfer("film.mp4")).toContainText(/Waiting for .* to accept/);
+  await laptop.page.waitForTimeout(1000); // it may still be compared
+  const card = laptop.transfer("film.mp4");
+  await expect(card).not.toContainText("This needs");
+  await expect(card.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+  await profile.close();
+});
+
 test("thousands of files go into a folder of choice", async ({
   browser,
   server,
@@ -122,10 +244,8 @@ test("thousands of files go into a folder of choice", async ({
   scratch,
 }) => {
   test.setTimeout(240_000);
-  // With a profile on disk, as people have: only then Chrome ended the page in the middle.
-  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
-  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
-  await laptop.pair(server.address.replace(/\/\/[^:]+/, "//localhost"), PIN);
+  // Only with a profile on disk Chrome ended the page in the middle.
+  const { profile, laptop } = await laptopWithProfile(browser, server.address, scratch);
   await useBrowserFolder(laptop);
   const folder = join(scratch, "Notes");
   const names = Array.from({ length: 1500 }, (_, i) => `note ${i}.txt`);
