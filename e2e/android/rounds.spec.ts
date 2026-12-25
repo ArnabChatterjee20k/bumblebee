@@ -244,23 +244,31 @@ test("rounds on two phones", async ({ scratch }) => {
     }
     for (const phone of [host, guest]) await phone.disconnect().catch(() => {});
   };
-  await session("the owner's order", async () => {
-    await round("host", "files");
-    await round("host", "folder");
-    await round("host", "files");
-    await round("guest", "folder");
-    await round("guest", "files");
-  });
-  await session("folder first", async () => {
-    await round("guest", "folder");
-    await round("guest", "files");
-    await round("host", "folder", { dwell: 60_000 });
-    await round("host", "files");
-  });
-  await session("many", async () => {
-    await round("host", "files");
-    await round("host", "many");
-    await round("host", "files");
-  });
+  const kinds = ["screen off", "another app"] as const;
+  for (const how of kinds) {
+    for (const seconds of [15, 90]) {
+      await session(`receiver ${how} ${seconds} s before the folder`, async () => {
+        await round("host", "files");
+        await guest.disconnect();
+        if (how === "screen off") await guest.shell("svc power stayon false; input keyevent KEYCODE_SLEEP");
+        else await guest.shell("am start -a android.settings.SETTINGS");
+        await wait(seconds * 1000);
+        const sender = host.device.page;
+        await pick("host", "folder");
+        for (let i = 0; i < 9; i++) {
+          await wait(5000);
+          say(`sender, ${(i + 1) * 5} s after choosing`, await screenOf(sender));
+        }
+        await ping();
+        if (how === "screen off") await guest.shell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard");
+        else await guest.shell("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.android.chrome");
+        for (let i = 0; i < 6; i++) {
+          await wait(4000);
+          say(`receiver is back, ${(i + 1) * 4} s, sender`, await screenOf(sender));
+        }
+        say("receiver's screen", (await guest.readScreen()).replace(/\n/g, " | ").slice(0, 700));
+      });
+    }
+  }
   server.kill();
 });
