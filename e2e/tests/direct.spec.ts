@@ -219,10 +219,11 @@ test("a film larger than what Chrome says is free can be accepted", async ({
   phone.sendTo(COMPUTER, "Directly");
   await phone.chooseFiles(film);
   const card = pc.transfer("film.mp4");
-  await expect(card.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+  await expect(phone.transfer("film.mp4")).toContainText(/Waiting for .* to accept/);
   await pc.page.waitForTimeout(1000); // it may still be compared
+  const said = `Chrome says ${free} bytes are free`;
+  await expect(card, said).not.toContainText("This needs");
   await expect(card.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
-  await expect(card).not.toContainText("This needs");
 });
 
 test("thousands of files go into a folder of choice", async ({
