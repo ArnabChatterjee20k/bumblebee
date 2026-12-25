@@ -1,30 +1,39 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { findBlocks } from "./blocked";
+import { findChecks } from "./blocked";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function browser(platform: string | null, version?: string, state = "prompt", isSecure = true) {
+/** Without a version it is a browser that doesn't tell more than its name. */
+function browser(system: string, version?: string, state = "prompt", isSecure = true) {
   vi.stubGlobal("isSecureContext", isSecure);
   vi.stubGlobal("navigator", {
+    userAgent: `Mozilla/5.0 (${system}; K)`,
     permissions: { query: async () => ({ state }) },
-    userAgentData: platform && {
-      platform,
+    userAgentData: version && {
+      platform: system,
       getHighEntropyValues: async () => ({ platformVersion: version }),
     },
   });
 }
 
 test.each([
-  ["Android", "16.0.0", false],
-  ["Android", "17.0.0", true],
-  ["Android", "18.1.0", true],
-  ["Android", "", true],
-  ["Windows", "15.0.0", true], // the other device may be the phone
-  [null, undefined, true],
-])("on %s %s Android's permission is worth a look: %s", async (platform, version, expected) => {
-  browser(platform, version);
-  expect(await findBlocks()).toEqual({ byAndroid: expected, bySite: false });
-});
+  ["Android", "16.0.0", null, null],
+  ["Android", "17.0.0", null, "both"],
+  ["Android", "18.1.0", "Anna’s phone", "both"],
+  ["Android", undefined, null, "both"],
+  ["Android", "17.0.0", "Windows PC (Iris)", "this"],
+  ["Windows", "15.0.0", "Android phone (Iris)", "other"],
+  ["Windows", "15.0.0", "Anna’s phone", "none"],
+  ["Windows", "15.0.0", null, "none"],
+  ["Windows", "15.0.0", "Mac (Iris)", null],
+  ["Macintosh", undefined, "iPhone (Iris)", null],
+])(
+  "on %s %s, connecting to %s, Android's permission is to be checked on: %s",
+  async (system, version, other, expected) => {
+    browser(system, version);
+    expect(await findChecks(other)).toEqual({ android: expected, isSiteBlocked: false });
+  },
+);
 
 test.each([
   ["denied", true, true],
@@ -32,15 +41,9 @@ test.each([
   ["prompt", true, false],
   ["granted", true, false],
 ])(
-  "the site is blocked when the browser says %s, secure page %s: %s",
+  "the browser says %s, secure page %s: the site is blocked: %s",
   async (state, isSecure, expected) => {
     browser("Android", "16.0.0", state, isSecure);
-    expect(await findBlocks()).toEqual({ byAndroid: false, bySite: expected });
+    expect(await findChecks(null)).toEqual({ android: null, isSiteBlocked: expected });
   },
 );
-
-test("a browser that knows neither question gets the general advice", async () => {
-  vi.stubGlobal("isSecureContext", true);
-  vi.stubGlobal("navigator", {});
-  expect(await findBlocks()).toEqual({ byAndroid: true, bySite: false });
-});

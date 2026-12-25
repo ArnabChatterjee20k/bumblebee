@@ -70,6 +70,19 @@ export function wasUnanswered(): boolean {
   return [...last.pairs.values()].every(({ answered, received }) => answered + received === 0);
 }
 
+/**
+ * Both told addresses in the last try, and none fit together. A phone that doesn't know the address
+ * of its own hotspot looks the same.
+ */
+export function seemApart(): boolean {
+  const { here, there } = tries.at(-1) ?? {};
+  const pairs = (here ?? []).flatMap((own) =>
+    (there ?? []).filter((other) => isIpv6(own) === isIpv6(other)).map((other) => [own, other]),
+  );
+  const known = pairs.filter((pair) => !pair.some((address) => address.endsWith(".local")));
+  return known.length > 0 && known.every(([own = "", other = ""]) => !shareNetwork(own, other));
+}
+
 export async function describeTries(): Promise<string> {
   await Promise.all(tries.map(look));
   return [await describeBrowser(), ...tries.map(describeTry)].join("\n\n");
@@ -150,7 +163,7 @@ const addressesIn = (description: RTCSessionDescription | null): string[] => [
 /** Says enough to tell the causes apart, and not where the device is. */
 export function kindOfAddress(address: string): string {
   if (address.endsWith(".local")) return "hidden";
-  if (address.includes(":")) {
+  if (isIpv6(address)) {
     if (/^f[cd]/i.test(address)) return "private v6";
     return /^fe[89ab]/i.test(address) ? "link-local v6" : "public v6";
   }
@@ -165,13 +178,17 @@ export function kindOfAddress(address: string): string {
 }
 
 const withNetwork = (address: string, here: string[]) =>
-  here.some((own) => networkOf(own) === networkOf(address) && !address.endsWith(".local"))
+  here.some((own) => shareNetwork(own, address) && !address.endsWith(".local"))
     ? `${kindOfAddress(address)} (same network as here)`
     : kindOfAddress(address);
 
+const isIpv6 = (address: string) => address.includes(":");
+
+const shareNetwork = (a: string, b: string) => networkOf(a) === networkOf(b);
+
 /** The part that devices on one network usually share. */
 const networkOf = (address: string) =>
-  address.includes(":")
+  isIpv6(address)
     ? address.split(":").slice(0, 4).join(":")
     : address.split(".").slice(0, 3).join(".");
 

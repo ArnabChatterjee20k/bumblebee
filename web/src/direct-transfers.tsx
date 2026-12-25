@@ -290,7 +290,7 @@ export function DirectCard(props: {
       )}
       {transfer.unreached && (
         <>
-          <ConnectionHints />
+          <ConnectionHints problem={transfer.message} other={peer.name} />
           <ConnectionDetails />
         </>
       )}

@@ -308,7 +308,7 @@ export function Connect(props: {
               If it has: {step.late} Then start again there with a new code.
             </p>
           )}
-          {step.late && <ConnectionHints />}
+          {step.late && <ConnectionHints problem={step.late} />}
           {own.current && (
             <>
               <p>Do both show “Now show this to the other device”? Then tap here on one of them:</p>
@@ -350,7 +350,7 @@ export function Connect(props: {
           >
             {props.begins ? "Start again with a new code" : "Scan again"}
           </button>
-          <ConnectionHints />
+          <ConnectionHints problem={step.message} />
           <ConnectionDetails />
         </>
       )}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { describeTries, kindOfAddress, logTry, wasUnanswered } from "./connection-log";
+import { describeTries, kindOfAddress, logTry, seemApart, wasUnanswered } from "./connection-log";
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date("2026-12-25T10:00:00") });
@@ -28,9 +28,10 @@ const sdp = (...addresses: string[]) =>
 
 class FakeConnection extends EventTarget {
   connectionState = "new";
+  local = { sdp: sdp("192.168.43.1", "2001:db8:1:2::5") };
   remote: { sdp: string } | null = { sdp: sdp("192.168.43.77", "0f0f0f0f-aaaa.local") };
   get localDescription() {
-    return this.unlessClosed({ sdp: sdp("192.168.43.1", "2001:db8:1:2::5") });
+    return this.unlessClosed(this.local);
   }
   get remoteDescription() {
     return this.unlessClosed(this.remote);
@@ -139,4 +140,19 @@ test("silence is told apart from a device that was heard or never known", async 
   expect(wasUnanswered()).toBe(false);
   const alone = Object.assign(new FakeConnection(), { remote: null });
   expect(await follow(alone)).toBe(false);
+});
+
+test.each([
+  ["the same network", ["192.168.43.1"], ["192.168.43.77"], false],
+  ["mobile data and a Wi-Fi", ["10.81.2.3"], ["192.168.43.77"], true],
+  ["one of two addresses fits", ["10.81.2.3", "192.168.43.1"], ["192.168.43.77"], false],
+  ["one hides its address", ["10.81.2.3"], ["0f0f0f0f-aaaa.local"], false],
+  ["addresses of different kinds", ["10.81.2.3"], ["2001:db8:1:2::5"], false],
+  ["the other one told none", ["10.81.2.3"], [], false],
+])("%s: %s and %s seem apart: %s", async (_, here, there, expected) => {
+  const rtc = new FakeConnection();
+  rtc.local = { sdp: sdp(...here) };
+  rtc.remote = { sdp: sdp(...there) };
+  logTry("With codes", rtc as unknown as RTCPeerConnection)("gave up");
+  expect(seemApart()).toBe(expected);
 });

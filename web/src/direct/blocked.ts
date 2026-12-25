@@ -23,15 +23,19 @@ export interface AgentData {
 /** Null on plain http and in some browsers. */
 export const agentData = () => (navigator as { userAgentData?: AgentData }).userAgentData ?? null;
 
-/** What can keep this page from other devices. */
-export interface Blocks {
-  /** Android may do it on one of the two, and no page can see that. */
-  byAndroid: boolean;
+/** What a person can check when two devices heard nothing of each other. */
+export interface Checks {
+  /** Where to look at Android's permission. Null when no such phone takes part. */
+  android: Phones | null;
   /** The person, or the browser by itself, said no for this site. */
-  bySite: boolean;
+  isSiteBlocked: boolean;
 }
 
-export async function findBlocks(): Promise<Blocks> {
+/** `none`: nobody knows whether one of them is an Android phone. */
+export type Phones = "both" | "this" | "other" | "none";
+
+/** `other`: the name of the other device, if it is known. */
+export async function findChecks(other: string | null): Promise<Checks> {
   const [version, state] = await Promise.all([
     orElse(null, androidVersion),
     orElse(null, async () => {
@@ -40,13 +44,23 @@ export async function findBlocks(): Promise<Blocks> {
     }),
   ]);
   return {
-    byAndroid: version === null || version >= FIRST_ANDROID,
+    android: version !== null && version < FIRST_ANDROID ? null : phonesToCheck(other),
     // On plain http it says "denied" without meaning it.
-    bySite: isSecureContext && state === "denied",
+    isSiteBlocked: isSecureContext && state === "denied",
   };
 }
 
-/** Null when unknown, and on other devices: then the other one may have a newer Android. */
+function phonesToCheck(other: string | null): Phones | null {
+  const isOtherAndroid = other !== null && /android/i.test(other);
+  const isKnownNot = other !== null && /^(iPhone|Windows PC|Mac|Linux PC)\b/.test(other);
+  if (isAndroid()) return isKnownNot ? "this" : "both";
+  if (isOtherAndroid) return "other";
+  return isKnownNot ? null : "none";
+}
+
+const isAndroid = () => /Android/.test(navigator.userAgent);
+
+/** Null when unknown, and on other devices. */
 async function androidVersion(): Promise<number | null> {
   const agent = agentData();
   if (agent?.platform !== "Android") return null;
