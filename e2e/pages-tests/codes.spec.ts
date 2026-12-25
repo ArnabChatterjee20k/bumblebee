@@ -478,15 +478,15 @@ test("a person may take a minute to scan the second code", async ({ phone, lapto
   await page.getByText("Details for a problem report").click();
   const report = page.locator(".report");
   await expect(report).toContainText("made its code");
-  await report.click({ clickCount: 2 });
+  await report.evaluate((element) => getSelection()?.selectAllChildren(element));
   const selected = () => page.evaluate(() => getSelection()?.toString().trim());
-  const word = await selected();
-  expect(word).toBeTruthy();
+  const text = await selected();
+  expect(text).toContain("made its code");
   const calm = page.getByText("Take your time: this code still works.");
   await expect(calm).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole("dialog").getByRole("alert")).toHaveCount(0);
   await expect(report).toBeVisible();
-  expect(await selected()).toBe(word);
+  expect(await selected()).toBe(text);
 
   // On a small phone too, all that matters is seen together.
   await page.getByRole("dialog").evaluate((dialog) => {
