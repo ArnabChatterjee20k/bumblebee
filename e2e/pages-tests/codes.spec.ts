@@ -447,6 +447,48 @@ test("the person can receive in the new tab instead", async ({ phone, laptop, sc
   await expect(tab.getByRole("listitem", { name: "note.txt" })).toContainText("wants to send you");
 });
 
+test("two tabs with a transfer each say which one it is, and only one connects", async ({
+  phone,
+  laptop,
+  newDevice,
+  baseURL,
+  scratch,
+}) => {
+  test.slow();
+  const tablet = await prepare(await newDevice("computer", "Tablet"), baseURL ?? "");
+  const takes = async (from: Device, page: Page, name: string) => {
+    await from.stallDirectAfter(0);
+    await send(from, await makeFile(scratch, name, CHUNK));
+    await page.goto("about:blank");
+    await page.goto(await codeLink(from.page));
+    if (page !== laptop.page) await page.getByRole("button", { name: "Connect here" }).click();
+    await receiveButton(page).click();
+    await finishWith(from, page);
+    const card = page.getByRole("listitem", { name });
+    await card.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(card).toContainText("Receiving");
+  };
+  await takes(phone, laptop.page, "film.mp4");
+  const second = await laptop.page.context().newPage();
+  await takes(tablet, second, "song.mp3");
+
+  await phone.page.getByRole("button", { name: "Someone else" }).click();
+  await (await phone.openChooser()).setFiles(await makeFile(scratch, "note.txt", 100));
+  await phone.page.getByRole("button", { name: "Another device" }).click();
+  await expect(phone.page.getByRole("heading", { name: FIRST })).toBeVisible();
+  const opened = await laptop.page.context().newPage();
+  await opened.goto(await codeLink(phone.page));
+  const asks = (page: Page) => page.getByRole("dialog", { name: "Receive" });
+  await expect(asks(laptop.page)).toContainText(`Not finished here: film.mp4 from ${phone.name}`);
+  await expect(asks(second)).toContainText("Not finished here: song.mp3 from Tablet");
+  await expect(opened.getByText("Keep this tab open until then")).toBeVisible();
+  await connectButton(laptop.page).click();
+  await expect(asks(second)).toHaveCount(0);
+  await expect(opened.getByText("Keep this tab open until then")).toHaveCount(0);
+  await finishWith(phone, laptop.page);
+  await expect(laptop.transfer("note.txt")).toContainText("wants to send you");
+});
+
 test("a transfer that was cut off goes on in the new tab, where only the rest is sent", async ({
   phone,
   laptop,
