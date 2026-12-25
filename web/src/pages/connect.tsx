@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
 import { ConnectionDetails } from "../connection-details";
+import { ConnectionHints } from "../connection-hints";
 import { isHandheld } from "../device-name";
 import { WHY_CAMERA } from "../direct/own-address";
 import type { Connecting, Purpose } from "../home";
@@ -307,6 +308,7 @@ export function Connect(props: {
               If it has: {step.late} Then start again there with a new code.
             </p>
           )}
+          {step.late && <ConnectionHints />}
           {own.current && (
             <>
               <p>Do both show “Now show this to the other device”? Then tap here on one of them:</p>
@@ -341,6 +343,7 @@ export function Connect(props: {
           <p class="error" role="alert">
             {step.message}
           </p>
+          <ConnectionHints />
           <button
             type="button"
             class="button primary"

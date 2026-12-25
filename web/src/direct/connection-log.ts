@@ -1,4 +1,4 @@
-import { within } from "./within";
+import { agentData, orElse } from "./blocked";
 
 /**
  * How the last tries to connect went, for a person to pass on when none worked. Kept in this page
@@ -26,8 +26,6 @@ const MAX_TRIES = 4;
 const MAX_EVENTS = 12;
 const MAX_PAIRS = 8;
 const LOOK_EVERY = 1000;
-/** For the browser to answer one question. */
-const ANSWER_TIME = 1000;
 const tries: Try[] = [];
 
 /** Follows a new connection until it is open or closed. Returns a function that adds an event. */
@@ -56,9 +54,12 @@ export function logTry(title: string, rtc: RTCPeerConnection): (event: string) =
 export const hasFailedTry = () =>
   tries.some(({ rtc, wasOpen }) => !wasOpen && rtc.connectionState === "closed");
 
-/** One question that the browser refuses or never answers must not leave the details empty. */
-const orElse = <T>(other: T, ask: () => Promise<T>): Promise<T> =>
-  within(ANSWER_TIME, Promise.resolve().then(ask)).catch(() => other);
+/** The last try knew where the other device is, asked it, and heard nothing at all. */
+export function wasUnanswered(): boolean {
+  const last = tries.at(-1);
+  if (!last || last.wasOpen || !last.rtc.remoteDescription) return false;
+  return [...last.pairs.values()].every(({ answered, received }) => answered + received === 0);
+}
 
 export async function describeTries(): Promise<string> {
   await Promise.all(tries.map(look));
@@ -176,20 +177,14 @@ async function describeBrowser(): Promise<string> {
   ].join("\n");
 }
 
-interface AgentData {
-  getHighEntropyValues(names: string[]): Promise<{
-    platform?: string;
-    platformVersion?: string;
-    model?: string;
-    fullVersionList?: { brand: string; version: string }[];
-  }>;
-}
-
 async function browserVersion(): Promise<string> {
-  const { userAgentData } = navigator as { userAgentData?: AgentData };
-  if (!userAgentData) return navigator.userAgent;
-  const { platform, platformVersion, model, fullVersionList } =
-    await userAgentData.getHighEntropyValues(["platformVersion", "model", "fullVersionList"]);
+  const agent = agentData();
+  if (!agent) return navigator.userAgent;
+  const { platform, platformVersion, model, fullVersionList } = await agent.getHighEntropyValues([
+    "platformVersion",
+    "model",
+    "fullVersionList",
+  ]);
   const brands = (fullVersionList ?? []).filter(({ brand }) => !/not.?a.?brand/i.test(brand));
   return [
     ...brands.map(({ brand, version }) => `${brand} ${version}`),

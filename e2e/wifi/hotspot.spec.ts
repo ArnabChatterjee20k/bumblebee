@@ -172,11 +172,26 @@ test("without the camera both hear why it can't work", async ({ serve, newDevice
   await pages(serve);
   const [host, guest] = [await newDevice("phone", HOST), await newDevice("phone", GUEST)];
   for (const device of [host, guest]) await open(device, `${SITE}/bumblebee/`);
+  await host.page.evaluate(() => {
+    const { userAgentData } = navigator as unknown as { userAgentData: object };
+    const newest = { platform: "Android", platformVersion: "17.0.0" };
+    Object.assign(Object.getPrototypeOf(userAgentData), {
+      getHighEntropyValues: async () => newest,
+    });
+  });
+  // This denies everything else, as when the person tapped Block.
+  await guest.page.context().grantPermissions(["geolocation"]);
   await connect(host, guest, await makeFile(scratch, "there.jpg", 1000));
   const why = "Allow the camera for this page";
   await expect(host.page.getByRole("dialog")).toContainText(why, { timeout: 30_000 });
   await expect(guest.page.getByRole("dialog")).toContainText(why, { timeout: 60_000 });
   await expect(guest.page.getByText("it still works")).toBeVisible();
+  await expect(host.page.getByText("Nearby devices")).toBeVisible();
+  // Playwright's phone has an Android from before that permission.
+  await expect(guest.page.getByText("Nearby devices")).toHaveCount(0);
+  const blocked = "The browser blocks this page";
+  await expect(guest.page.getByText(blocked)).toBeVisible();
+  await expect(host.page.getByText(blocked)).toHaveCount(0);
   for (const { page } of [host, guest]) {
     await page.getByText("Details for a problem report").click();
     const report = page.locator(".report");

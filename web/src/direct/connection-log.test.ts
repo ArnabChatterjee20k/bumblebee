@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { describeTries, hasFailedTry, kindOfAddress, logTry } from "./connection-log";
+import {
+  describeTries,
+  hasFailedTry,
+  kindOfAddress,
+  logTry,
+  wasUnanswered,
+} from "./connection-log";
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date("2026-12-25T10:00:00") });
@@ -109,4 +115,21 @@ test.each([
   ["fd00::1", "private v6"],
 ])("%s is %s", (address, kind) => {
   expect(kindOfAddress(address)).toBe(kind);
+});
+
+test("silence is told apart from a device that was heard or never known", async () => {
+  const follow = async (rtc: FakeConnection) => {
+    logTry("With codes", rtc as unknown as RTCPeerConnection);
+    await vi.advanceTimersByTimeAsync(1000);
+    return wasUnanswered();
+  };
+  const heard = new FakeConnection();
+  expect(await follow(heard)).toBe(false);
+  const silent = new FakeConnection();
+  Object.assign(silent.stats.get("pair") as object, { requestsReceived: 0 });
+  expect(await follow(silent)).toBe(true);
+  silent.turn("connected");
+  expect(wasUnanswered()).toBe(false);
+  const alone = Object.assign(new FakeConnection(), { remoteDescription: null });
+  expect(await follow(alone)).toBe(false);
 });

@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { ConnectionDetails } from "./connection-details";
+import { ConnectionHints } from "./connection-hints";
 import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
 import { hasFailedTry } from "./direct/connection-log";
@@ -288,7 +289,12 @@ export function DirectCard(props: {
           )}
         </>
       )}
-      {sending && status === "failed" && hasFailedTry() && <ConnectionDetails />}
+      {sending && status === "failed" && hasFailedTry() && (
+        <>
+          <ConnectionHints />
+          <ConnectionDetails />
+        </>
+      )}
       <div class={`actions ${settling}`}>
         {asksMe && (
           <>

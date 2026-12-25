@@ -36,7 +36,7 @@ With two phones, open the page on both. With one, use the phone and the PC's bro
 - [ ] **7a.** Without a Wi-Fi: turn on the hotspot of one phone and connect the other one to it. Open <https://arnabchatterjee20k.github.io/bumblebee/>
       on both. Choose a photo on one, tap **Receive** on the other, allow the camera on both and scan the two codes. Then send one back, which
       needs no code. Turn mobile data off, start again with the other phone, and see that it works too.
-      If they don't connect, open **Details for a problem report** on both and add a photo of each to the issue.
+      If they don't connect, look at **Nearby devices** as the page says. If that doesn't help, open **Details for a problem report** on both and add a photo of each to the issue.
 - [ ] **8.** Half way, turn the sender's Wi-Fi off for 15 seconds. It goes on, or says what to do.
 - [ ] **9.** Half way, lock the receiver for a minute. Unlock it: it goes on, or says what to do.
 
