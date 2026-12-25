@@ -37,7 +37,7 @@ export type Introducing = Pick<Introducer, keyof Introducer> & {
   /** For people, about a transfer that lost its connection, when it does not come back by itself. */
   explainLoss?(transfer: DirectTransfer): string;
   /** Without a server nobody says who has left: asks the page there, and forgets it when it is silent. */
-  isThere?(id: string): Promise<boolean>;
+  isThere?(id: string, patience?: number): Promise<boolean>;
 };
 
 /** The server that tells devices about each other. Keeps itself connected. */
