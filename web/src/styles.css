@@ -1121,6 +1121,11 @@ code {
   margin: 0 0 16px;
 }
 
+.notice > .button {
+  display: block;
+  margin-top: 8px;
+}
+
 .pairing form {
   display: grid;
   gap: 6px;
