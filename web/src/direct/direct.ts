@@ -54,6 +54,7 @@ const LOOK_EVERY = 3000;
 const ANSWER_TIME = 1000;
 const CONNECT_TRIES = 3;
 const RETRY_AFTER = 300;
+const ASK_EVERY = 2000;
 const READ_AGAIN_AFTER = 3000;
 const DISTRUST_FOR = 60_000;
 const OTHERS_FIRST = 1000;
@@ -433,6 +434,8 @@ export class DirectMode extends Observable implements Direct {
         }
         const { id, name } = now;
         if (!(await this.isThere(id))) throw new SilentError(name);
+        // It may get lost right after its answer.
+        const watch = setInterval(() => void this.isThere(id), ASK_EVERY);
         const wasAsking: boolean = camera?.isAllowed === null;
         try {
           const connection = this.openConnection(randomId(), now);
@@ -460,6 +463,8 @@ export class DirectMode extends Observable implements Direct {
           const isRefused = camera?.isAllowed === false;
           if (tries < CONNECT_TRIES || (wasAsking && !isRefused)) continue;
           throw isRefused ? new Error(NO_ADDRESS) : error;
+        } finally {
+          clearInterval(watch);
         }
       }
     } finally {

@@ -301,7 +301,7 @@ test("files still go when the browser allowed the camera only once", async ({
   await sendBack(guest, host, await makeFile(scratch, "back.jpg", 3_000_000));
 });
 
-test("a guest with a new address gets the files over new codes", async ({
+test("a guest with a new address gets the files, if need be over new codes", async ({
   hotspot,
   serve,
   newDevice,
@@ -317,9 +317,13 @@ test("a guest with a new address gets the files over new codes", async ({
   hotspot.giveGuestNewAddress();
   const again = await makeFile(scratch, "again.jpg", 1000);
   await (await host.openChooser()).setFiles(again);
-  const dialog = host.page.getByRole("dialog");
-  await expect(dialog.getByText("doesn’t answer")).toBeVisible({ timeout: 8000 });
-  await withCodes(host, guest);
+  // Now and then the browsers find the new way by themselves.
+  const code = host.page.getByRole("dialog").getByText("doesn’t answer");
+  const offer = guest.transfer("again.jpg");
+  await expect
+    .poll(async () => (await code.count()) + (await offer.count()), { timeout: 8000 })
+    .toBe(1);
+  if (await code.isVisible()) await withCodes(host, guest);
   await arrives(guest, again);
 });
 
