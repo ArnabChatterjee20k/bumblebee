@@ -144,15 +144,31 @@ test("silence is told apart from a device that was heard or never known", async 
 
 test.each([
   ["the same network", ["192.168.43.1"], ["192.168.43.77"], false],
-  ["mobile data and a Wi-Fi", ["10.81.2.3"], ["192.168.43.77"], true],
+  ["a home with more than 256 addresses", ["192.168.4.30"], ["192.168.7.12"], false],
+  ["two networks", ["192.168.0.5"], ["192.168.43.77"], true],
   ["one of two addresses fits", ["10.81.2.3", "192.168.43.1"], ["192.168.43.77"], false],
-  ["one hides its address", ["10.81.2.3"], ["0f0f0f0f-aaaa.local"], false],
-  ["addresses of different kinds", ["10.81.2.3"], ["2001:db8:1:2::5"], false],
-  ["the other one told none", ["10.81.2.3"], [], false],
-])("%s: %s and %s seem apart: %s", async (_, here, there, expected) => {
+  ["one tells only its mobile address", ["100.70.1.23"], ["192.168.43.77"], false],
+  ["the same the other way round", ["192.168.43.77"], ["192.0.0.4"], false],
+  ["one hides its address", ["192.168.0.5"], ["0f0f0f0f-aaaa.local"], false],
+  ["addresses of different kinds", ["192.168.0.5"], ["2001:db8:1:2::5"], false],
+  ["the other one told none", ["192.168.0.5"], [], false],
+])("%s: %s and %s seem apart: %s", (_, here, there, expected) => {
   const rtc = new FakeConnection();
   rtc.local = { sdp: sdp(...here) };
   rtc.remote = { sdp: sdp(...there) };
   logTry("With codes", rtc as unknown as RTCPeerConnection)("gave up");
+  expect(seemApart()).toBe(expected);
+});
+
+test.each([
+  ["cellular", false],
+  ["vpn", false],
+  ["wifi", true],
+])("an own address of the kind %s can seem apart: %s", async (networkType, expected) => {
+  const rtc = new FakeConnection();
+  rtc.local = { sdp: sdp("10.81.2.3") };
+  rtc.stats.set("a", { type: "local-candidate", address: "10.81.2.3", networkType });
+  logTry("With codes", rtc as unknown as RTCPeerConnection);
+  await vi.advanceTimersByTimeAsync(1000);
   expect(seemApart()).toBe(expected);
 });

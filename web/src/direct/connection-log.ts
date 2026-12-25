@@ -13,6 +13,8 @@ interface Try {
   /** Addresses, as far as told. Firefox forgets them when the connection closes. */
   here: string[];
   there: string[] | null;
+  /** Those of this device that belong to mobile data or a VPN, as far as the browser tells. */
+  farAway: Set<string>;
   /** What the browser did with each pair of addresses. It forgets those that failed. */
   pairs: Map<string, Pair>;
 }
@@ -42,6 +44,7 @@ export function logTry(title: string, rtc: RTCPeerConnection): (event: string) =
     events: [],
     here: [],
     there: null,
+    farAway: new Set(),
     pairs: new Map(),
   };
   tries.push(attempt);
@@ -71,17 +74,20 @@ export function wasUnanswered(): boolean {
 }
 
 /**
- * Both told addresses in the last try, and none fit together. A phone that doesn't know the address
- * of its own hotspot looks the same.
+ * Both told an address like those of a Wi-Fi in the last try, and none fit together. That is no
+ * proof: a phone may not know the address of its own hotspot.
  */
 export function seemApart(): boolean {
-  const { here, there } = tries.at(-1) ?? {};
-  const pairs = (here ?? []).flatMap((own) =>
-    (there ?? []).filter((other) => isIpv6(own) === isIpv6(other)).map((other) => [own, other]),
-  );
-  const known = pairs.filter((pair) => !pair.some((address) => address.endsWith(".local")));
-  return known.length > 0 && known.every(([own = "", other = ""]) => !shareNetwork(own, other));
+  const last = tries.at(-1);
+  const here =
+    last?.here.filter((address) => isOfWifi(address) && !last.farAway.has(address)) ?? [];
+  const there = last?.there?.filter(isOfWifi) ?? [];
+  const doFit = here.some((own) => there.some((other) => shareNetwork(own, other)));
+  return here.length > 0 && there.length > 0 && !doFit;
 }
+
+const isOfWifi = (address: string) =>
+  !isIpv6(address) && kindOfAddress(address).startsWith("private");
 
 export async function describeTries(): Promise<string> {
   await Promise.all(tries.map(look));
@@ -103,6 +109,10 @@ async function readPairs(attempt: Try): Promise<void> {
   readAddresses(attempt);
   const stats = new Map<string, RTCStats>(await rtc.getStats());
   for (const entry of stats.values()) {
+    if (entry.type === "local-candidate") {
+      const { address, networkType = "" } = entry as CandidateStats;
+      if (address && ["cellular", "vpn"].includes(networkType)) attempt.farAway.add(address);
+    }
     if (entry.type !== "candidate-pair") continue;
     const pair = entry as RTCIceCandidatePairStats;
     const [here, there] = [pair.localCandidateId, pair.remoteCandidateId].map((id) =>
@@ -186,11 +196,12 @@ const isIpv6 = (address: string) => address.includes(":");
 
 const shareNetwork = (a: string, b: string) => networkOf(a) === networkOf(b);
 
-/** The part that devices on one network usually share. */
-const networkOf = (address: string) =>
-  isIpv6(address)
-    ? address.split(":").slice(0, 4).join(":")
-    : address.split(".").slice(0, 3).join(".");
+/** The part that devices on one network usually share. Some homes use the last ten bits. */
+function networkOf(address: string): string {
+  if (isIpv6(address)) return address.split(":").slice(0, 4).join(":");
+  const [a, b, c] = address.split(".").map(Number);
+  return [a, b, (c ?? 0) >> 2].join(".");
+}
 
 async function describeBrowser(): Promise<string> {
   const { connection } = navigator as { connection?: { type?: string } };

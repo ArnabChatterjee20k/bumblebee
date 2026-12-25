@@ -28,26 +28,26 @@ export function ConnectionHints(props: {
   const isHere = android === "both" || android === "this";
   return (
     <>
-      {areApart && (
-        <p class="notice">
-          The two don’t seem to be on the same network. Connect both to the same Wi-Fi, or one to
-          the hotspot of the other.
-        </p>
-      )}
       {isSiteBlocked && (
         <p class="notice">
           The browser blocks this page from other devices on your network. Tap the icon next to the
           address, allow <strong>Local network</strong> there, then reload this page.
         </p>
       )}
-      {android && (
-        <p class={areApart ? "hint" : "notice"}>
-          {android === "none" && "Is one of them an Android phone? "}
-          Android 17 and newer may keep the browser from other devices without telling this page.{" "}
-          {WHERE[android]}, open Settings &gt; Apps &gt;{" "}
-          {isHere && isChrome() ? "Chrome" : "the browser"} &gt; Permissions &gt;{" "}
-          <strong>Nearby devices</strong>. If it is not listed there, the reason is another one.
-          Otherwise choose Allow, then reload this page there.
+      {(android || areApart) && (
+        <p class="notice">
+          {areApart &&
+            "If neither is on the hotspot of the other, connect both to the same Wi-Fi: they seem to be on different networks. "}
+          {android && (
+            <>
+              {android === "none" && "Is one of them an Android phone? "}
+              Android 17 and newer may keep the browser from other devices without telling this
+              page. {WHERE[android]}, open Settings &gt; Apps &gt;{" "}
+              {isHere && isChrome() ? "Chrome" : "the browser"} &gt; Permissions &gt;{" "}
+              <strong>Nearby devices</strong>. If it is not listed there, the reason is another one.
+              Otherwise choose Allow, then reload this page there.
+            </>
+          )}
         </p>
       )}
     </>

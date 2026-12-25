@@ -16,6 +16,8 @@ const SITE = `http://${INTERNET}:${PORT}`;
 /** Two phones, one on the hotspot of the other, with pages from a server on the internet. */
 const test = withDevices.extend<{
   hotspot: Hotspot;
+  /** Android's browsers don't: without the camera they tell the address towards the internet. */
+  hidesAddresses: boolean;
   /** Starts a server on the internet. */
   serve: (program: string, args: string[], env?: Record<string, string>) => Promise<void>;
 }>({
@@ -42,7 +44,8 @@ const test = withDevices.extend<{
         .toBe(0);
     });
   },
-  browserOf: async ({ hotspot }, use) => {
+  hidesAddresses: [true, { option: true }],
+  browserOf: async ({ hotspot, hidesAddresses }, use) => {
     const browsers: Browser[] = [];
     await use(async (name) => {
       const where = name === HOST ? "host" : "guest";
@@ -53,6 +56,7 @@ const test = withDevices.extend<{
           // As with a certificate, without which there is no camera.
           `--unsafely-treat-insecure-origin-as-secure=${SITE}`,
           "--use-fake-device-for-media-stream",
+          ...(hidesAddresses ? [] : ["--disable-features=WebRtcHideLocalIpsWithMdns"]),
         ],
       });
       browsers.push(browser);
@@ -92,6 +96,17 @@ async function allowsCamera({ page }: Device): Promise<void> {
       await (window as unknown as { allowCamera: () => Promise<void> }).allowCamera();
       return open(wishes);
     };
+  });
+}
+
+/** Playwright's phones have an Android from before the permission for nearby devices. */
+async function hasAndroid17({ page }: Device): Promise<void> {
+  await page.evaluate(() => {
+    const { userAgentData } = navigator as unknown as { userAgentData: object };
+    const newest = { platform: "Android", platformVersion: "17.0.0" };
+    Object.assign(Object.getPrototypeOf(userAgentData), {
+      getHighEntropyValues: async () => newest,
+    });
   });
 }
 
@@ -209,13 +224,7 @@ test("phones that hear nothing of each other learn what to check", async ({
   hotspot.separate();
   const [host, guest] = [await newDevice("phone", HOST), await newDevice("phone", GUEST)];
   for (const device of [host, guest]) await open(device, `${SITE}/bumblebee/`);
-  await host.page.evaluate(() => {
-    const { userAgentData } = navigator as unknown as { userAgentData: object };
-    const newest = { platform: "Android", platformVersion: "17.0.0" };
-    Object.assign(Object.getPrototypeOf(userAgentData), {
-      getHighEntropyValues: async () => newest,
-    });
-  });
+  await hasAndroid17(host);
   await host.page.setViewportSize({ width: 360, height: 560 });
   await allowsCamera(host);
   // This denies everything else, as when the person tapped Block.
@@ -231,8 +240,38 @@ test("phones that hear nothing of each other learn what to check", async ({
   const blocked = "The browser blocks this page";
   await expect(guest.page.getByText(blocked)).toBeVisible();
   await expect(host.page.getByText(blocked)).toHaveCount(0);
-  // Playwright's phone has an Android from before that permission.
+  // It has an older Android.
   await expect(guest.page.getByText("Nearby devices")).toHaveCount(0);
+});
+
+test.describe("as on Android", () => {
+  test.use({ hidesAddresses: false });
+
+  test("a hotspot phone that knows only its mobile address is not sent to another network", async ({
+    hotspot,
+    serve,
+    newDevice,
+    scratch,
+  }) => {
+    await pages(serve);
+    hotspot.separate();
+    const [host, guest] = [await newDevice("phone", HOST), await newDevice("phone", GUEST)];
+    for (const device of [host, guest]) {
+      await open(device, `${SITE}/bumblebee/`);
+      await hasAndroid17(device);
+    }
+    await allowsCamera(guest);
+    await connect(host, guest, await makeFile(scratch, "there.jpg", 1000));
+    const box = ({ page }: Device) => page.locator(".notice", { hasText: "Nearby devices" });
+    await expect(box(host)).toContainText("On this phone and the other one", { timeout: 30_000 });
+    await guest.page.getByText("Scanned, but nothing happens?").click({ timeout: 60_000 });
+    await expect(box(guest)).toContainText("On this phone and the other one");
+    for (const device of [host, guest]) await expect(box(device)).not.toContainText("same Wi-Fi");
+    await host.page.getByText("Details for a problem report").click();
+    const report = host.page.locator(".report");
+    await expect(report).toContainText("Here: mobile 100.…");
+    await expect(report).toContainText("There: private 192.168.…");
+  });
 });
 
 test("files still go when the browser allowed the camera only once", async ({

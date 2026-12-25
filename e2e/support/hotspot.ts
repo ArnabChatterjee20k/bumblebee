@@ -55,6 +55,7 @@ export class Hotspot {
     const nft = (rules: string) => run("ip", "netns", "exec", host, "nft", rules);
     nft("add chain inet names in { type filter hook input priority 0; }");
     nft("add rule inet names in iifname ap0 meta l4proto udp drop");
+    nft("add rule inet names out oifname ap0 meta l4proto udp drop");
   }
 
   /** A script that starts `program` on one of the phones, or on a server on the internet. */

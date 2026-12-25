@@ -7,7 +7,7 @@
 - You can try direct transfers without installing anything: <https://arnabchatterjee20k.github.io/bumblebee/>. Two devices connect with two QR codes.
 - When two devices don't connect, "Details for a problem report" shows on both how far each try got, to copy or photograph. It has no names, codes
   or whole addresses, and is sent to nobody.
-- When two devices hear nothing of each other, the page says what to check: whether they are on the same network, whether the browser blocks
+- When two devices hear nothing of each other, the page says what to check: the Wi-Fi, whether the browser blocks
   this page from the local network, and Android's permission **Nearby devices**, which newer phones may need for the browser.
 
 ### Changed
