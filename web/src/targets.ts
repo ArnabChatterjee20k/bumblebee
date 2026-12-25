@@ -11,7 +11,7 @@ export interface Target {
   online: boolean;
 }
 
-const named = <T extends { name: string }>(list: T[], name: string) =>
+export const namesakes = <T extends { name: string }>(list: T[], name: string) =>
   list.filter((item) => item.name === name);
 
 /**
@@ -86,7 +86,7 @@ export const mark = (id: string) => `#${id.slice(0, 4).toUpperCase()}`;
 
 function tellApart(targets: Target[]): Target[] {
   return targets.map((target) => {
-    if (named(targets, target.name).length === 1) return target;
+    if (namesakes(targets, target.name).length === 1) return target;
     const id = target.recipient?.kind === "device" ? target.recipient.id : target.peerId;
     return id ? { ...target, name: `${target.name} ${mark(id)}` } : target;
   });
@@ -94,7 +94,7 @@ function tellApart(targets: Target[]): Target[] {
 
 /** This device's name as others see it in their list. */
 export function ownName({ me, devices }: ServerState): string {
-  return named(devices, me.name).length > 1 ? `${me.name} ${mark(me.id)}` : me.name;
+  return namesakes(devices, me.name).length > 1 ? `${me.name} ${mark(me.id)}` : me.name;
 }
 
 /**

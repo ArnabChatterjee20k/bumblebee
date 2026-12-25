@@ -189,6 +189,8 @@ The connection has one negotiated data channel, id 0, with JSON text messages of
   `"answers": true` says that the page answers a hello with `"asks": true` at once with one of its own. A page asks before it sends files and when it
   comes back into view, and closes the connection when nothing at all comes within 5 seconds: phones stop pages that are out of sight, and their
   connections can look alive for long. Pages that don't say `answers` are not asked.
+  `"mark": "#<4 hex digits>"` tells a device what is shown behind its name when another device connected to this page has the same name. The page
+  makes it up, different for each device, and sends a hello when it changes. Without one there is no mark. Pages that don't know it ignore it.
 - `{"type": "ticket", "ticket": "<32 random hex digits>"}`: the answer to a device that proved nothing. It is a new one, and this is only for it.
 - `{"type": "signal", "data": any}`: the signals of direct mode, below.
 
@@ -205,7 +207,7 @@ connection. A proof is made in the same way, of the secret and the new connectio
 end. They work on this connection only, and the secret itself is never sent. Later hellos can change the name, not who it is. Of the proofs that are right,
 the first one counts.
 
-A page keeps its secrets in `localStorage` for a day, because a camera app opens each code in a new tab, and that is still the same device. The new tab
+A page keeps its secrets in `localStorage` for a day, and deletes older ones when it starts, because a camera app opens each code in a new tab, and that is still the same device. The new tab
 proves them too, after its own. It doesn't while another tab of the browser has a transfer (see above), or it would push that tab out of its place. The
 page that gave the ticket remembers it only until it is reloaded. A private tab, or another browser of the same phone, is a new device.
 

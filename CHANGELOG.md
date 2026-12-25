@@ -35,6 +35,8 @@
   that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
   Until then it says what it waits for. A phone that is only busy for a moment stays connected.
 - Files chosen while a new code opens by itself no longer replace the ones that the code was for. The same device gets both.
+- Two devices of the same name that are connected by codes have different marks in the list of who gets the files. Before, both had "#HAND". Each
+  of them also shows its own.
 - A device that comes back in a new tab, as after scanning with the camera app, is still the same one, and gets the files that were kept for it.
   When that can't be proven, those files say that a device of that name is connected, and one tap sends them.
 - When every device in the list of who gets the files has left, a code shows by itself. Before, the list stayed with rows that did nothing.
