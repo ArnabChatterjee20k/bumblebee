@@ -91,7 +91,7 @@ function cameraThatSees(): void {
 
 /** Runs in the page. */
 function countConnections(): void {
-  // On Android the page makes its connections in empty frames.
+  // In Chrome the page makes its connections in empty frames.
   const isFrame = location.href === "about:blank" && parent !== window;
   const counted = (isFrame ? parent : window) as unknown as { connections: number };
   if (!isFrame) counted.connections = 0;

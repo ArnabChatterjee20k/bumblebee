@@ -817,14 +817,26 @@ test.each(["cancelled", "still going"])(
   },
 );
 
+/** In newer browsers a full disk has a type of its own. */
+class QuotaExceededError extends DOMException {
+  constructor() {
+    super("", "QuotaExceededError");
+  }
+  get [Symbol.toStringTag]() {
+    return "QuotaExceededError";
+  }
+}
+
 test("the sender hears that all is well only after saving", async () => {
   const folder = new FakeFolder();
-  folder.writeError = new DOMException("", "QuotaExceededError");
+  folder.writeError = new QuotaExceededError();
   const sending = await makeSending([file("a", "x")]);
   const { receiving } = await connect(sending);
   await receiving.accept(folder.handle);
   await reaches(receiving, "failed");
+  expect(receiving.snapshot.message).toMatch(/This device is out of space/);
   await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/ is out of space. Free some up there/);
 });
 
 test("a transfer never ends well when stored chunks are gone", async () => {
