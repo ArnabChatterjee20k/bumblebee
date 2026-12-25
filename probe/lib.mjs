@@ -124,15 +124,17 @@ export async function open(phone) {
   }
 }
 /** `answer`: what a person taps on both phones when a question is there. */
-export async function connect(a, b, label, { cameras = [true, true], answer = [] } = {}) {
+export async function connect(a, b, label, { cameras = [true, true], answer = [], gone = false } = {}) {
   await a.camera(cameras[0]); await b.camera(cameras[1]);
   const [p, q] = [a.page, b.page];
   const info = [await p.evaluate(gather, cameras[0]), await q.evaluate(gather, cameras[1])];
   const offer = await p.evaluate(describe, null), reply = await q.evaluate(describe, offer);
+  if (gone) await q.evaluate(() => window.pc.close());
   await p.evaluate(describe, reply);
   log(`  -- ${label}: camera ${info.map((i) => i.camera)} errors ${JSON.stringify(info.flatMap((i) => i.errors))} gathered in ${offer.ms} ms`);
   log("  offers:", candidates(offer.sdp).join(" ; "), "\n  answers:", candidates(reply.sdp).join(" ; "));
   await wait(3000);
+  for (const [n, page] of [["first", p], ["second", q]]) log(`  ${n} after 3 s:`, (await page.evaluate(stats)).pairs.join("\n     "));
   for (const [n, phone] of [["first", a], ["second", b]]) {
     const text = await phone.read(); const asks = /Allow|Block|nearby|wants to/.test(text) && !/^bumblebee/.test(text);
     if (asks) log(`  ${n} phone shows:`, text);

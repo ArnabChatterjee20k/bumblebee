@@ -2,6 +2,11 @@
 import struct, sys, zipfile
 src, dst, sdk = sys.argv[1], sys.argv[2], int(sys.argv[3])
 def patch(b):
+    want, give = "android.permission.ACCESS_LOCAL_NETWORK", "android.permission.ACCESS_FINE_LOCATION"
+    has = any(want.encode(e) in b for e in ("utf-8", "utf-16-le")); print("asks for", want, "itself:", has)
+    if not has:  # same length, so that nothing moves; the location isn't needed here
+        for e in ("utf-8", "utf-16-le"):
+            print("replaced", b.count(give.encode(e)), e); b = b.replace(give.encode(e), want.encode(e))
     b = bytearray(b); at = 8; index = None; n = 0
     while at < len(b):
         kind, head, size = struct.unpack_from("<HHI", b, at)
