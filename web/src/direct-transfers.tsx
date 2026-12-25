@@ -62,6 +62,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;
     case "active":
+      if (message) return message;
       return `${sending ? "Sending" : "Receiving"}. ${stayHint(true)} ${keepHintFor(transfer)}`.trim();
     case "paused":
       return "Paused";
@@ -200,12 +201,12 @@ export const othersHolding = (
 /** The way out is on the card that says there is no space, wherever the others are in the list. */
 function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
   const [problem, setProblem] = useState<string | null>(null);
-  const [hasDeleted, setHasDeleted] = useState(false);
+  const [deleted, setDeleted] = useState(0);
   const others = othersHolding(direct.state, transfer);
   return (
     <>
-      {hasDeleted && !directActive(transfer) && (
-        <p role="status">Deleted. {transfer.peer.name} can send these files again now.</p>
+      {deleted > 0 && !directActive(transfer) && (
+        <p role="status">{deletedText(transfer, deleted, direct.state.isFreeingSpace)}</p>
       )}
       {others.length > 0 && (
         <p>This page still keeps files from before. Deleting them here makes space:</p>
@@ -221,7 +222,7 @@ function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Dir
             onConfirm={() => {
               const deleting = isStored ? direct.deleteStored(id) : direct.dismiss(id);
               deleting.then(
-                () => setHasDeleted(true),
+                () => setDeleted((before) => before + bytes),
                 () => setProblem(NOT_DELETED),
               );
             }}
@@ -235,6 +236,20 @@ function MakeSpace({ transfer, direct }: { transfer: DirectTransfer; direct: Dir
       )}
     </>
   );
+}
+
+/** Only says that it can be sent again when that is true. */
+export function deletedText(
+  { shortBy, peer }: DirectTransfer,
+  deleted: number,
+  isFreeing: boolean,
+): string {
+  if (deleted < shortBy) {
+    return `Deleted. It needs ${formatSize(shortBy - deleted)} more than there is now.`;
+  }
+  return isFreeing
+    ? "Deleted. The browser needs a moment until the space is free…"
+    : `Deleted. ${peer.name} can send these files again now.`;
 }
 
 const whatCancelDeletes = ({ savedTo }: DirectTransfer) =>

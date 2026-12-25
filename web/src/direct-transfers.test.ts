@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { DirectTransfer, StoredFiles } from "./direct";
-import { directStatus, othersHolding } from "./direct-transfers";
+import { deletedText, directStatus, othersHolding } from "./direct-transfers";
 
 const lost: DirectTransfer = {
   id: "1",
@@ -18,6 +18,7 @@ const lost: DirectTransfer = {
   unsent: null,
   savedTo: null,
   lacksSpace: false,
+  shortBy: 0,
   held: 0,
 };
 
@@ -36,6 +37,13 @@ test("the space that other transfers take is offered, never that of running ones
     { id: "3", label: "film", bytes: 7, isStored: false },
     { id: "4", label: "old", bytes: 9, isStored: true },
   ]);
+});
+
+test("says that files can be sent again only when that is true", () => {
+  const failed: DirectTransfer = { ...lost, status: "failed", shortBy: 9_000_000 };
+  expect(deletedText(failed, 4_000_000, false)).toMatch(/needs 5.0 MB more/);
+  expect(deletedText(failed, 9_000_000, true)).toMatch(/needs a moment/);
+  expect(deletedText(failed, 9_000_000, false)).toMatch(/Pixel can send these files again now/);
 });
 
 test("a lost connection says what can help, when that is known", () => {

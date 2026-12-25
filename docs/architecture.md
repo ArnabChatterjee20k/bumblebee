@@ -87,6 +87,11 @@ stays, because the same files can go on from it, and the message has a button th
 doesn't fit. What the receiving person cancels or declines is deleted after a question, and the copy of a finished download after an hour.
 Files for a chosen folder need space here only until each is whole.
 
+**Deleted pieces take space for a while.** In a normal window, Chrome 159 frees them only when the page has let go of every Blob that it read
+of them, and when that is, the browser decides: 10 to 20 seconds in a busy page, and longer in a quiet one. So the page counts what it holds from
+the sizes it noted, and doesn't read the pieces for that. A finished download has been read, so there it waits: a write that finds no space within
+30 seconds after a deletion is tried again, and the page says "can send again" only when the browser's own count has gone down.
+
 **A mark in a cookie says what was stored.** When the disk is full, Chrome deletes the page's database, and with it the PIN for direct
 transfers, without a word. So the page notes in localStorage and in a cookie that there was a PIN or a connected device, never which, and
 says so when it is gone. Both, because Chrome also empties localStorage when it starts on a full disk, and Safari keeps such cookies for

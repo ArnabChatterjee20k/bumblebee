@@ -1,6 +1,6 @@
 import { truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Browser } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 import { Device } from "../support/device";
 import {
   CHUNK,
@@ -117,14 +117,37 @@ const inChosenFolder = (device: Device): Promise<Record<string, string>> =>
     return files;
   });
 
-/** A phone whose browser itself refuses to store more than this for the page. */
+/**
+ * The browser itself refuses to store more than this for the page. Before the page is opened,
+ * because Chrome goes on for a while with what it counted before.
+ */
+async function limitStorage(page: Page, address: string, bytes: number): Promise<void> {
+  const session = await page.context().newCDPSession(page);
+  const { origin } = new URL(address);
+  await session.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: bytes });
+}
+
+/** With a profile on disk, as people have. Playwright's usual pages are private windows. */
+async function laptopWithProfile(
+  browser: Browser,
+  address: string,
+  scratch: string,
+  mayStore?: number,
+) {
+  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
+  const page = await profile.newPage();
+  const localhost = address.replace(/\/\/[^:]+/, "//localhost");
+  if (mayStore) await limitStorage(page, localhost, mayStore);
+  const laptop = new Device(page, "Meera’s laptop");
+  await laptop.pair(localhost, PIN);
+  return { profile, laptop };
+}
+
+/** A phone whose page may store little. */
 async function phoneWithLittleSpace(browser: Browser, address: string, bytes: number) {
   const context = await browser.newContext();
   const page = await context.newPage();
-  // Before the page is opened, because Chrome goes on for a while with what it counted before.
-  const session = await context.newCDPSession(page);
-  const { origin } = new URL(address);
-  await session.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: bytes });
+  await limitStorage(page, address, bytes);
   const device = new Device(page, "Tara’s phone");
   await device.pair(address, PIN);
   return device;
@@ -172,6 +195,44 @@ test("after a folder that didn't fit, its pieces can be deleted and files arrive
   await otherPhone.page.context().close();
 });
 
+for (const [what, before, tooBig, next] of [
+  ["pieces of an unfinished file", 3_000_000, 20 * CHUNK, 9_000_000],
+  ["the copy of a finished one", 5 * CHUNK, 4 * CHUNK, 4 * CHUNK],
+] as const) {
+  test(`after deleting ${what}, the same page takes files at once`, async ({
+    browser,
+    server,
+    phone,
+    scratch,
+  }) => {
+    test.setTimeout(180_000);
+    // Private windows free space at once. This one is a normal window.
+    const { profile, laptop } = await laptopWithProfile(browser, server.address, scratch, 60e6);
+    const folder = join(scratch, "films");
+    const [first = "", big = ""] = await makeFiles(folder, { first: before, big: tooBig });
+    phone.sendTo(laptop.name, "Directly");
+    await phone.chooseFiles(first);
+    await laptop.accept("first");
+    await phone.chooseFiles(big);
+    const refused = laptop.transfer("big");
+    await refused.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(refused).toContainText("but the browser lets this page store", {
+      timeout: 60_000,
+    });
+    const isCopy = before > tooBig;
+    const label = isCopy ? /^Delete “first”/ : /^Delete what arrived/;
+    await refused.getByRole("button", { name: label }).click();
+    await refused.getByRole("button", { name: /^Delete [\d.]+ MB\?$/ }).click();
+    if (isCopy) await expect(refused).toContainText("Deleted.");
+    else await expect(refused).toHaveCount(0);
+
+    const film = await makeFile(scratch, "next", next);
+    await phone.chooseFiles(film);
+    expect(await hashFile((await laptop.accept("next")).path)).toBe(await hashFile(film));
+    await profile.close();
+  });
+}
+
 test("what the browser has no space for goes into a folder, or is refused at once", async ({
   pc,
   phone,
@@ -201,14 +262,6 @@ test("what the browser has no space for goes into a folder, or is refused at onc
   await expect(phone.transfer("film.mp4")).not.toContainText("4.0 MB");
   await expect(pc.transfer("film.mp4")).toContainText("Private windows get little");
 });
-
-/** With a profile on disk, as people have. Playwright's usual pages are private windows. */
-async function laptopWithProfile(browser: Browser, address: string, scratch: string) {
-  const profile = await browser.browserType().launchPersistentContext(join(scratch, "profile"));
-  const laptop = new Device(await profile.newPage(), "Meera’s laptop");
-  await laptop.pair(address.replace(/\/\/[^:]+/, "//localhost"), PIN);
-  return { profile, laptop };
-}
 
 test("a film larger than the 10 GiB that Chrome tells every page can be accepted", async ({
   browser,

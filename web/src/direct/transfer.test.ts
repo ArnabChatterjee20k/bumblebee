@@ -928,6 +928,51 @@ test("the copy of a download goes after an hour, also on an open page", async ()
   expect(await store.transfers()).toEqual([]);
 });
 
+test("after a deletion it waits until the browser has freed the space, and only then", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving } = await connect(sending);
+  const put = store.putChunks.bind(store);
+  let isFreed = false;
+  store.putChunks = async (...args) => {
+    if (!isFreed) throw new DOMException("", "QuotaExceededError");
+    return put(...args);
+  };
+  store.spaceToCome.deleted(5 * CHUNK_SIZE, null);
+  await receiving.accept();
+  await until(() => /^Waiting a moment/.test(receiving.snapshot.message ?? ""));
+  expect(receiving.status).toBe("active");
+  isFreed = true;
+  await reaches(receiving, "done");
+  await reaches(sending, "done");
+});
+
+test("space is there again when the browser counts what was deleted no more", async () => {
+  let usage = 1000;
+  const estimate = async () => ({ quota: 1e12, usage });
+  vi.stubGlobal("navigator", { locks: new FakeLocks(), storage: { estimate } });
+  const onFree = vi.fn();
+  store.onFree = onFree;
+  store.spaceToCome.deleted(400, 1000);
+  store.spaceToCome.stored(100); // something else goes on meanwhile
+  usage = 1090;
+  await pause(1200);
+  expect(store.spaceToCome.isAwaited).toBe(true);
+  usage = 700;
+  await until(() => !store.spaceToCome.isAwaited);
+  expect(onFree).toHaveBeenCalledOnce();
+});
+
+test("counting what is held never reads the pieces, or their space would stay taken", async () => {
+  const sending = await makeSending([file("a", noise(2 * CHUNK_SIZE + 5)), file("b", "bee")]);
+  const { receiving } = await connect(sending);
+  await receiving.accept();
+  await reaches(receiving, "done");
+  const readAll = vi.spyOn(IDBObjectStore.prototype, "getAll");
+  expect(await store.heldBytes(receiving.id)).toBe(2 * CHUNK_SIZE + 5 + 3);
+  const ofChunks = readAll.mock.contexts.filter((one) => (one as IDBObjectStore).name === "chunks");
+  expect(ofChunks).toEqual([]);
+});
+
 test("a write that fails for another reason is told in plain words on both sides", async () => {
   const { receiving, sending } = await acceptWithBrokenDisk("DataError");
   await reaches(receiving, "failed");

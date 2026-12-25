@@ -60,6 +60,10 @@ export abstract class Session {
     return false;
   }
 
+  protected get shortBy(): number {
+    return this.tooLarge ? this.tooLarge.needed - this.tooLarge.space : 0;
+  }
+
   /** Bytes that this browser keeps of it. */
   protected get held(): number {
     return 0;
@@ -82,6 +86,7 @@ export abstract class Session {
       unsent: this.unsent,
       savedTo: this.savedTo,
       lacksSpace: this.lacksSpace,
+      shortBy: this.shortBy,
       held: this.held,
     };
   }

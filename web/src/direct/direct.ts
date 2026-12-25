@@ -133,6 +133,7 @@ export class DirectMode extends Observable implements Direct {
     });
     this.keptMark = new KeptMark(`${store.name}.kept`);
     store.onClosed = () => this.readStored().catch(() => {});
+    store.onFree = () => this.judgeSpace();
   }
 
   get state(): DirectState {
@@ -154,6 +155,7 @@ export class DirectMode extends Observable implements Direct {
       warning: this.warning,
       stored: this.stored.filter(({ id }) => !this.transfer(id)),
       refusedFrom: this.refusedFrom,
+      isFreeingSpace: this.store.spaceToCome.isAwaited,
       lost: lostText(this.lost),
     };
   }
@@ -369,6 +371,11 @@ export class DirectMode extends Observable implements Direct {
   /** Reading everything again could take long: Chrome is busy for a while after many files. */
   private unlist(id: string): void {
     this.stored = this.stored.filter((stored) => stored.id !== id);
+    this.judgeSpace();
+  }
+
+  /** Whether the offers that wait fit, which changes when something was deleted. */
+  private judgeSpace(): void {
     this.changed();
     for (const transfer of this.transfers) {
       if (transfer instanceof Receiving) transfer.judgeSpace().catch(() => {});

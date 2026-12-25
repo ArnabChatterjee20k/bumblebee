@@ -51,7 +51,7 @@ export interface DirectTransfer {
   checkNumber: string | null;
   /** The other page didn't take part in making a number, so there is nothing to compare. */
   numberMissing: boolean;
-  /** Set when status is "failed", "waiting" without enough space, "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, or "reconnecting" in vain. */
+  /** Set when status is "failed", "waiting" without enough space, "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, "reconnecting" in vain, or "connecting" and "active" while it waits for space. */
   message: string | null;
   /**
    * Why it failed before the other device could accept it: its page didn't answer, the two never got
@@ -68,6 +68,8 @@ export interface DirectTransfer {
    * can take it.
    */
   lacksSpace: boolean;
+  /** Bytes that would have to be free on top, when that is known, or 0. */
+  shortBy: number;
   /** Bytes that this browser still keeps of one that ended. `dismiss` deletes them. */
   held: number;
 }
@@ -87,6 +89,8 @@ export interface DirectState {
   refusedFrom: string | null;
   /** What arrived before the page was reloaded and still takes space in the browser. */
   stored: StoredFiles[];
+  /** Something was deleted here, and the browser has not freed its space yet. */
+  isFreeingSpace: boolean;
   /** The browser deleted what was stored here. Says what the person has to set up again. */
   lost: string | null;
 }

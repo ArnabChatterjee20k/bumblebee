@@ -1,7 +1,8 @@
+import { chunkLength } from "../chunk";
 import { sizeOf } from "../zip";
 import type { Chunk } from "./chunk-receiver";
 import type { ReconnectKey } from "./messages";
-import { PageFullError } from "./space";
+import { PageFullError, SpaceToCome, usedSpace } from "./space";
 
 const DAY = 24 * 60 * 60 * 1000;
 const ABANDONED_AFTER = 7 * DAY;
@@ -31,7 +32,14 @@ export interface TransferRecord {
   updated: number;
   downloaded: boolean;
   /** What to show after a reload. An earlier version did not store it. */
-  about?: { label: string; from: string; files: number; size: number };
+  about?: {
+    label: string;
+    from: string;
+    files: number;
+    size: number;
+    /** Of each file. An earlier version did not store it. */
+    sizes?: number[];
+  };
   /**
    * The try that works on it, on any tab. Only this one may delete stored chunks, or it would take
    * them away from a newer try that counts on them.
@@ -103,6 +111,9 @@ export class Store {
 
   /** The browser closed the database by itself, and may have deleted it. */
   onClosed = () => {};
+  /** What was deleted is free now. */
+  onFree = () => {};
+  readonly spaceToCome = new SpaceToCome(() => this.onFree());
 
   constructor(readonly name = "bumblebee-direct") {}
 
@@ -192,7 +203,9 @@ export class Store {
       const arrived = bytes + sizeOf(saved);
       found.push({
         ...{ label: "Files from before", from: null, files: chunks.size, size: arrived },
-        ...about,
+        ...(about && {
+          ...{ label: about.label, from: about.from, files: about.files, size: about.size },
+        }),
         ...{ id, arrived, bytes, downloaded, updated, owner },
       });
     }
@@ -201,8 +214,15 @@ export class Store {
 
   /** The space a transfer takes here. */
   async heldBytes(id: string): Promise<number> {
-    // Refers to the pieces without loading them.
-    return sizeOf(await this.read<Blob[]>("chunks", (s) => s.getAll(within(id))));
+    const sizes = (await this.transfer(id))?.about?.sizes;
+    // Refers to the pieces without loading them, but keeps their space from being freed for a while.
+    if (!sizes) return sizeOf(await this.read<Blob[]>("chunks", (s) => s.getAll(within(id))));
+    const { chunks } = await this.arrived(id);
+    let bytes = 0;
+    for (const [file, here] of chunks) {
+      for (const chunk of here) bytes += chunkLength(sizes[file] ?? 0, chunk);
+    }
+    return bytes;
   }
 
   /** Only while the transfer is recorded: without the record nobody would ever delete them. */
@@ -219,6 +239,7 @@ export class Store {
       };
     });
     if (!isRecorded) throw new StorageError();
+    this.spaceToCome.stored(chunks.reduce((sum, { data }) => sum + data.length, 0));
   }
 
   /**
@@ -255,12 +276,17 @@ export class Store {
     );
   }
 
-  forget(id: string, owner: string): Promise<void> {
-    return this.writeAsOwner(id, owner, (store) => {
+  async forget(id: string, owner: string): Promise<void> {
+    const bytes = await this.heldBytes(id).catch(() => 0);
+    const used = bytes > 0 ? await usedSpace() : null;
+    let isDeleted = false;
+    await this.writeAsOwner(id, owner, (store) => {
+      isDeleted = true;
       store("transfers").delete(id);
       store("saved").delete(within(id));
       store("chunks").delete(within(id));
     });
+    if (isDeleted && bytes > 0) this.spaceToCome.deleted(bytes, used);
   }
 
   async cleanUp(now = Date.now()): Promise<void> {

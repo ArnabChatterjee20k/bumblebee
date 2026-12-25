@@ -5,6 +5,9 @@ import { within } from "./within";
 const ANSWER_TIME = 2000;
 /** After an accept the other device hears it too, and need not know it to the byte. */
 const TOLD_IN = 100_000;
+const LOOK_EVERY = 500;
+const WORTH_WAITING = 30_000;
+const UNSEEN = 15_000;
 /** Chrome tells a page at most this much, whatever the real limit is. */
 const SAID_TO_ALL = 10 * 2 ** 30;
 
@@ -31,19 +34,73 @@ export class PageFullError extends Error {
   }
 }
 
+async function estimate(): Promise<Required<StorageEstimate> | null> {
+  try {
+    const { quota, usage } = await within(ANSWER_TIME, navigator.storage.estimate());
+    return quota === undefined || usage === undefined ? null : { quota, usage };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What the browser says that this page may still store. Null when it doesn't say, as on plain http
  * and mostly in Chrome. Then only trying shows it. A smaller number of Chrome is still more than fits:
  * version 153 says 3 GiB in a private window that takes 0.9 GB.
  */
 export async function freeSpace(): Promise<number | null> {
-  try {
-    const { quota, usage } = await within(ANSWER_TIME, navigator.storage.estimate());
-    if (quota === undefined || usage === undefined) return null;
-    const free = Math.max(0, quota - usage);
-    return free < SAID_TO_ALL ? free : null;
-  } catch {
-    return null;
+  const said = await estimate();
+  const free = said && Math.max(0, said.quota - said.usage);
+  return free !== null && free < SAID_TO_ALL ? free : null;
+}
+
+/** How much this page takes, or null. Unlike the limit, Chrome tells this truly. */
+export const usedSpace = async () => (await estimate())?.usage ?? null;
+
+/**
+ * Space that was deleted and is not free yet. In a normal window, Chrome 159 waits until the page
+ * has let go of every Blob that it read of it, and it does so when it likes: after 10 to 20 seconds
+ * while it is busy, and later when nothing happens.
+ */
+export class SpaceToCome {
+  private awaited: { below: number | null; since: number } | null = null;
+  private looking: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly onFree: () => void) {}
+
+  get isAwaited(): boolean {
+    return this.awaited !== null;
+  }
+
+  /** Trying again makes sense, but not for ever. */
+  get isWorthWaiting(): boolean {
+    return this.awaited !== null && Date.now() - this.awaited.since < WORTH_WAITING;
+  }
+
+  deleted(bytes: number, usedBefore: number | null): void {
+    const before = this.awaited ? this.awaited.below : usedBefore;
+    // The records of it take a little too, so it is never exact.
+    const below = before === null ? null : before - bytes * 0.9;
+    this.awaited = { below, since: Date.now() };
+    clearTimeout(this.looking);
+    this.look();
+  }
+
+  stored(bytes: number): void {
+    if (this.awaited?.below) this.awaited.below += bytes;
+  }
+
+  private async look(): Promise<void> {
+    const { awaited } = this;
+    const used = await usedSpace();
+    if (!awaited || this.awaited !== awaited) return;
+    const { below, since } = awaited;
+    // Without a number nobody can know, and by then it mostly is.
+    const isFree = used === null || below === null ? Date.now() - since > UNSEEN : used <= below;
+    if (isFree) {
+      this.awaited = null;
+      this.onFree();
+    } else this.looking = setTimeout(() => this.look(), LOOK_EVERY);
   }
 }
 

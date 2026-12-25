@@ -29,13 +29,22 @@ const PARALLEL_SAVES = 4;
 
 const JOIN_AFTER = 300;
 
+const TRY_AGAIN_AFTER = 1000;
+/** Shorter waits are nobody's concern. */
+const SAY_AFTER = 2000;
+
+const sleep = (time: number) => new Promise((resolve) => setTimeout(resolve, time));
+
 export type Download = (content: Blob, name: string) => () => void;
+
+const WAITS_FOR_SPACE =
+  "Waiting a moment until the browser has freed the space of what was deleted. Then it goes on.";
 
 /** Never right after reading the pieces: that is when Chrome is most likely to end the page. */
 async function joined(pieces: Blob[]): Promise<Blob> {
   const [first] = pieces;
   if (first && pieces.length === 1) return first;
-  await new Promise((resolve) => setTimeout(resolve, JOIN_AFTER));
+  await sleep(JOIN_AFTER);
   return new Blob(pieces);
 }
 
@@ -184,7 +193,7 @@ export class Receiving extends Session {
   async dismiss(isBusyElsewhere: (owner: string) => Promise<boolean>): Promise<void> {
     clearTimeout(this.freeingCopy);
     await this.stop();
-    this.releaseDownload();
+    this.letGo();
     await this.free(isBusyElsewhere);
   }
 
@@ -260,19 +269,22 @@ export class Receiving extends Session {
     if (this.stage === "saving") control.send(await this.acceptance(control, []));
     if (this.stage === "saving" || this.ended) return;
     // First take over, then look: from now on nobody else deletes what is here.
-    await this.store.putTransfer({
-      id: this.id,
-      ...this.keyRecord,
-      owner: this.owner,
-      updated: Date.now(),
-      downloaded: false,
-      about: {
-        label: this.label,
-        from: this.peer.name,
-        files: this.files.length,
-        size: this.size,
-      },
-    });
+    await this.whenFree(() =>
+      this.store.putTransfer({
+        id: this.id,
+        ...this.keyRecord,
+        owner: this.owner,
+        updated: Date.now(),
+        downloaded: false,
+        about: {
+          label: this.label,
+          from: this.peer.name,
+          files: this.files.length,
+          size: this.size,
+          sizes: this.files.map(({ size }) => size),
+        },
+      }),
+    );
     if (this.folder) await settleUnfinished(this.store, this.id, this.owner, this.folder);
     const missing = await this.findMissing();
     const acceptance = await this.acceptance(control, missing);
@@ -287,7 +299,7 @@ export class Receiving extends Session {
     this.remaining.clear();
     for (const [file, chunks] of missing) this.remaining.set(file, chunks.length);
     const chunks = new ChunkReceiver(this.files, missing, {
-      store: (chunks) => this.store.putChunks(this.id, chunks),
+      store: (chunks) => this.whenFree(() => this.store.putChunks(this.id, chunks)),
       onStored: (chunks) => this.onStored(chunks),
       onDamaged: ({ file, chunk }) => this.control?.send({ type: "resend", file, chunk }),
       onError: (error) => this.fail(error),
@@ -316,12 +328,45 @@ export class Receiving extends Session {
 
   /** Null when it fits, as far as the browser says. */
   private async lack(needed: number): Promise<TooLarge | null> {
-    const free = await freeSpace();
+    let free = await freeSpace();
+    const began = Date.now();
+    while (free !== null && needed > free && this.store.spaceToCome.isWorthWaiting && !this.ended) {
+      this.sayWaiting(began);
+      await sleep(TRY_AGAIN_AFTER);
+      free = await freeSpace();
+    }
+    this.sayWaiting(null);
     if (free === null || needed <= free) return null;
     // Counted with what is here, as people know the size of the whole.
     return this.folder
       ? { needed, space: free }
       : { needed: needed + this.transferred, space: free + this.transferred };
+  }
+
+  /** What was deleted just now may still take its space, so a full page is not the end yet. */
+  private async whenFree(write: () => Promise<void>): Promise<void> {
+    const began = Date.now();
+    while (true) {
+      const mayBeFreed = this.store.spaceToCome.isWorthWaiting;
+      try {
+        await write();
+        return this.sayWaiting(null);
+      } catch (error) {
+        const isFull = isError(error) && error.name === "QuotaExceededError";
+        if (!isFull || !mayBeFreed || this.ended) throw error;
+      }
+      this.sayWaiting(began);
+      await sleep(TRY_AGAIN_AFTER);
+    }
+  }
+
+  private sayWaiting(since: number | null): void {
+    if (this.stage !== "connecting" && this.stage !== "active") return;
+    if (since !== null && Date.now() - since < SAY_AFTER) return;
+    const message = since === null ? null : WAITS_FOR_SPACE;
+    if (this.message === message) return;
+    this.message = message;
+    this.changed();
   }
 
   private async countHeld(): Promise<void> {
@@ -331,12 +376,18 @@ export class Receiving extends Session {
     this.changed();
   }
 
+  /** The browser frees the space only when nothing here refers to it. */
+  private letGo(): void {
+    this.releaseDownload();
+    this.releaseDownload = () => {};
+    this.arrived = null;
+  }
+
   /** The browser has long made its own file by then. */
   private freeCopyLater(): void {
     clearTimeout(this.freeingCopy);
     this.freeingCopy = setTimeout(() => {
-      this.arrived = null;
-      this.releaseDownload();
+      this.letGo();
       this.store
         .forget(this.id, this.owner)
         .then(() => this.countHeld())
