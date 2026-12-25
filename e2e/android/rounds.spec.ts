@@ -376,7 +376,6 @@ test("rounds on two phones", async ({ scratch }) => {
       screenOf(page).catch(String),
       wait(4000).then(() => "no answer, the page is stopped"),
     ]);
-  const PICKING = 27_000;
   const settle = async (
     page: Page,
     title: string,
@@ -390,92 +389,58 @@ test("rounds on two phones", async ({ scratch }) => {
     }
     last.text = now;
   };
-  const leave = async (how: "app" | "screen off") => {
-    await guest.shell(
-      how === "app" ? "am start -a android.settings.SETTINGS" : "input keyevent KEYCODE_SLEEP",
-    );
-  };
-  /** The receiver has another app in front, or its screen off, from about so long before the files are chosen. */
-  const receiverAway = async (what: What, how: "app" | "screen off", seconds: number) => {
-    const title = `${++number} host sends ${what}, receiver ${how} ${seconds} s`;
+  /** Android ends the page, or all of Chrome, while the folder picker is in front of it. */
+  const thrownAway = async (what: "page" | "Chrome") => {
+    const title = `${++number} the ${what} is ended behind the picker`;
     const sender = host.device.page;
     const receiver = guest.device.page;
-    let left = 0;
-    let isArrived = false;
-    let isCode = false;
-    try {
-      const before = await receiver.getByText(/^Arrived/).count();
-      const go = async () => {
-        await leave(how);
-        left = Date.now();
-      };
-      const late = PICKING - seconds * 1000;
-      if (late > 0) void wait(late).then(go);
-      else await go().then(() => wait(-late));
-      await pick("host", what);
-      const start = Date.now();
-      say(
-        `${title}, away when chosen`,
-        left ? `${Math.round((start - left) / 1000)} s` : "not yet",
-      );
-      const last = { text: "" };
-      while (Date.now() - start < 40_000) {
-        await settle(sender, title, "sender", start, last);
-        await wait(1000);
+    await sender.getByRole("button", { name: "Choose folder", exact: true }).click();
+    await wait(8000);
+    const list = "su 0 ps -A -o PID,NAME | grep com.android.chrome";
+    const lines = (await host.shell(list)).split("\n").map((line) => line.trim().split(/\s+/));
+    const ended = lines.filter(([, name = ""]) =>
+      what === "page" ? name.includes("sandboxed") : name === "com.android.chrome",
+    );
+    await host.shell(`su 0 kill -9 ${ended.map(([pid]) => pid).join(" ")}`);
+    say(title, `ended ${ended.length} of ${lines.length} processes`);
+    await wait(2000);
+    const start = Date.now();
+    for (const text of ["Pictures", "Goa trip", "Use this folder", "Allow", "Upload"]) {
+      const until = Date.now() + 20_000;
+      let isTapped = false;
+      while (Date.now() < until && !isTapped) {
+        const items = await host.screen().catch(() => []);
+        const item = items.find((i) =>
+          [i.text, i.about].some((t) => t.toLowerCase() === text.toLowerCase()),
+        );
+        if (item) {
+          await host.shell(`input tap ${item.x} ${item.y}`);
+          isTapped = true;
+          await wait(1500);
+        } else await wait(700);
       }
-      isCode = (await sender.locator(".code-link").count()) > 0;
-      say(`${title}, receiver away`, (await short(receiver)).slice(0, 300));
-      await guest.shell("input keyevent KEYCODE_WAKEUP");
-      await guest.shell("wm dismiss-keyguard");
-      await guest.shell(
-        "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.android.chrome",
-      );
-      const back = Date.now();
-      const seen = { text: "" };
-      const accept = receiver.getByRole("button", { name: "Accept", exact: true });
-      while (Date.now() - back < 15_000) {
-        await settle(receiver, title, "back, receiver", back, seen);
-        await settle(sender, title, "back, sender", back, last);
-        if (
-          await accept
-            .first()
-            .isVisible()
-            .catch(() => false)
-        )
-          break;
-        await wait(1000);
-      }
-      if (!(await accept.first().isVisible())) {
-        const again = sender.getByRole("button", { name: "Connect again" }).first();
-        const code = sender.locator(".code-link");
-        if ((await code.count()) === 0 && (await again.isVisible())) await again.click();
-        await wait(1500);
-        say(`${title}, way on`, (await short(sender)).slice(0, 420));
-        if (await sender.getByRole("heading", { name: "Who gets it?" }).isVisible()) {
-          await sender.getByRole("button", { name: "Another device" }).click();
-        }
-        await withCodes(sender, receiver);
-      }
-      await accept.first().click({ timeout: 45_000 });
-      await expect
-        .poll(() => receiver.getByText(/^Arrived/).count(), { timeout: 60_000 })
-        .toBeGreaterThan(before);
-      isArrived = true;
-    } catch (error) {
-      say(`${title} error`, String(error).slice(0, 200));
-      say(`${title}, sender at the end`, (await short(sender)).slice(0, 500));
-      say(`${title}, receiver at the end`, (await short(receiver)).slice(0, 500));
-      await guest.shell("input keyevent KEYCODE_WAKEUP").catch(() => {});
+      say(`${title}, ${text}`, isTapped ? "tapped" : "not there");
+      if (!isTapped) break;
     }
-    say(`RESULT ${title}`, `${isArrived ? "ARRIVED" : "NOT ARRIVED"}, code by itself: ${isCode}`);
+    const back = Date.now();
+    say(`${title}, picked`, `after ${Math.round((back - start) / 1000)} s`);
+    const seen = { text: "" };
+    let last = "";
+    while (Date.now() - back < 25_000) {
+      const now = (await host.readScreen().catch(String)).replace(/\n/g, " | ").slice(0, 900);
+      if (now !== last)
+        say(`${title}, sender's screen after ${Math.round((Date.now() - back) / 1000)} s`, now);
+      last = now;
+      await settle(receiver, title, "receiver", back, seen);
+      await wait(1500);
+    }
+    say(`RESULT ${title}`, "read");
   };
-  for (const how of ["app", "screen off"] as const) {
-    for (const seconds of [10, 30, 120]) {
-      await session(`receiver ${how} ${seconds}`, async () => {
-        await round("host", "files");
-        await receiverAway("folder", how, seconds);
-      });
-    }
+  for (const what of ["page", "Chrome", "page", "Chrome"] as const) {
+    await session(`${what} ended`, async () => {
+      await round("host", "files");
+      await thrownAway(what);
+    });
   }
   server.kill();
 });
