@@ -527,6 +527,59 @@ test("a first code opened in a tab with the window open is asked about there", a
   await isOffered(phone, laptop, film);
 });
 
+/** How many entries of this tab Back would go through. */
+const depth = (page: Page) =>
+  page.evaluate(() => {
+    const { navigation } = window as unknown as {
+      navigation?: { currentEntry: { index: number } };
+    };
+    return navigation?.currentEntry.index;
+  });
+
+test("a first code opened over the settings is asked about, and closing leaves nothing for Back", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  const { page } = laptop;
+  await send(phone, await makeFile(scratch, "film.mp4", 100));
+  const link = await codeLink(phone.page);
+  const before = await depth(page);
+  await laptop.openSettings();
+  await page.waitForFunction(() => history.state?.window);
+  await page.goto(link);
+  await expect(receiveButton(page)).toBeVisible();
+  await page.waitForTimeout(500); // a window that closes by itself does it late
+  await expect(receiveButton(page)).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await hasGoneBack(page);
+  expect(await depth(page)).toBe(before);
+});
+
+for (const window of ["Settings", "Receive", "Send"]) {
+  test(`${window} closes once, with Back, Escape and its button`, async ({ phone, scratch }) => {
+    const { page } = phone;
+    const before = await depth(page);
+    const ways = [
+      () => page.goBack(),
+      () => page.keyboard.press("Escape"),
+      () => page.getByRole("button", { name: "Close" }).click(),
+    ];
+    const film = await makeFile(scratch, "film.mp4", 100);
+    for (const close of [...ways, ...ways]) {
+      if (window === "Send") await send(phone, film);
+      else await page.getByRole("button", { name: window, exact: true }).click();
+      await page.waitForFunction(() => history.state?.window);
+      await close();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await hasGoneBack(page);
+      await page.waitForTimeout(100); // a second step back would come late
+      expect(await depth(page)).toBe(before);
+    }
+  });
+}
+
 test("a tab that passed on a second code takes a first one later", async ({
   phone,
   laptop,

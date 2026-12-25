@@ -37,6 +37,36 @@ test("the Back button closes a window and stays on the page", async ({
   expect(page.url()).toBe(`${server.address}/`);
 });
 
+test("every window closes once, with Back, Escape and its button", async ({ phone, scratch }) => {
+  const { page } = phone;
+  const index = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation
+          .currentEntry.index,
+    );
+  const before = await index();
+  const file = await makeFile(scratch, "note.txt", 10);
+  const windows = ["Receive", "Settings", "Change computer", "Send"];
+  const ways = [
+    () => page.goBack(),
+    () => page.keyboard.press("Escape"),
+    () => page.getByRole("button", { name: "Close" }).click(),
+  ];
+  for (const name of windows) {
+    for (const close of ways) {
+      if (name === "Send") await phone.askWho(file);
+      else await page.getByRole("button", { name, exact: true }).click();
+      await page.waitForFunction(() => history.state?.window);
+      await close();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await page.waitForFunction(() => !history.state?.window);
+      await page.waitForTimeout(100); // a second step back would come late
+      expect(await index(), name).toBe(before);
+    }
+  }
+});
+
 test("another computer opens next to this page, and gets this device's name", async ({
   phone,
   server,
