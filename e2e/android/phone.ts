@@ -157,7 +157,7 @@ export class AndroidPhone {
 
   /** Taps “Choose files” and picks these from the phone's Downloads. */
   async chooseFiles(names: string[]): Promise<void> {
-    const before = await this.device.page.locator(".card").count();
+    const before = await this.device.beforeChoosing();
     await this.device.page.getByRole("button", { name: "Choose files", exact: true }).click();
     // Chrome asks for the camera first, because one could also take a photo now (#152).
     await this.tap("Don’t allow");
@@ -177,7 +177,7 @@ export class AndroidPhone {
 
   /** Taps “Choose folder” and picks a folder in the phone's Pictures. */
   async chooseFolder(name: string): Promise<void> {
-    const before = await this.device.page.locator(".card").count();
+    const before = await this.device.beforeChoosing();
     await this.device.page.getByRole("button", { name: "Choose folder", exact: true }).click();
     await this.tap("Pictures");
     await this.tap(name);

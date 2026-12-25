@@ -62,7 +62,7 @@ export class Device {
 
   /** Drops files and folders on the page, as from a file manager. */
   async drop(paths: string[]): Promise<void> {
-    const before = await this.page.locator(".card").count();
+    const before = await this.beforeChoosing();
     const session = await this.page.context().newCDPSession(this.page);
     const data = { items: [], files: paths, dragOperationsMask: 1 };
     for (const type of ["dragEnter", "dragOver", "drop"] as const) {
@@ -83,18 +83,24 @@ export class Device {
     if (await other.isVisible()) await other.click({ timeout: 1000 }).catch(() => {});
   }
 
+  /** What the page shows before files are chosen, for `finishChoosing`. */
+  async beforeChoosing(): Promise<{ cards: number; isNamed: boolean }> {
+    const isNamed = await this.page.getByRole("button", { name: "Someone else" }).isVisible();
+    return { cards: await this.page.locator(".card").count(), isNamed };
+  }
+
   /** The page asks who gets the files, or sends them to the only one, whom it named before. */
-  async finishChoosing(before: number): Promise<void> {
-    const cards = this.page.locator(".card");
-    await expect
-      .poll(async () => (await this.sendDialog.isVisible()) || (await cards.count()) > before)
-      .toBe(true);
+  async finishChoosing({ cards, isNamed }: { cards: number; isNamed: boolean }): Promise<void> {
+    // The list may still come, when another device connected in between.
+    if (isNamed) await this.page.waitForTimeout(300);
+    const isSent = async () => isNamed || (await this.page.locator(".card").count()) > cards;
+    await expect.poll(async () => (await this.sendDialog.isVisible()) || isSent()).toBe(true);
     if (await this.sendDialog.isVisible()) await this.chooseRecipient();
   }
 
   private async choose(files: string | string[], button?: string): Promise<void> {
     if (this.to.route || this.to.target !== COMPUTER) await this.wantsList();
-    const before = await this.page.locator(".card").count();
+    const before = await this.beforeChoosing();
     await (await this.openChooser(button)).setFiles(files);
     await this.finishChoosing(before);
   }
