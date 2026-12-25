@@ -27,6 +27,8 @@ Source: GitHub Actions**, then run the workflow by hand or push. Until then the 
 change `base` in `web/vite.config.ts`.
 
 - A reload or a lost connection means connecting again with two codes.
+- **Settings** says which commit the page was made from, because the workflow gives it to the build in `PAGE_VERSION`. When the page is opened or
+  shown again, it loads its own address once more to see whether a newer version is there.
 - Everything on `<name>.github.io` is one site to browsers. Other pages that you publish there can read what this one stores, such as
   the pieces of unfinished transfers. When a phone's camera app opens a code in a new tab that belongs to another one, that code is stored too. It is deleted
   as soon as the other tab takes it, when the new tab is closed, or after 2 minutes. If the browser ends that tab before, it stays until the page
