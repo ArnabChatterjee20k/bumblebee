@@ -14,7 +14,7 @@ test("a file and a folder sent directly from a computer's browser end up in Down
   const laptop = await newDevice("computer", "Ravi’s laptop");
   await laptop.pair(server.address, PIN);
   const video = await makeFile(scratch, "video.mp4", 30_000_000);
-  await laptop.sendTo("Anna’s phone", "Directly");
+  laptop.sendTo("Anna’s phone", "Directly");
   await laptop.chooseFiles(video);
   const card = bare.device.transfer("video.mp4");
   await card.getByRole("button", { name: "Accept", exact: true }).click();

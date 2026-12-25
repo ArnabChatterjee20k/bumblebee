@@ -20,3 +20,9 @@ export function takeAddressLink(): AddressLink | null {
   history.replaceState(null, "", location.pathname);
   return { kind: match[1] as AddressLink["kind"], secret: decoded(match[2]) };
 }
+
+/** The secret in a link to this page. Another server's page would know nothing of it. */
+export function pairingLink(text: string, origin: string): string | null {
+  const start = `${origin}/#pair=`;
+  return text.startsWith(start) ? text.slice(start.length) : null;
+}

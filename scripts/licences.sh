@@ -48,6 +48,11 @@ jq --slurpfile kept "$folder/kept.json" '
 accepted=$(sed -n '/^accepted = \[$/,/^\]/p' about.toml | grep -o '"[^"]*"' | jq -s .)
 jq --argjson accepted "$accepted" '
   if . == [] then error("the page has no libraries?") else . end
+  # "(MIT OR Apache-2.0)": one that is accepted is enough, and it is the one whose text is there.
+  | map((.text // "" | if test("Apache License") then "Apache-2.0" else "" end) as $of
+      | .identifier |= (. as $all | ltrimstr("(") | rtrimstr(")") | split(" OR ")
+        | if length == 1 then . elif $of != "" then map(select(. == $of)) else map(select(. != "Apache-2.0")) end
+        | first // $all))
   | map(if (.identifier | IN($accepted[])) and (.text // "" | length > 100) then . else error("licence of \(.name): \(.identifier)") end)
   | map({id: .identifier, text, libraries: ["\(.name) \(.version)"]})
 ' web/dist/licences.json >"$folder/page.json"

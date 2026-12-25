@@ -21,28 +21,28 @@ Start `bumblebee serve` on the PC. The first time it asks where to save files: p
       what to tap. Write down the speed: ______ MB/s
 - [ ] **4.** Send another large video. Half way, close the browser completely. Open the page, tap **Choose the same files** and choose the same
       video: it goes on from about where it was.
-- [ ] **5.** On the PC's page, pick the phone and send it the video. Tap **Download** on the phone. It plays from the phone's Downloads.
+- [ ] **5.** On the PC's page, choose the video, then tap the phone. Tap **Download** on the phone. It plays from the phone's Downloads.
       Speed: ______ MB/s
 
 ## Directly
 
 With two phones, open the page on both. With one, use the phone and the PC's browser.
 
-- [ ] **6.** Each sees the other under "Send to".
-- [ ] **7.** Pick the other one, tap **Directly**, and send the video. Before the other one accepts, both show the same six-digit
+- [ ] **6.** Choose a file on each: the other one is in the list.
+- [ ] **7.** Choose the video, tap **Directly**, then the other one. Before the other one accepts, both show the same six-digit
       number. The video plays to the end.
       Speed: ______ MB/s
-      The page keeps to **Directly**. Before you repeat a step from above, tap **Save it there** or **Through a computer** again.
+      The page keeps to **Directly**. Before you repeat a step from above, tap **Through a computer** again.
 - [ ] **7a.** Without a Wi-Fi: turn on the hotspot of one phone and connect the other one to it. Open <https://arnabchatterjee20k.github.io/bumblebee/>
-      on both, connect them with the two codes, allow the camera, and send a photo in both directions. Then turn mobile data off, start again
-      with the other phone, and see that it works too.
+      on both. Choose a photo on one, tap **Receive** on the other, allow the camera on both and scan the two codes. Then send one back, which
+      needs no code. Turn mobile data off, start again with the other phone, and see that it works too.
 - [ ] **8.** Half way, turn the sender's Wi-Fi off for 15 seconds. It goes on, or says what to do.
 - [ ] **9.** Half way, lock the receiver for a minute. Unlock it: it goes on, or says what to do.
 
 With an iPhone or another browser than Chrome, do 2, 3, 5 and 7 there too: no automatic test covers those.
 
 If the two phones don't see each other, stop `bumblebee serve` with Ctrl-C and run `bumblebee introduce` on the PC, or use a hosted one (see
-[hosting.md](hosting.md)). Connect them with **Add device**.
+[hosting.md](hosting.md)). Choose a file on one, and scan the code that shows with the other.
 
 ## What speed to expect
 

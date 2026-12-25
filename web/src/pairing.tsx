@@ -56,7 +56,7 @@ export function Pairing(props: {
           <>
             <label for={`${id}-pin`}>PIN</label>
             <p class="hint" id={`${id}-hint`}>
-              It’s in the window where bumblebee runs on {props.computer}, and under “Add device”
+              It’s in the window where bumblebee runs on {props.computer}, and in the settings
               there.
             </p>
             <input

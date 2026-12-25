@@ -11,7 +11,7 @@ test("what arrives is on the screen at once, with its button", async ({
 }) => {
   const { page } = otherPhone;
   await page.setViewportSize({ width: 360, height: 640 });
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
   await expect(forYou(otherPhone)).toContainText(`${phone.name} sent you beach.mp4`);
   const download = forYou(otherPhone).getByRole("link", { name: "Download", exact: true });
@@ -19,7 +19,7 @@ test("what arrives is on the screen at once, with its button", async ({
   await expect(page).toHaveTitle(`(1) ${phone.name} sent you beach.mp4`);
   await expect(page.getByRole("status").first()).toHaveText(`${phone.name} sent you beach.mp4`);
 
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "sunset.mp4", 1000));
   const accept = forYou(otherPhone).getByRole("button", { name: "Accept" });
   await expect(accept).toBeInViewport({ ratio: 1 });
@@ -32,7 +32,7 @@ test("a downloaded file moves down and says where it is, also after a reload", a
   scratch,
 }) => {
   const photos = await makeFiles(scratch, { "a.jpg": 1000, "b.jpg": 1000 });
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(photos);
   const top = forYou(otherPhone);
   const keep =
@@ -58,7 +58,7 @@ test("the list of files says what to choose when the browser asks about one", as
   otherPhone,
   scratch,
 }) => {
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   const hint = (answer: string) =>
     `If the browser asks about one of these files, choose ${answer}.`;
   await phone.chooseFiles(await makeFiles(scratch, { "b.jpg": 10, "report.docx": 10 }));
@@ -85,7 +85,7 @@ test("the page does not move under a finger, and a bar says what is there", asyn
     const touching = setInterval(() => document.body.dispatchEvent(new Event("pointerdown")), 100);
     Object.assign(window, { liftFinger: () => clearInterval(touching) });
   });
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
   const bar = page.getByRole("button", { name: `${phone.name} sent you beach.mp4 Show` });
   await expect(bar).toBeVisible();
@@ -98,6 +98,7 @@ test("the page does not move under a finger, and a bar says what is there", asyn
   await expect(forYou(otherPhone)).toBeVisible();
   await expect(bar).toHaveCount(0);
 
+  await page.setViewportSize({ width: 360, height: 440 }); // as with the keyboard on the screen
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await bar.click();
   const download = forYou(otherPhone).getByRole("link", { name: "Download", exact: true });
@@ -111,7 +112,7 @@ test("two tabs agree on what was downloaded or put off", async ({
   server,
   scratch,
 }) => {
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   for (const name of ["one.txt", "two.txt"])
     await phone.chooseFiles(await makeFile(scratch, name, 9));
   const tab = await otherPhone.page.context().newPage();
@@ -129,7 +130,7 @@ test("two tabs agree on what was downloaded or put off", async ({
 });
 
 test("the keyboard stays where it was after Not now", async ({ phone, otherPhone, scratch }) => {
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   for (const name of ["one.txt", "two.txt"])
     await phone.chooseFiles(await makeFile(scratch, name, 9));
   await expect(forYou(otherPhone).getByRole("listitem")).toHaveCount(2);
@@ -147,7 +148,7 @@ test("after Accept the progress and the end are where the button was", async ({
   const { page } = otherPhone;
   await page.setViewportSize({ width: 360, height: 640 });
   await phone.stallDirectAfter(CHUNK * 3.5);
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "beach.mp4", CHUNK * 6));
   const top = forYou(otherPhone);
   await top.getByRole("button", { name: "Accept" }).click();
@@ -177,7 +178,7 @@ test("a click waits until the page takes taps again and does not scroll it", asy
 }) => {
   const { page } = otherPhone;
   await page.setViewportSize({ width: 360, height: 640 });
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
   const accept = forYou(otherPhone).getByRole("button", { name: "Accept", exact: true });
   await expect(accept).toBeVisible();
@@ -196,7 +197,7 @@ test("a click waits until the page takes taps again and does not scroll it", asy
 
 test("a double tap on Accept does not pause", async ({ phone, otherPhone, scratch }) => {
   await phone.stallDirectAfter(CHUNK);
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "film.mp4", 3 * CHUNK));
   const card = forYou(otherPhone);
   await otherPhone.doubleTap(card.getByRole("button", { name: "Accept", exact: true }));
@@ -216,10 +217,10 @@ test("a received file stays where it was while an older one still waits", async 
   scratch,
 }) => {
   await otherPhone.page.setViewportSize({ width: 360, height: 640 });
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(await makeFile(scratch, "old.txt", 10));
   await expect(forYou(otherPhone)).toContainText("old.txt");
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
   await otherPhone.accept("beach.mp4");
   const place = forYou(otherPhone).getByText("in this phone’s Downloads");
@@ -235,7 +236,7 @@ test("the first of three files stays where it was when it is accepted", async ({
 }) => {
   await otherPhone.page.setViewportSize({ width: 360, height: 640 });
   await phone.stallDirectAfter(CHUNK);
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   const top = forYou(otherPhone);
   for (const name of ["a.bin", "b.bin", "c.bin"]) {
     await phone.chooseFiles(await makeFile(scratch, name, CHUNK * 2));
@@ -255,7 +256,7 @@ test("a finished file does not move the page under a finger when a new one arriv
   scratch,
 }) => {
   const { page } = otherPhone;
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "one.txt", 10));
   await otherPhone.accept("one.txt");
   await expect(forYou(otherPhone)).toContainText("in this phone’s Downloads");
@@ -277,7 +278,7 @@ test("files that are arriving never hide one that waits for an answer", async ({
   const { page } = otherPhone;
   await page.setViewportSize({ width: 360, height: 640 });
   await phone.stallDirectAfter(CHUNK);
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   const top = forYou(otherPhone);
   for (const name of ["old", "a", "b", "c"]) {
     await phone.chooseFiles(await makeFile(scratch, `${name}.bin`, CHUNK * 2));
@@ -299,7 +300,7 @@ test("what was received stays at the top until it is removed", async ({
   otherPhone,
   scratch,
 }) => {
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
   await otherPhone.accept("beach.mp4");
   const top = forYou(otherPhone);

@@ -35,6 +35,17 @@ export function Dialog(props: { title: string; onClose: () => void; children: Co
   );
 }
 
+/** The title of a step in a window. The keyboard starts here, because the step before is gone. */
+export function StepTitle({ children, id }: { children: ComponentChildren; id?: string }) {
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => title.current?.focus(), []);
+  return (
+    <h3 class="step" id={id} ref={title} tabIndex={-1} autofocus>
+      {children}
+    </h3>
+  );
+}
+
 /** Keeps the inputs out of the way and starts the choice from a real button. */
 export function ChooseButton(props: {
   folder?: boolean;

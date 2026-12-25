@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
 import { isHandheld } from "../device-name";
 import { WHY_CAMERA } from "../direct/own-address";
-import { Dialog, errorText, FieldForm } from "../ui";
+import type { Purpose } from "../home";
+import { errorText, FieldForm, StepTitle } from "../ui";
 import type { Opened } from "./app";
 import { awaitHandedOver, codeIn, codeLink } from "./code-link";
 import { CodeError, readCode } from "./codes";
@@ -17,36 +18,41 @@ type Step =
   | { at: "preparing"; why?: string }
   /** This device began, and the other one has to read its code. */
   | { at: "first"; code: string }
-  /** This device began, and has to read the code of the other one. */
-  | { at: "scan"; code: string }
+  /** The camera is on. With a code this device began, and now has to read the one of the other. */
+  | { at: "scan"; code: string | null }
   /** The other device began, and has to read the code of this one. */
   /** `late`: what to do when this takes long. */
   | { at: "second"; code: string; late?: string }
   | { at: "connecting" }
-  | { at: "connected"; id: string; name: string }
+  | { at: "connected"; name: string }
   | { at: "failed"; message: string };
 
 /** Most people have scanned the second code by then. */
 const LATE_AFTER = 45_000;
-const NEXT = "Next: scan its code";
+const NEXT = "The other device shows a code";
 
-/** Two devices connect with two codes: the second device reads the first one, and answers. */
+/**
+ * Two devices connect with two codes: the second device reads the first one, and answers. Whoever
+ * sends begins, because the one that receives has nothing else to do than to hold up its camera.
+ */
 export function Connect(props: {
   introducer: HandIntroducer;
+  purpose: Purpose;
+  /** This device shows the first code. */
+  begins: boolean;
   /** The code of the device that began, when this page was opened with it. */
   received: Opened | null;
   /** A transfer lost its connection, or waits for one. */
   hasTransfer: boolean;
-  /** Something came that the person has to answer. */
-  isAsked: boolean;
-  /** Opens the browser's own window, so it has to be called while a tap is handled. */
-  onSend: (peerId: string) => void;
+  onConnected: (peerId: string) => void;
   onClose: () => void;
 }) {
-  const { introducer } = props;
-  const [step, setStep] = useState<Step>(
-    props.received ? { at: "asking", received: props.received.code } : { at: "preparing" },
-  );
+  const { introducer, purpose } = props;
+  const first = (): Step => {
+    if (props.received) return { at: "asking", received: props.received.code };
+    return props.begins ? { at: "preparing" } : { at: "scan", code: null };
+  };
+  const [step, setStep] = useState<Step>(first);
   const [problem, setProblem] = useState<string | null>(null);
   const link = useRef<HandLink | null>(null);
   /** Counts what the person began here. What an earlier try still finds out is of no use. */
@@ -71,7 +77,8 @@ export function Connect(props: {
     const { id, name } = await introducer.add(made);
     if (!isCurrent()) return;
     link.current = null; // from now on the introducer has it
-    setStep({ at: "connected", id, name });
+    setStep({ at: "connected", name });
+    props.onConnected(id);
   };
 
   const begin = () => {
@@ -80,6 +87,11 @@ export function Connect(props: {
       .then(({ link: made, code }) => {
         if (!isCurrent()) return made.close();
         link.current = made;
+        // Its person looks at a new code now, and this one is of no more use.
+        made.onReached = () => {
+          made.onReached = () => {};
+          setStep((now) => (now.at === "first" ? { at: "scan", code } : now));
+        };
         setStep({ at: "first", code });
       })
       .catch(failIf(isCurrent));
@@ -102,7 +114,7 @@ export function Connect(props: {
   };
   const finish = async (code: string) => {
     const made = link.current;
-    if (!made) return;
+    if (!made) throw new CodeError(NOT_FIRST);
     const number = tries.current;
     const isCurrent = () => tries.current === number;
     setProblem(null);
@@ -127,8 +139,9 @@ export function Connect(props: {
   const { received } = props;
   // In the same window, because one that closes goes back in the history, and would close the next.
   useEffect(() => {
-    if (received) startOver({ at: "asking", received: received.code });
-    else begin();
+    const step = first();
+    if (step.at === "preparing") begin();
+    else startOver(step);
   }, [received]);
   useEffect(
     () => () => {
@@ -137,11 +150,7 @@ export function Connect(props: {
     },
     [],
   );
-  const isInTheWay = step.at === "connected" && props.isAsked;
-  useEffect(() => {
-    if (isInTheWay) props.onClose();
-  }, [isInTheWay]);
-  const isWaiting = step.at === "first" || step.at === "scan";
+  const isWaiting = step.at === "first" || (step.at === "scan" && step.code !== null);
   useEffect(() => {
     if (!isWaiting) return;
     return awaitHandedOver(
@@ -150,163 +159,169 @@ export function Connect(props: {
     );
   }, [isWaiting]);
 
+  const showScanner = (code: string | null) => setStep({ at: "scan", code });
   return (
-    <Dialog title="Connect a device" onClose={props.onClose}>
-      <div class="invite">
-        {step.at === "asking" && (
-          <>
-            <h3 class="step">Connect to the other device?</h3>
-            <p>
-              You opened the code of another device. Connect if you just scanned it yourself, or
-              know who sent it. Then this page shows a code too.
-            </p>
-            <div class="actions">
-              <button type="button" class="button primary" onClick={() => answer(step.received)}>
-                Connect
-              </button>
-              <button type="button" class="button" onClick={props.onClose}>
-                Not now
-              </button>
-            </div>
-          </>
-        )}
-        {step.at === "preparing" && <p role="status">{step.why ?? "Making a code…"}</p>}
-        {step.at === "first" && (
-          <>
-            <StepTitle step={1} text="The other device scans this" />
-            <p>
-              Use its camera. The code opens this page there. Tap Connect there, and it shows a code
-              too. Both need to be on the same Wi-Fi, or one on the hotspot of the other.
-            </p>
-            <CodeImage code={step.code} />
-            <button
-              type="button"
-              class="button primary"
-              onClick={() => setStep({ at: "scan", code: step.code })}
-            >
-              {NEXT}
+    // With a key, so that a step begins with its title, also for the keyboard and screen readers.
+    <div class="invite" key={step.at}>
+      {step.at === "asking" && (
+        <>
+          <StepTitle>
+            {purpose.is === "again" || props.hasTransfer
+              ? "Connect again?"
+              : "Get files from the other device?"}
+          </StepTitle>
+          <p>
+            You opened the code of another device. Go on if you just scanned it yourself, or know
+            who sent it.
+          </p>
+          <div class="actions">
+            <button type="button" class="button primary" onClick={() => answer(step.received)}>
+              {props.hasTransfer ? "Connect" : "Receive"}
             </button>
-            <OtherWay
-              title="The other device has no camera?"
-              text="Open this link in its browser and tap Connect. You can send it to yourself, for example by email."
-              code={step.code}
-            />
-          </>
-        )}
-        {step.at === "scan" && (
-          <>
-            <StepTitle step={2} text="Scan the code on the other device" />
-            <p>It shows one after it has scanned yours. Hold it in front of this camera.</p>
-            <Scanner
-              onText={(text) => {
-                take(text).catch((error) => setProblem(errorText(error)));
-              }}
-            />
-            <p class="error" role="alert">
-              {problem}
+            <button type="button" class="button" onClick={props.onClose}>
+              Not now
+            </button>
+          </div>
+        </>
+      )}
+      {step.at === "preparing" && <p role="status">{step.why ?? "Making a code…"}</p>}
+      {step.at === "first" && (
+        <>
+          <StepTitle>Scan this with the other device</StepTitle>
+          <p>
+            {purpose.is === "send" ? "Tap “Receive” there" : "Tap “Connect again” there"}, or use
+            its camera app.
+          </p>
+          <CodeImage code={step.code} />
+          {purpose.is === "send" && <p class="untrusted what">Sends {purpose.what}</p>}
+          <button type="button" class="button primary" onClick={() => showScanner(step.code)}>
+            {NEXT}
+          </button>
+          <OtherWay
+            title="The other device has no camera?"
+            text="Open this link in its browser and tap Receive. You can send it to yourself, for example by email."
+            code={step.code}
+          />
+        </>
+      )}
+      {step.at === "scan" && (
+        <>
+          <StepTitle>
+            {step.code === null
+              ? "Scan the code on the other device"
+              : "Now scan the code on the other device"}
+          </StepTitle>
+          {step.code === null && (
+            <p>
+              {purpose.is === "receive"
+                ? "Tap “Send” there and choose the files. Then it shows a code."
+                : "Tap “Connect again” there. Then it shows a code."}
             </p>
+          )}
+          <Scanner
+            onText={(text) => {
+              take(text).catch((error) => setProblem(errorText(error)));
+            }}
+          />
+          <p class="error" role="alert">
+            {problem}
+          </p>
+          {step.code !== null && (
             <button
               type="button"
               class="button"
               onClick={() => {
                 setProblem(null);
-                setStep({ at: "first", code: step.code });
+                setStep({ at: "first", code: step.code as string });
               }}
             >
               Back to my code
             </button>
-            <hr />
-            {isHandheld() && (
+          )}
+          <details>
+            <summary>Without this camera</summary>
+            {isHandheld() && step.code !== null && (
               <p>
-                Or scan it with this device’s camera app. That opens another tab, which passes the
-                code on to this one. Then come back here, and leave that tab open.
+                Scan it with this device’s camera app. That opens another tab, which passes the code
+                on to this one. Then come back here, and leave that tab open.
               </p>
             )}
             <FieldForm
-              label="Or paste its link"
-              hint="On the other device, tap “The other device can’t scan it?” and send yourself the link."
+              label="Paste its link"
+              hint={
+                step.code === null
+                  ? "On the other device, tap “The other device has no camera?” and send yourself the link."
+                  : "On the other device, tap “The other device can’t scan it?” and send yourself the link."
+              }
               action="Connect"
               maxLength={2000}
               exact
               onSubmit={take}
             />
-          </>
-        )}
-        {step.at === "second" && (
-          <>
-            <StepTitle step={2} text="The other device scans this" />
-            <p>
-              Go back to the device where you began. Tap “{NEXT}” there and hold its camera in front
-              of this code. Keep this page open.
-            </p>
-            <CodeImage code={step.code} />
-            <p role="status">
-              {step.late
-                ? "Not connected yet. If the other device has not scanned this code, take your time: it still works."
-                : "Waiting for the other device…"}
-            </p>
-            {step.late && (
-              <p class="error" role="alert">
-                If it has: {step.late} Then start again there with a new code.
-              </p>
-            )}
-            <OtherWay
-              title="The other device can’t scan it?"
-              text="Send yourself this link, for example by email. Open it on the device where you began, in the same browser."
-              code={step.code}
-            />
-          </>
-        )}
-        {step.at === "connecting" && <p role="status">Connecting…</p>}
-        {step.at === "connected" && (
-          <>
-            <p class="untrusted" role="status">
-              Connected to <strong>{step.name}</strong>.{" "}
-              {!props.hasTransfer && "Now either device can send. "}Keep this page open on both.
-            </p>
-            {props.hasTransfer ? (
-              <button type="button" class="button primary" onClick={props.onClose}>
-                Show the transfer
-              </button>
-            ) : (
-              <button
-                type="button"
-                class="button primary"
-                onClick={() => {
-                  props.onSend(step.id);
-                  props.onClose();
-                }}
-              >
-                Choose files to send
-              </button>
-            )}
-          </>
-        )}
-        {step.at === "failed" && (
-          <>
-            <p class="error" role="alert">
-              {step.message}
-            </p>
-            <button type="button" class="button primary" onClick={begin}>
-              Start again with a new code
-            </button>
-          </>
-        )}
-        {(step.at === "first" || step.at === "second" || step.at === "connecting") && (
-          <p class="hint">
-            If the browser asks whether this page may reach devices on your network, allow it.
+          </details>
+        </>
+      )}
+      {step.at === "second" && (
+        <>
+          <StepTitle>Now show this to the other device</StepTitle>
+          <p>Hold it in front of its camera. If that is not on, tap “{NEXT}” there.</p>
+          <CodeImage code={step.code} />
+          <p role="status">
+            {step.late
+              ? "Not connected yet. If the other device has not scanned this code, take your time: it still works."
+              : "Waiting for the other device…"}
           </p>
-        )}
-      </div>
-    </Dialog>
+          {step.late && (
+            <p class="error" role="alert">
+              If it has: {step.late} Then start again there with a new code.
+            </p>
+          )}
+          <OtherWay
+            title="The other device can’t scan it?"
+            text="Send yourself this link, for example by email. Open it on the device where you began, in the same browser."
+            code={step.code}
+          />
+        </>
+      )}
+      {step.at === "connecting" && <p role="status">Connecting…</p>}
+      {step.at === "connected" && (
+        <>
+          <p class="untrusted" role="status">
+            Connected to <strong>{step.name}</strong>.{" "}
+            {!props.hasTransfer && "Its files show up here in a moment. "}Keep this page open on
+            both.
+          </p>
+          <button type="button" class="button primary" onClick={props.onClose}>
+            {props.hasTransfer ? "Show the transfer" : "OK"}
+          </button>
+        </>
+      )}
+      {step.at === "failed" && (
+        <>
+          <p class="error" role="alert">
+            {step.message}
+          </p>
+          <button
+            type="button"
+            class="button primary"
+            onClick={() => (props.begins ? begin() : startOver({ at: "scan", code: null }))}
+          >
+            {props.begins ? "Start again with a new code" : "Scan again"}
+          </button>
+        </>
+      )}
+      {(step.at === "first" || step.at === "second" || step.at === "connecting") && (
+        <p class="hint">
+          Both need to be on the same Wi-Fi, or one on the hotspot of the other. If the browser asks
+          whether this page may reach devices on your network, allow it.
+        </p>
+      )}
+    </div>
   );
 }
 
-const StepTitle = ({ step, text }: { step: 1 | 2; text: string }) => (
-  <h3 class="step">
-    <span>Step {step} of 2</span> {text}
-  </h3>
-);
+const NOT_FIRST =
+  "This is a second code. Scan the one that the other device shows after you chose the files there.";
 
 function CodeImage({ code }: { code: string }) {
   const svg = useMemo(() => renderSVG(codeLink(code), { border: 2 }), [code]);

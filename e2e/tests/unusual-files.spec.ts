@@ -42,7 +42,7 @@ for (const [title, sizes] of [
     await expect(phone.transfer("Mixed")).toContainText(`Saved on ${COMPUTER}`);
     expect(await contentsOf(saveDir)).toEqual(expected);
 
-    await pc.sendTo(phone.name, "Through a computer");
+    pc.sendTo(phone.name, "Through a computer");
     await pc.chooseFolder(folder);
     const zip = await phone.download(
       phone.page.getByRole("link", { name: "Download all (.zip)", exact: true }),
@@ -53,7 +53,7 @@ for (const [title, sizes] of [
   test(`files ${title}, directly`, async ({ phone, otherPhone, scratch }) => {
     const folder = join(scratch, "Mixed");
     await makeFiles(folder, sizes);
-    await phone.sendTo(otherPhone.name, "Directly");
+    phone.sendTo(otherPhone.name, "Directly");
     await phone.chooseFolder(folder);
     const zip = await otherPhone.accept("Mixed");
     // A page doesn't know where the zip will be opened, so its names suit every system.
@@ -71,7 +71,7 @@ test("a single file keeps its unusual name, and an empty one arrives too", async
 }) => {
   const files = await makeFiles(scratch, { "🐝 मधुमक्खी's “day”.txt": 300, "nothing.txt": 0 });
   for (const route of ["Through a computer", "Directly"] as const) {
-    await phone.sendTo(otherPhone.name, route);
+    phone.sendTo(otherPhone.name, route);
     for (const file of files) {
       const name = file.slice(scratch.length + 1);
       await phone.chooseFiles(file);
@@ -113,7 +113,7 @@ test("2,000 small files arrive, many in one request", async ({
   expect(await contentsOf(saveDir)).toEqual(expected);
   expect(requests).toBeLessThan(20);
 
-  await pc.sendTo(otherPhone.name, "Directly");
+  pc.sendTo(otherPhone.name, "Directly");
   await pc.chooseFolder(folder);
   const zip = await otherPhone.accept("Photos");
   expect(await unzip(zip.path, scratch)).toEqual(expected);
@@ -126,7 +126,7 @@ test("a large file arrives whole both ways", async ({ pc, phone, saveDir, scratc
   await expect(phone.transfer("film.mkv")).toContainText(`Saved on ${COMPUTER}`);
   expect(await contentsOf(saveDir)).toEqual({ "film.mkv": hash });
 
-  await pc.sendTo(phone.name, "Directly");
+  pc.sendTo(phone.name, "Directly");
   await pc.chooseFiles(film);
   const received = phone.transfer("film.mkv").filter({ hasText: "wants to send you" });
   const download = await phone.download(received.getByRole("button", { name: "Accept" }));

@@ -86,7 +86,7 @@ test("who was receiving reads what to do when a file is gone before the page saw
   test.slow();
   const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
   await phone.slowDown(SLOW);
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(film);
   const card = otherPhone.transfer("film.mp4");
   const text = `No longer on its way. If you still need it, ask ${phone.name} to send it again.`;
@@ -109,7 +109,7 @@ test("who was receiving reads what to do when a file is gone before the page saw
   await pc.page.keyboard.press("Escape");
 
   await otherPhone.slowDown(SLOW);
-  await otherPhone.sendTo(COMPUTER, "Save it there");
+  otherPhone.sendTo(COMPUTER);
   await otherPhone.chooseFiles(film);
   const onPc = pc.transfer("film.mp4");
   await expect(onPc).toContainText("On its way…");
@@ -142,7 +142,7 @@ test("nothing is called gone while bumblebee runs with another save folder", asy
 }) => {
   test.slow();
   await phone.slowDown(SLOW);
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
   await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
   const card = otherPhone.transfer("film.mp4");
@@ -158,7 +158,7 @@ test("nothing is called gone while bumblebee runs with another save folder", asy
 
 test("who stops receiving is not told about it", async ({ phone, otherPhone, scratch }) => {
   await phone.slowDown(SLOW);
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(await makeFile(scratch, "film.mp4", PIECES * CHUNK));
   // Otherwise the next part is refused, and the browser reports that.
   await phone.transfer("film.mp4").getByRole("button", { name: "Pause" }).click();
@@ -187,10 +187,10 @@ test("after a reload, choosing the same files sends only the rest", async ({
 
   const card = phone.transfer("film.mp4");
   await expect(card).toContainText("Not finished. Choose the same files again to continue.");
-  await phone.chooseFiles(wrong, "Choose the same files");
+  await phone.chooseAgain(wrong, "Choose the same files");
   await expect(card).toContainText("Those are different files.");
   const atReload = stored();
-  await phone.chooseFiles(film, "Choose the same files");
+  await phone.chooseAgain(film, "Choose the same files");
   // For a moment there are two entries (#42).
   await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
   await expect(card).toHaveCount(1);
@@ -208,7 +208,7 @@ test("after a reload, choosing the same folder sends only the rest", async ({
   await makeFiles(trip, Object.fromEntries(sizes));
   const stored = countStored(phone);
   await phone.slowDown(SLOW);
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFolder(trip);
   const before = await isHalfWay(stored);
   await phone.page.reload();
@@ -217,7 +217,7 @@ test("after a reload, choosing the same folder sends only the rest", async ({
   const card = phone.transfer("Goa trip");
   await expect(card).toContainText("Not finished. Choose the same folder again to continue.");
   const atReload = stored();
-  await phone.chooseFolder(trip, "Choose the same folder");
+  await phone.chooseAgain(trip, "Choose the same folder");
   await expect(card.filter({ hasText: "Sent." })).toBeVisible();
   await expect(card).toHaveCount(1);
   expect(stored() - atReload).toBeLessThanOrEqual(PIECES - before);
@@ -397,7 +397,7 @@ test("files that changed meanwhile are sent as new ones", async ({ phone, saveDi
   await phone.goOnline();
 
   await makeFile(scratch, "film.mp4", CHUNK);
-  await phone.chooseFiles(film, "Choose the same files");
+  await phone.chooseAgain(film, "Choose the same files");
   const card = phone.transfer("film.mp4");
   await expect(card).toContainText("“film.mp4” has changed since.");
   await card.getByRole("button", { name: "Send as new" }).click();
