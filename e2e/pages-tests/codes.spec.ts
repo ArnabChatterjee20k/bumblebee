@@ -581,6 +581,8 @@ test("files dropped while the code shows are the ones that are sent", async ({
 });
 
 test("a tap on Receive never sends files", async ({ phone, laptop, scratch }) => {
+  const browser = laptop.page.context().browser()?.browserType().name();
+  test.skip(browser !== "chromium", "Only Chromium can be told to drop files.");
   const film = await makeFile(scratch, "film.mp4", 100);
   const mine = await makeFile(scratch, "mine.txt", 100);
   await send(phone, film);
