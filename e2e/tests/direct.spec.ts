@@ -219,16 +219,22 @@ test("a film larger than what Chrome says is free can be accepted", async ({
   phone.sendTo(COMPUTER, "Directly");
   await phone.chooseFiles(film);
   const card = pc.transfer("film.mp4");
-  const samples = await pc.page.evaluate(async () => {
-    const all = [];
-    for (let i = 0; i < 20; i++) {
-      const { quota = 0, usage = 0 } = await navigator.storage.estimate();
-      all.push(`${quota}-${usage}=${quota - usage}`);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    return [...new Set(all)];
-  });
-  console.log("SAMPLES", free, pc.page.context().browser()?.version(), samples.join(" "));
+  const profile = await phone.page
+    .context()
+    .browser()
+    ?.browserType()
+    .launchPersistentContext(join(scratch, "profile"));
+  const normal = await profile?.newPage();
+  await normal?.goto(pc.page.url());
+  for (const page of [pc.page, normal]) {
+    if (!page) continue;
+    const session = await page.context().newCDPSession(page);
+    const { origin } = new URL(page.url());
+    const real = await session.send("Storage.getUsageAndQuota", { origin });
+    const said = await page.evaluate(() => navigator.storage.estimate());
+    console.log("SAMPLES", JSON.stringify([said.quota, said.usage, real.quota, real.usage]));
+  }
+  await profile?.close();
   await expect(phone.transfer("film.mp4")).toContainText(/Waiting for .* to accept/);
   await pc.page.waitForTimeout(1000); // it may still be compared
   const said = `Chrome says ${free} bytes are free`;
