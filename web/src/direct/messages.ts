@@ -32,8 +32,11 @@ export interface Accept {
   proof?: string;
 }
 
-const reasons = ["full", "storage", "tries"] as const;
-/** Why a transfer was cancelled: no space left, storage that fails, or too many offers that came to nothing. */
+const reasons = ["full", "storage", "tries", "unclear"] as const;
+/**
+ * Why a transfer was cancelled: no space left, storage that fails, too many offers that came to
+ * nothing, or an offer that can't be right.
+ */
 export type Reason = (typeof reasons)[number];
 
 export interface Cancel {
@@ -71,6 +74,9 @@ export class ProtocolError extends Error {
     super("The other device sent something unexpected. Reload the page on both devices.");
   }
 }
+
+/** Only the offer itself is wrong, so the person who sent it should hear of it. */
+export class OfferError extends ProtocolError {}
 
 function insist(condition: boolean): asserts condition {
   if (!condition) throw new ProtocolError();
@@ -140,7 +146,11 @@ function check(message: Fields): Control {
   const { type } = message;
   switch (type) {
     case "offer":
-      return checkOffer(message);
+      try {
+        return checkOffer(message);
+      } catch {
+        throw new OfferError();
+      }
     case "accept": {
       const { missing, reconnect, proof } = message;
       insist(Array.isArray(missing) && (proof === undefined || isHex(proof, 64)));

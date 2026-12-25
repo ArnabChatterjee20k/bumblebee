@@ -5,6 +5,7 @@ import { CHUNK_SIZE } from "../chunk";
 import { CheckNumber } from "./check-number";
 import { DirectMode } from "./direct";
 import type { DirectTransfer } from "./index";
+import { Introducer, type Introducing } from "./introducer";
 import { withAddress } from "./lane";
 import { randomId } from "./random";
 import { StorageError, Store } from "./store";
@@ -58,11 +59,16 @@ afterEach(() => {
 const eventually = (check: () => void | Promise<void>) =>
   vi.waitFor(check, { timeout: 50_000, interval: 2 });
 
-function start(name: string, store = new Store(`direct${++databases}`)) {
-  const device = new DirectMode(name, store, (content, name) => {
+function start(
+  name: string,
+  store = new Store(`direct${++databases}`),
+  introduce?: ConstructorParameters<typeof DirectMode>[3],
+) {
+  const save = (content: Blob, name: string) => {
     downloads.push({ content, name });
     return () => {};
-  });
+  };
+  const device = new DirectMode(name, store, save, introduce);
   device.start();
   started.push(device);
   const first = (): DirectTransfer => {
@@ -110,6 +116,15 @@ test("devices see each other and send a file", async () => {
   expect(new Set(seen)).toEqual(new Set(["connecting", "waiting", "active", "done"]));
   await tablet.device.dismiss(tablet.first().id);
   expect(tablet.device.state.transfers).toEqual([]);
+});
+
+test("the same files sent twice at once are offered once", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const send = () => phone.device.send(tabletId(), [file("a.txt", 10)]);
+  await Promise.all([send(), send()]);
+  expect(phone.device.state.transfers).toHaveLength(1);
+  await eventually(() => tablet.is("waiting"));
+  expect(tablet.device.state.transfers).toHaveLength(1);
 });
 
 test("starting twice does not make a second peer that never answers", async () => {
@@ -1235,6 +1250,61 @@ test("PINs tried side by side count together", async () => {
   expect(tablet.device.state.transfers).toEqual([]);
 });
 
+/** As Chrome gives a file whose date nobody knows. */
+function undated(path: string, size: number, byte: number) {
+  const one = new File([new Uint8Array(size).fill(byte)], path);
+  Object.defineProperty(one, "lastModified", { get: () => Date.now() });
+  return { path, file: one };
+}
+
+test("files without a date are never mixed with others of the same name and size", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const album = (byte: number) => [
+    undated("Goa/a.db", 1000, byte),
+    undated("Goa/b.db", 6 * CHUNK_SIZE, byte),
+  ];
+  await phone.device.send(tabletId(), album(1));
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(1000));
+  phone.device.cancel(phone.first().id);
+  await eventually(() => tablet.is("cancelled"));
+  await pause(20);
+  await phone.device.send(tabletId(), album(2));
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("done"));
+  const zip = new Uint8Array((await downloads[0]?.content.arrayBuffer()) ?? new ArrayBuffer(0));
+  const long = (byte: number) => Buffer.from(zip).includes(Buffer.alloc(900, byte));
+  expect([downloads.length, long(1), long(2)]).toEqual([1, false, true]);
+});
+
+test.each<[string, string, (text: string) => string]>([
+  ["a path that is not allowed", "Goa/../a", (text) => text],
+  ["a list that doesn't fit its hash", "a", (text) => text.replace('"modified":1', '"modified":2')],
+])("both people hear of an offer with %s", async (_, path, change) => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const send = FakeChannel.prototype.send;
+  vi.spyOn(FakeChannel.prototype, "send").mockImplementation(function (this: FakeChannel, data) {
+    send.call(this, typeof data === "string" ? change(data) : data);
+  });
+  await phone.device.send(tabletId(), [file(path, 5)]);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/^Tablet can’t take these files.*as a zip/);
+  await eventually(() => expect(tablet.device.state.refusedFrom).toBe("Phone"));
+  tablet.device.confirmRefused();
+  // It can't come up again and again.
+  await phone.device.send(tabletId(), [file(`${path}2`, 5)]);
+  await eventually(() => expect(phone.device.state.transfers).toHaveLength(2));
+  await eventually(() => phone.is("failed"));
+  expect(tablet.device.state.refusedFrom).toBe(null);
+  expect(tablet.device.state.transfers).toEqual([]);
+  vi.mocked(FakeChannel.prototype.send).mockRestore();
+
+  await phone.device.send(tabletId(), [file("b", 5)]);
+  await eventually(() => tablet.is("waiting"));
+});
+
 test("offers that vanish unanswered are noticed, and soon no more are taken", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   // Someone in between sees the number first and hangs up when it doesn't suit.
@@ -1407,6 +1477,84 @@ test("devices that cannot reach each other", async () => {
   expect(phone.first().message).toMatch(/use a computer running bumblebee/);
   expect(tablet.device.state.transfers).toEqual([]);
 });
+
+/** A phone that knows of the tablet as without a server. `lose` is what happens when it leaves. */
+async function connectedByHand() {
+  const answers = { after: 0 };
+  let introducer: Introducing | undefined;
+  let lose = () => {};
+  const phone = start("Phone", undefined, (handlers) => {
+    const made = new Introducer(handlers);
+    lose = () => {
+      made.peers = [];
+      handlers.onChange();
+    };
+    introducer = Object.assign(made, {
+      isThere: async (_id: string, patience = 3000) => {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(answers.after, patience)));
+        if (answers.after > patience) lose();
+        return made.peers.length > 0;
+      },
+    });
+    return introducer;
+  });
+  const tablet = start("Tablet");
+  await eventually(() => expect(phone.device.state.peers[0]?.name).toBe("Tablet"));
+  return { phone, tablet, answers, lose: () => lose(), id: phone.device.state.peers[0]?.id ?? "" };
+}
+
+test("a page that is busy for 4 seconds while connecting is not given up", async () => {
+  const { phone, tablet, answers, id } = await connectedByHand();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  FakePeerConnection.reachable = false;
+  await phone.device.send(id, [file("a", 5)]);
+  await vi.advanceTimersByTimeAsync(100);
+  answers.after = 4000;
+  await vi.advanceTimersByTimeAsync(6000);
+  answers.after = 0;
+  FakePeerConnection.reachable = true;
+  for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(1000);
+  await eventually(() => tablet.is("waiting"));
+});
+
+test("a page that stops while connecting is given up before the try is over", async () => {
+  const { phone, answers, id } = await connectedByHand();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  FakePeerConnection.reachable = false;
+  await phone.device.send(id, [file("a", 5)]);
+  await vi.advanceTimersByTimeAsync(100);
+  answers.after = Number.POSITIVE_INFINITY;
+  await vi.advanceTimersByTimeAsync(6700);
+  expect(phone.first()).toMatchObject({ status: "failed", unsent: "silent" });
+});
+
+test.each([false, true])(
+  "no more tries for a device that left, cancelled: %s",
+  async (isCancelled) => {
+    const { phone, tablet, lose, id } = await connectedByHand();
+    // An earlier transfer to it still runs.
+    await phone.device.send(id, [file("big", 4 * CHUNK_SIZE)]);
+    await eventually(() => tablet.is("waiting"));
+    FakePeerConnection.losesAll = true;
+    await tablet.device.accept(tablet.first().id);
+    FakePeerConnection.losesAll = false;
+    await eventually(() => phone.is("active"));
+    FakePeerConnection.losesAll = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    FakePeerConnection.reachable = false;
+    await phone.device.send(id, [file("a", 5)]);
+    await vi.advanceTimersByTimeAsync(100);
+    const second = () => phone.device.state.transfers.find(({ label }) => label === "a");
+    expect(second()?.status).toBe("connecting");
+    if (isCancelled) await phone.device.cancel(second()?.id ?? "");
+    lose();
+    await vi.advanceTimersByTimeAsync(1000);
+    const tries = FakePeerConnection.all.length;
+    if (!isCancelled) expect(second()).toMatchObject({ status: "failed", unsent: "silent" });
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(FakePeerConnection.all).toHaveLength(tries);
+  },
+);
 
 test.each([1, 2, 3])("the offer still arrives when %i signals get lost", async (lost) => {
   const { phone, tablet, tabletId } = await twoDevices();

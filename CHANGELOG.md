@@ -32,7 +32,10 @@
 - Devices connected by codes can send again after one of them was away, for example while a folder was chosen or its screen was off. Before,
   the page still said "To …", tried for 20 seconds, blamed the Wi-Fi, and did the same for every next try. Now it notices within 3 seconds
   that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
+- Files chosen while a new code opens by itself no longer replace the ones that the code was for. The same device gets both.
 - When every device in the list of who gets the files has left, a code shows by itself. Before, the list stayed with rows that did nothing.
+- When the other device gets lost while files are on their way to it, for example because the hotspot was off for a moment, a new code shows
+  at once. Before, the page went on trying for up to 20 seconds.
 - When nobody answers an offer for a while, the sender hears what to do: the other page may be out of sight.
 - When two devices are connected but no files come, the one that waits says so, and what to do.
 - Making a code, or connecting, no longer fails now and then with a technical message of the browser.
@@ -47,7 +50,11 @@
 - When two devices are not connected yet, the page says first that there is still time, and what to try is above the code, where it is seen.
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
+- When the phone closes the page while files or a folder are chosen, to free memory, the page says so afterwards and offers to choose again.
+  Before, it came back as if nothing had happened.
 - A tab that waits for a code from another tab also finds it when the browser didn't tell it.
+- Files whose date the browser doesn't know can be sent directly. Before, the other device dropped them without a word.
+  When a device can't take what is offered, both now say so. A file that got longer while it was sent is no longer cut off without a word.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
 - When the camera has not read a code for a while, the page says to move closer or back, or to wipe the lens, and offers the details for a problem report.

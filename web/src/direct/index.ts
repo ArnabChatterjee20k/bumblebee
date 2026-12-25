@@ -83,6 +83,8 @@ export interface DirectState {
   transfers: DirectTransfer[];
   /** Something the person should know, whatever they are doing. */
   warning: string | null;
+  /** The name of a device whose offer this page could not take, until the person has read it. */
+  refusedFrom: string | null;
   /** What arrived before the page was reloaded and still takes space in the browser. */
   stored: StoredFiles[];
   /** The browser deleted what was stored here. Says what the person has to set up again. */
@@ -108,6 +110,8 @@ export interface Direct {
   getReceivePin(): Promise<string | null>;
   /** Deletes one of `stored`. */
   deleteStored(id: string): Promise<void>;
+  /** The person has read `refusedFrom`. */
+  confirmRefused(): void;
   /** The person has read `lost`. */
   confirmLost(): void;
   /** A code to type, and a link (for a QR code) that pairs the other device. */

@@ -251,7 +251,7 @@ A page of an earlier version sends no `reconnect` in its offer. Then the receive
 
 A sender that cancels an accepted transfer can't know whether `cancel` arrived. So it looks for the receiver once more, for up to an hour, and after the proofs sends its offer followed by `cancel`. A receiver that knew already answers with `cancel`.
 
-`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), or `"tries"`, see the check number below. A page of an earlier version doesn't send it and ignores it.
+`cancel` from the receiver has `"reason": "full"` when that device has no space left, `"storage"` when its browser can't store anything and doesn't say why (Chrome does this too when the disk is full), `"tries"`, see the check number below, or `"unclear"` when the offer can't be right: `transfer` doesn't fit the files, or a path, size or time is not allowed. Then both pages tell people, the receiver's at most once in 10 minutes. A page of an earlier version doesn't send it and ignores it.
 
 `"full"` can come before the person has answered: when the browser says that the files don't fit in what this page may store, and no folder can be chosen instead, there is nothing to ask. Such an offer counts as one that came to nothing. After an `accept`, `"full"` also has `"needed"` and `"space"`, in bytes, when they are known: the size of the transfer, and how much of it the browser could keep, rounded down to 100 kB. Before an `accept` they are never sent, because how much space a device has is nobody's business. Both are only for showing. An earlier version sends neither and ignores them.
 
@@ -272,6 +272,8 @@ Because the sender's part is fixed before it sees the other one, someone in betw
 - Without a number, both pages say so where it would be. The sender's page does when `accept` comes first, or after 3 seconds.
 
 Sizes in an offer are claims. Showing it needs no memory for them, and a transfer has at most 1,000,000 chunks, about 8 TB, so that the list in `accept` stays small. Neither side starts a bigger one.
+
+For a file without a date Chrome says "now", at every look. So the sender looks at each file only once. When such files are chosen again they count as other ones, and are sent from the beginning, because their content may have changed.
 
 The receiver keeps every verified chunk in IndexedDB. The keys present there are the record of what arrived, so data and progress cannot disagree.
 Only the newest try at a transfer, on any tab, may delete them.

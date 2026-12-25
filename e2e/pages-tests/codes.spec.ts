@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { type Browser, chromium, firefox, type Locator, type Page } from "@playwright/test";
 import type { Device } from "../support/device";
 import {
@@ -892,6 +892,142 @@ test("a camera that reads nothing gets a hint and details, and still works", asy
   await isOffered(phone, laptop, film);
 });
 
+/** As when memory is short: the page hears nothing of its end, but its tab keeps what it stored. */
+async function throwAwayWhileChoosing(phone: Device, button?: string): Promise<void> {
+  await phone.page.evaluate(() => {
+    addEventListener("pagehide", (event) => event.stopImmediatePropagation(), { capture: true });
+  });
+  await phone.openChooser(button);
+  await phone.page.reload();
+}
+
+test("a page that the browser throws away while files are chosen says so", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  const { page } = phone;
+  const film = await makeFile(scratch, "film.mp4", 100);
+  await connect(phone, laptop, film);
+  await throwAwayWhileChoosing(phone, "Choose folder");
+  const told = page.getByRole("alert").filter({ hasText: "Android closed this page" });
+  await expect(told).toContainText("while you were choosing a folder");
+  await expect(told).toContainText("What you chose was not sent.");
+  await expect(told).toContainText("The connection to Laptop ended too.");
+  // It is said once.
+  await page.reload();
+  await expect(receiveCard(page)).toBeVisible();
+  await expect(told).toHaveCount(0);
+});
+
+test("choosing goes on after the page was thrown away", async ({ phone, scratch }) => {
+  const { page } = phone;
+  await throwAwayWhileChoosing(phone);
+  const told = page.getByRole("alert").filter({ hasText: "Android closed this page" });
+  await expect(told).not.toContainText("connection");
+  const again = await phone.openChooser("Choose the files again");
+  await again.setFiles(await makeFile(scratch, "film.mp4", 100));
+  await expect(page.getByRole("heading", { name: FIRST })).toBeVisible();
+  await expect(told).toHaveCount(0);
+});
+
+test("a reload, a closed window and a choice are no reason to say that", async ({
+  phone,
+  scratch,
+}) => {
+  const { page } = phone;
+  const told = page.getByText("closed this page");
+  await phone.openChooser();
+  await page.reload();
+  await expect(receiveCard(page)).toBeVisible();
+  await expect(told).toHaveCount(0);
+
+  const noted = () => page.evaluate(() => sessionStorage.getItem("bumblebee.choosing"));
+  await phone.openChooser();
+  expect(await noted()).not.toBeNull();
+  await page.locator("input[type=file]").first().dispatchEvent("cancel");
+  expect(await noted()).toBeNull();
+  await send(phone, await makeFile(scratch, "film.mp4", 100));
+  expect(await noted()).toBeNull();
+});
+
+/** Runs in the page: what Chrome does when nobody knows when a file was changed. */
+const withoutDates = () =>
+  void Object.defineProperty(File.prototype, "lastModified", { get: () => Date.now() });
+
+test("a file without a date is never mixed with another of the same name and size", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  await phone.page.context().addInitScript(withoutDates);
+  await phone.page.reload();
+  const backup = await makeFile(scratch, "backup.db", 8 * CHUNK);
+  await phone.stallDirectAfter(3.5 * CHUNK);
+  await connect(phone, laptop, backup);
+  const card = laptop.transfer("backup.db");
+  await card.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect.poll(() => laptop.progress("backup.db")).toBe(37);
+
+  await phone.page.reload();
+  await makeFile(scratch, "backup.db", 8 * CHUNK);
+  await send(phone, backup);
+  await openInWindow(laptop, phone);
+  await finishWith(phone, laptop.page);
+  const accept = card.getByRole("button", { name: "Accept", exact: true });
+  const { path } = await laptop.download(accept);
+  expect(await hashFile(path)).toBe(await hashFile(backup));
+});
+
+test("a folder whose files have no date arrives", async ({ phone, laptop, scratch }) => {
+  const { page } = phone;
+  await page.evaluate(withoutDates);
+  const album = join(scratch, "Goa trip");
+  await makeFiles(album, { "beach.jpg": 300_000, "day 1/boat.jpg": 200_000 });
+  await (await phone.openChooser("Choose folder")).setFiles(album);
+  await page.locator(".code-link").waitFor({ state: "attached" });
+  await openCode(phone, laptop);
+  await phone.page.goto(await codeLink(laptop.page));
+  await expect(laptop.transfer("Goa trip")).toContainText("wants to send you");
+  const saved = await laptop.accept("Goa trip");
+  expect(await unzip(saved.path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(album)));
+});
+
+/** Runs in the page: what it offers from now on doesn't fit together. */
+function offerNonsense(): void {
+  const { stringify } = JSON;
+  JSON.stringify = (value, ...others: []) =>
+    stringify(value, ...others)?.replace(/"modified":\d+/, '"modified":7');
+}
+
+test("nobody is told to reload while files arrive", async ({ phone, laptop, scratch }) => {
+  await phone.stallDirectAfter(3.5 * CHUNK);
+  await connect(phone, laptop, await makeFile(scratch, "film.mp4", 8 * CHUNK));
+  await laptop.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect.poll(() => laptop.progress("film.mp4")).toBe(37);
+  await phone.page.evaluate(offerNonsense);
+  await (await phone.openChooser()).setFiles(await makeFile(scratch, "song.mp3", 100));
+  const told = laptop.page.getByRole("alert").filter({ hasText: "tried to send something" });
+  await expect(told).toContainText("Ask for the files as a zip.");
+  await expect(told).not.toContainText("reload");
+});
+
+test("both people hear of an offer that can't be right", async ({ phone, laptop, scratch }) => {
+  await phone.page.evaluate(offerNonsense);
+  await send(phone, await makeFile(scratch, "film.mp4", 100));
+  await openCode(phone, laptop);
+  await phone.page.goto(await codeLink(laptop.page));
+  await expect(phone.transfer("film.mp4")).toContainText("Laptop can’t take these files");
+  // Where the person looks: this window waits for the files.
+  const told = laptop.page.getByRole("dialog").getByRole("alert");
+  await expect(told).toContainText(
+    "Riya’s phone tried to send something that this page can’t take. Ask for the files as a zip.",
+  );
+  await expect(told.locator(".untrusted")).toHaveText("Riya’s phone");
+  await told.getByRole("button", { name: "Got it" }).click();
+  await expect(laptop.page.getByText("tried to send something")).toHaveCount(0);
+});
+
 test("the hint at the camera waits for the picture, and moves nothing", async ({ phone }) => {
   const { page } = phone;
   await page.clock.install();
@@ -1145,6 +1281,44 @@ test.describe("files, then a folder, then files again", () => {
     goOn();
     await connectAgain(laptop, phone, album);
     await arrives(laptop, phone, "Album");
+  });
+
+  test("while the receiver is stopped and the person chooses more", async ({
+    phone,
+    laptop,
+    scratch,
+  }) => {
+    test.slow();
+    const { one, album, three } = await make(scratch);
+    await connect(laptop, phone, one);
+    await arrives(laptop, phone, "one.jpg");
+    const goOn = await stopPage(phone);
+    await (await laptop.openChooser("Choose folder")).setFiles(album);
+    const chooser = await laptop.openChooser();
+    // The code opens behind the file picker.
+    await expect(laptop.page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 6000 });
+    await chooser.setFiles(three);
+    goOn();
+    await connectAgain(laptop, phone, three);
+    await arrives(laptop, phone, "three.jpg");
+    await arrives(laptop, phone, "Album");
+  });
+
+  test("the same folder chosen again is offered once", async ({ phone, laptop, scratch }) => {
+    test.slow();
+    const { one, album } = await make(scratch);
+    await connect(laptop, phone, one);
+    await arrives(laptop, phone, "one.jpg");
+    const goOn = await stopPage(phone);
+    await (await laptop.openChooser("Choose folder")).setFiles(album);
+    const chooser = await laptop.openChooser("Choose folder");
+    await expect(laptop.page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 6000 });
+    await chooser.setFiles(album);
+    goOn();
+    await connectAgain(laptop, phone, album);
+    await arrives(laptop, phone, "Album");
+    await expect(phone.transfer("Album")).toHaveCount(1);
+    await expect(laptop.transfer("Album")).toHaveCount(1);
   });
 
   test("never to another device that only has the same name", async ({

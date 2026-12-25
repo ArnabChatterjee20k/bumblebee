@@ -6,6 +6,7 @@ import type { OutgoingFile } from "./direct";
 import { isBrowserError, isError } from "./direct/errors";
 import { canChooseFolder, filesFromInput } from "./files";
 import { Icon } from "./icons";
+import { beginChoosing, endChoosing } from "./interrupted-choice";
 import { useSettling } from "./settling";
 
 export function errorText(error: unknown): string {
@@ -94,6 +95,7 @@ export function ChooseButton(props: {
     return <p class="note">This browser can’t send whole folders. Choose files instead.</p>;
   }
   const chosen = () => {
+    endChoosing();
     if (!input.current) return;
     const files = filesFromInput(input.current);
     // Choosing the same files again must count as a new choice.
@@ -113,6 +115,7 @@ export function ChooseButton(props: {
         aria-describedby={props.describedBy}
         onClick={() => {
           namedThen.current = props.to;
+          beginChoosing(props.folder ?? false);
           input.current?.click();
         }}
       >
@@ -126,6 +129,7 @@ export function ChooseButton(props: {
         multiple
         {...(props.folder && { webkitdirectory: true })}
         onChange={chosen}
+        onCancel={endChoosing}
       />
     </>
   );
