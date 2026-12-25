@@ -53,6 +53,7 @@ export class Connection implements Link {
   onClose: Link["onClose"] = () => {};
 
   private readonly lanes: Lane[] = [];
+  private readonly note: (event: string) => void;
   private readonly control: RTCDataChannel;
   private readonly data: DataLane[] = [];
   private otherConfirms = false;
@@ -92,10 +93,10 @@ export class Connection implements Link {
       channel.onbufferedamountlow = () => this.wakeIfRoom();
       this.data.push(data);
     }
-    const note = logTry("For files", first.rtc);
+    this.note = logTry("For files", first.rtc);
     this.opened = this.open();
     this.opened.catch(() => {
-      note("gave up");
+      this.note("gave up");
       this.drop();
     });
   }
@@ -103,7 +104,8 @@ export class Connection implements Link {
   async offer(): Promise<void> {
     try {
       for (const lane of this.lanes) await lane.offer();
-    } catch {
+    } catch (error) {
+      this.note((error as Error).name); // its text could hold an address
       this.drop();
       throw new Error(NOT_STARTED);
     }

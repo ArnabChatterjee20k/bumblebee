@@ -60,6 +60,8 @@ export function Connect(props: {
   };
   const [step, setStep] = useState<Step>(first);
   const [problem, setProblem] = useState<string | null>(null);
+  /** The camera reads nothing. */
+  const [isSlow, setSlow] = useState(false);
   const link = useRef<HandLink | null>(null);
   /** This device showed a first code, and then read the one of the other. Theirs may have too. */
   const own = useRef<{ link: HandLink; code: string } | null>(null);
@@ -76,6 +78,7 @@ export function Connect(props: {
     const number = ++tries.current;
     closeAll();
     setProblem(null);
+    setSlow(false);
     setStep(next);
     return () => tries.current === number;
   };
@@ -231,6 +234,8 @@ export function Connect(props: {
             text="Open this link in its browser and tap Receive. You can send it to yourself, for example by email."
             code={step.code}
           />
+          {/* Back from the camera, which read nothing. */}
+          {isSlow && <ConnectionDetails />}
         </>
       )}
       {step.at === "scan" && (
@@ -247,12 +252,22 @@ export function Connect(props: {
                 : "Tap “Connect again” there. Then it shows a code."}
             </p>
           )}
-          <Scanner
-            onText={(text) => {
-              take(text).catch((error) => setProblem(errorText(error)));
-            }}
-            onProblem={() => setHasNoCamera(true)}
-          />
+          <div class="viewfinder">
+            <Scanner
+              onText={(text) => {
+                setSlow(false);
+                take(text).catch((error) => setProblem(errorText(error)));
+              }}
+              onProblem={() => setHasNoCamera(true)}
+              onSlow={() => setSlow(true)}
+            />
+            {/* Always there, because screen readers only tell what changes in it. */}
+            <p role="status">
+              {isSlow && !hasNoCamera && !problem
+                ? "No code read yet. Move back a little, or wipe the lens."
+                : null}
+            </p>
+          </div>
           <p class="error" role="alert">
             {problem}
           </p>
@@ -291,24 +306,27 @@ export function Connect(props: {
               onSubmit={take}
             />
           </details>
+          {isSlow && <ConnectionDetails />}
         </>
       )}
       {step.at === "second" && (
         <>
           <StepTitle>Now show this to the other device</StepTitle>
-          <p>Hold it in front of its camera. If that is not on, tap “{NEXT}” there.</p>
-          <CodeImage code={step.code} />
           <p role="status">
             {step.late
-              ? "Not connected yet. If the other device has not scanned this code, take your time: it still works."
-              : "Waiting for the other device…"}
+              ? "Not connected yet. Take your time: this code still works."
+              : `Hold it in front of its camera. If that is not on, tap “${NEXT}” there.`}
           </p>
+          {/* Above the code, because on a small phone nothing below it is seen. */}
           {step.late && (
-            <p class="error" role="alert">
-              If it has: {step.late} Then start again there with a new code.
-            </p>
+            <details class="not-yet">
+              <summary>Scanned, but nothing happens?</summary>
+              <p>{step.late} Then start again there with a new code.</p>
+              <ConnectionHints problem={step.late} />
+            </details>
           )}
-          {step.late && <ConnectionHints problem={step.late} />}
+          <CodeImage code={step.code} />
+          <p>Waiting for the other device…</p>
           {own.current && (
             <>
               <p>Do both show “Now show this to the other device”? Then tap here on one of them:</p>

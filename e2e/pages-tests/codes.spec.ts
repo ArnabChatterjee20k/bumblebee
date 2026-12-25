@@ -467,15 +467,84 @@ test("a first code that was opened twice works with either second code", async (
   await isOffered(phone, newer, film);
 });
 
+test("when the browser fails to start a connection, the page tries again by itself", async ({
+  phone,
+  scratch,
+}) => {
+  const { page } = phone;
+  await page.addInitScript(() => {
+    const { prototype } = RTCPeerConnection;
+    const start = prototype.setLocalDescription;
+    const startOrFail = async function (this: RTCPeerConnection, ...wanted: unknown[]) {
+      const { failures } = sessionStorage; // one for all frames
+      if (failures > 0) {
+        sessionStorage.failures = failures - 1;
+        throw new DOMException("Failed to execute 'setLocalDescription'", "OperationError");
+      }
+      return Reflect.apply(start, this, wanted);
+    };
+    Object.assign(prototype, { setLocalDescription: startOrFail });
+  });
+  await page.reload();
+  const fail = (times: number) =>
+    page.evaluate((times) => {
+      sessionStorage.failures = times;
+    }, times);
+  const code = page.getByRole("img", { name: "QR code" });
+  await fail(1);
+  await send(phone, await makeFile(scratch, "film.mp4", 100));
+  await expect(code).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.failures)).toBe("0");
+
+  await page.getByRole("button", { name: "Close" }).click();
+  await fail(2);
+  await (await phone.openChooser()).setFiles(await makeFile(scratch, "song.mp3", 100));
+  const alert = page.getByRole("dialog").getByRole("alert");
+  await expect(alert).toContainText("The browser could not start the connection.");
+  await expect(alert).not.toContainText("Failed to execute");
+  await page.getByText("Details for a problem report").click();
+  await expect(page.locator(".report")).toContainText("s OperationError, ");
+  await expect(page.locator(".report")).not.toContainText("Failed to execute");
+  await page.getByRole("button", { name: "Start again with a new code" }).click();
+  await expect(code).toBeVisible();
+});
+
 test("a person may take a minute to scan the second code", async ({ phone, laptop, scratch }) => {
   test.slow();
   const film = await makeFile(scratch, "film.mp4", 100);
   await send(phone, film);
   await openCode(phone, laptop);
-  await phone.page.waitForTimeout(60_000);
-  await expect(laptop.page.getByText("it still works")).toBeVisible();
+  const { page } = laptop;
+  await page.setViewportSize({ width: 360, height: 560 });
+  // Whoever has the details open keeps them, with what is selected in them.
+  await page.getByText("Details for a problem report").click();
+  const report = page.locator(".report");
+  await expect(report).toContainText("made its code");
+  await report.evaluate((element) => getSelection()?.selectAllChildren(element));
+  const selected = () => page.evaluate(() => getSelection()?.toString().trim());
+  const text = await selected();
+  expect(text).toContain("made its code");
+  const calm = page.getByText("Take your time: this code still works.");
+  await expect(calm).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("dialog").getByRole("alert")).toHaveCount(0);
+  await expect(report).toBeVisible();
+  expect(await selected()).toBe(text);
+
+  // On a small phone too, all that matters is seen together.
+  await page.getByRole("dialog").evaluate((dialog) => {
+    for (const element of [dialog, ...dialog.querySelectorAll("*")]) element.scrollTop = 0;
+  });
+  const more = page.getByText("Scanned, but nothing happens?");
+  const code = page.getByRole("img", { name: "QR code" });
+  for (const seen of [calm, more, code]) await expect(seen).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 740, height: 330 });
+  expect((await code.boundingBox())?.width).toBeGreaterThanOrEqual(200);
+  await page.setViewportSize({ width: 360, height: 560 });
+  await more.click();
+  await expect(page.getByText("The devices could not reach each other")).toBeInViewport();
   // Nothing is wrong yet: the phone already answers, it only doesn't know this code.
-  await expect(laptop.page.getByText("Nearby devices")).toHaveCount(0);
+  await expect(page.getByText("Nearby devices")).toHaveCount(0);
+  await page.waitForTimeout(15_000);
   await phone.page.goto(await codeLink(laptop.page));
   await isOffered(phone, laptop, film);
 });
@@ -739,6 +808,86 @@ test("two people who both tapped Send and scan each other get on", async ({
   await look(phone, laptop);
   await expect(laptop.transfer("from-phone.txt")).toContainText("wants to send you");
   await expect(phone.transfer("from-laptop.txt")).toContainText("wants to send you");
+});
+
+test("a camera that reads nothing gets a hint and details, and still works", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  test.slow();
+  const { page } = phone;
+  await page.setViewportSize({ width: 360, height: 560 });
+  const film = await makeFile(scratch, "film.mp4", 100);
+  await send(phone, film);
+  await openCode(phone, laptop);
+  const next = page.getByRole("button", { name: NEXT });
+  const camera = page.getByLabel("What the camera sees");
+  await expect(camera.or(next)).toBeVisible();
+  if (await next.isVisible()) await next.click();
+  await expect(camera).toBeVisible();
+  const hint = page.getByText("No code read yet");
+  const details = page.getByText("Details for a problem report");
+  await expect(hint).toHaveCount(0);
+  await expect(details).toHaveCount(0);
+  await expect(hint).toBeInViewport({ ratio: 1, timeout: 30_000 });
+  await expect(camera).toBeInViewport({ ratio: 1 });
+  await details.click();
+  await expect(page.locator(".report")).toContainText("made its code");
+
+  await page.getByRole("button", { name: "Back to my code" }).click();
+  await expect(details).toBeVisible();
+  await next.click();
+  await expect(camera).toBeVisible();
+  await look(phone, laptop);
+  await isOffered(phone, laptop, film);
+});
+
+test("the hint at the camera waits for the picture, and moves nothing", async ({ phone }) => {
+  const { page } = phone;
+  await page.clock.install();
+  await page.evaluate(() => {
+    const { mediaDevices } = navigator;
+    const ask = mediaDevices.getUserMedia.bind(mediaDevices);
+    mediaDevices.getUserMedia = async (wanted) => {
+      await new Promise<void>((allow) => Object.assign(window, { allow }));
+      return ask(wanted);
+    };
+  });
+  const hint = page.getByText("No code read yet");
+  const status = page.locator(".viewfinder").getByRole("status");
+  const places = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("dialog :is(h2, h3, video, button, summary)")].map(
+        (element) => [element.textContent, element.getBoundingClientRect().top],
+      ),
+    );
+  for (const [width, height] of [
+    [360, 560],
+    [412, 780],
+    [740, 330],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.getByRole("button", { name: "Receive", exact: true }).click();
+    await page.waitForFunction(() => "allow" in window);
+    await page.clock.fastForward(30_000);
+    await expect(hint).toHaveCount(0);
+    await page.evaluate(() => {
+      const { allow } = window as unknown as { allow: () => void };
+      Reflect.deleteProperty(window, "allow");
+      allow();
+    });
+    await page.waitForFunction(() => (document.querySelector("video")?.videoWidth ?? 0) > 0);
+    await expect(status).toBeEmpty();
+    await expect(status).toBeAttached();
+    const before = await places();
+    await page.clock.fastForward(21_000);
+    await expect(status).toContainText("No code read yet");
+    // The details come after everything else.
+    expect((await places()).slice(0, before.length)).toEqual(before);
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect(status).toHaveCount(0);
+  }
 });
 
 test("without a camera the other way is there at once", async ({ phone, laptop }) => {

@@ -178,7 +178,7 @@ test("without the camera both hear why it can't work", async ({ serve, newDevice
   const why = "Allow the camera for this page";
   await expect(host.page.getByRole("dialog")).toContainText(why, { timeout: 30_000 });
   await expect(guest.page.getByRole("dialog")).toContainText(why, { timeout: 60_000 });
-  await expect(guest.page.getByText("it still works")).toBeVisible();
+  await expect(guest.page.getByText("this code still works")).toBeVisible();
   // That is the reason, so nothing else is suggested.
   for (const { page } of [host, guest])
     await expect(page.getByText("Nearby devices")).toHaveCount(0);
@@ -227,8 +227,9 @@ test("phones that hear nothing of each other learn what to check", async ({
   );
   const again = host.page.getByRole("button", { name: "Start again with a new code" });
   await expect(again).toBeInViewport({ ratio: 1 });
+  await guest.page.getByText("Scanned, but nothing happens?").click({ timeout: 60_000 });
   const blocked = "The browser blocks this page";
-  await expect(guest.page.getByText(blocked)).toBeVisible({ timeout: 60_000 });
+  await expect(guest.page.getByText(blocked)).toBeVisible();
   await expect(host.page.getByText(blocked)).toHaveCount(0);
   // Playwright's phone has an Android from before that permission.
   await expect(guest.page.getByText("Nearby devices")).toHaveCount(0);
