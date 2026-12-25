@@ -54,6 +54,19 @@ test("a waiting tab that was asleep takes the code when the person comes back to
   expect(kept.size).toBe(0);
 });
 
+test("a waiting tab finds a code that it did not hear of, until it stops waiting", () => {
+  const onCode = vi.fn();
+  const stop = awaitHandedOver(() => true, onCode);
+  const leave = (code: string) => kept.set("bumblebee.code", `${Date.now()} ${code}`);
+  leave("abc");
+  vi.advanceTimersByTime(1000);
+  expect(onCode).toHaveBeenCalledExactlyOnceWith("abc");
+  stop();
+  leave("def");
+  vi.advanceTimersByTime(5000);
+  expect(onCode).toHaveBeenCalledOnce();
+});
+
 test("a code that nobody takes is deleted after a short time", () => {
   const onTaken = vi.fn();
   handOver("abc", onTaken);

@@ -25,6 +25,7 @@
 - When two devices can't connect, both say so and what to try. Before, the second one went on waiting for ever.
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
+- A tab that waits for a code from another tab also finds it when the browser didn't tell it.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
 - **Forget** also stops what the device is downloading. Before, a running download went on to its end.
