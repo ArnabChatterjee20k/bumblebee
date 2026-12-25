@@ -149,8 +149,16 @@ test("rounds on two phones", async ({ scratch }) => {
         if (has("Images") && has("Downloads") && (await tap("Downloads"))) continue;
         if (await tap("Show roots")) continue;
       } else {
-        if (await tap("Use this folder")) continue;
-        if (await tap(folder)) continue;
+        if (isPicked && (await tap("Use this folder"))) continue;
+        if (!isPicked && (await tap(folder))) {
+          isPicked = true;
+          continue;
+        }
+        if (isPicked) {
+          say("in the folder", items.map((i) => i.text || i.about).filter(Boolean).join(" | ").slice(0, 300));
+          await wait(1000);
+          continue;
+        }
         if (await tap("Pictures")) continue;
       }
       say(`${name} on screen`, items.map((i) => i.text || i.about).filter(Boolean).join(" | ").slice(0, 400));
@@ -159,7 +167,7 @@ test("rounds on two phones", async ({ scratch }) => {
     say(`${name} picked`, `${what}: ${count} files after ${Math.round((Date.now() - start) / 1000)} s, taps ${taps.slice(0, 12).join(", ")}`);
     if (count < 0) {
       say("screen", (await phone.readScreen()).replace(/\n/g, " | ").slice(0, 600));
-      for (let i = 0; i < 4; i++) await phone.shell("input keyevent KEYCODE_BACK").then(() => wait(500));
+      for (let i = 0; i < 3; i++) await phone.shell("input keyevent KEYCODE_BACK").then(() => wait(500));
       await phone.shell("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.android.chrome");
     }
     if (count < 0) throw new Error("nothing was picked");
