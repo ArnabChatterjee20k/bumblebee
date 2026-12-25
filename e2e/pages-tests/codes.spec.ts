@@ -878,7 +878,7 @@ test("the hint at the camera waits for the picture, and moves nothing", async ({
     const before = await places();
     await page.clock.fastForward(21_000);
     await expect(status).toHaveText(
-      "No code read yet. Get it big and sharp, or wipe the lens.", // right from too near and too far
+      "No code read yet. Move closer or back, or wipe the lens.", // right from too near and too far
     );
     const heightOf = async (part: Locator) => (await part.boundingBox())?.height ?? 0;
     const picture = page.getByLabel("What the camera sees");

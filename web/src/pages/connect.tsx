@@ -264,7 +264,7 @@ export function Connect(props: {
                 know whether the code is too far away or too near. */}
             <p role="status">
               {isSlow && !hasNoCamera && !problem
-                ? "No code read yet. Get it big and sharp, or wipe the lens."
+                ? "No code read yet. Move closer or back, or wipe the lens."
                 : null}
             </p>
           </div>
