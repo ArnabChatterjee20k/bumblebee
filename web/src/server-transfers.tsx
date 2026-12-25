@@ -250,6 +250,8 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
   const [changed, setChanged] = useState<OutgoingFile[] | null>(null);
   // After a failure it asks again with each new state from the computer.
   useEffect(() => {
+    if (stored) return;
+    let isNewest = true;
     getFiles(transfer.id).then(
       (files) => {
         setStored(files);
@@ -257,10 +259,15 @@ function UnfinishedCard({ transfer, session, state }: CardProps) {
         setProblem(null);
       },
       (error) => {
+        // The newer one says how it is now.
+        if (!isNewest) return;
         setFailed(true);
         setProblem(errorText(error));
       },
     );
+    return () => {
+      isNewest = false;
+    };
   }, [transfer.id, failed && state]);
   const chosenAs = howChosen(stored ?? []);
   const isFolder = chosenAs === "folder";
