@@ -77,18 +77,57 @@ export function forgetOldCode(): void {
   if (left !== null && !isRecent(left)) forget();
 }
 
-/** Calls back with codes from other tabs that this one is waiting for. */
+/** Calls back with a second code from another tab that this one is waiting for. */
 export function awaitHandedOver(
   expects: (code: string) => boolean,
   onCode: (code: string) => void,
 ): () => void {
-  const look = () => {
+  return keepLooking(() => {
     forgetOldCode();
     const code = read()?.split(" ")[1];
     if (code === undefined || !expects(code)) return;
     forget();
     onCode(code);
-  };
+  });
+}
+
+/** Which first code was used, by the time when it was left. */
+const USED = "bumblebee.code-used";
+/** The person has seen the question for it. */
+let asked: string | undefined;
+
+/**
+ * Calls back with first codes that another tab left. Every tab with a transfer gets them, because
+ * only the person knows which one is meant. `left` is what `claimFirstCode` wants to know.
+ */
+export function awaitFirstCode(onCode: (code: string, left: string) => void): () => void {
+  return keepLooking(() => {
+    forgetOldCode();
+    const [left, code] = read()?.split(" ") ?? [];
+    if (!left || !code || left === asked || isAnswer(code)) return;
+    asked = left;
+    onCode(code, left);
+  });
+}
+
+/** Tells all tabs that this one connects with the code. Without `left`, with the newest one. */
+export function claimFirstCode(left = read()?.split(" ")[0]): void {
+  if (!left) return;
+  try {
+    localStorage.setItem(USED, left);
+  } catch {
+    return; // then no other tab has it either
+  }
+  if (read()?.startsWith(`${left} `)) forget();
+}
+
+export function awaitFirstCodeUsed(left: string, onUsed: () => void): () => void {
+  return keepLooking(() => {
+    if (localStorage.getItem(USED) === left) onUsed();
+  });
+}
+
+function keepLooking(look: () => void): () => void {
   addEventListener("storage", look);
   document.addEventListener("visibilitychange", look);
   // It may miss the change, or hear of it before it can read the new value.
