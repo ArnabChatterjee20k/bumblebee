@@ -5,6 +5,8 @@
 ### New
 
 - You can try direct transfers without installing anything: <https://arnabchatterjee20k.github.io/bumblebee/>. Two devices connect with two QR codes.
+- When two devices don't connect, "Details for a problem report" shows on both how far each try got, to copy or photograph. It has no names, codes
+  or whole addresses, and is sent to nobody.
 
 ### Changed
 
@@ -23,9 +25,11 @@
   use the camera, behind a name that other devices can't look up on every network. When neither device could use the name of the other, they did
   not connect. Now the page asks for the camera before it makes a code, and one device that allows it is enough. The same happens with a
   bumblebee server on the internet when a first try fails.
+- After two devices are connected again with the camera app, nothing stays in front of the transfer that goes on.
 - When two devices can't connect, both say so and what to try. Before, the second one went on waiting for ever.
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
+- A tab that waits for a code from another tab also finds it when the browser didn't tell it.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
 - **Forget** also stops what the device is downloading. Before, a running download went on to its end.

@@ -1,3 +1,4 @@
+import { logTry } from "../direct/connection-log";
 import { freshConnection } from "../direct/fresh-connection";
 import { NO_ADDRESS, UNREACHABLE, withOwnAddress } from "../direct/own-address";
 import { randomId } from "../direct/random";
@@ -41,6 +42,7 @@ export class HandLink {
   private readonly fingerprints = { offer: "", answer: "" };
   private readonly rtc = freshConnection();
   private readonly channel = this.rtc.createDataChannel("introduce", { negotiated: true, id: 0 });
+  private readonly note = logTry("With codes", this.rtc);
   private isOpen = false;
   private isClosed = false;
   private failOpening: (error: Error) => void = () => {};
@@ -136,6 +138,7 @@ export class HandLink {
   close(): void {
     if (this.isClosed) return;
     this.isClosed = true;
+    if (!this.isOpen) this.note("gave up");
     this.rtc.close();
     this.failOpening(new Error(this.whyUnreachable));
     if (this.isOpen) this.onClose();
@@ -145,6 +148,7 @@ export class HandLink {
     await this.rtc.setRemoteDescription({ type: code.kind, sdp: toSdp(code) });
     this.fingerprints[code.kind] = code.fingerprint.join();
     this.address = openAddress(code);
+    this.note("read the code of the other device");
   }
 
   /** Not every browser can say. */
@@ -166,6 +170,7 @@ export class HandLink {
       }
     }
     this.fingerprints[kind] = described.fingerprint.join();
+    this.note("made its code");
     return writeCode({ kind, id: this.id, ...described });
   }
 

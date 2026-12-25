@@ -418,6 +418,9 @@ test.describe("a cut", () => {
       await expect(tab.getByText("could not start")).toHaveCount(0);
       await connectButton(to.page).click();
       await finishWith(from, to.page);
+      // Nothing is in front of the transfer that goes on.
+      await expect(to.page.getByRole("dialog")).toHaveCount(0);
+      await expect(to.transfer("film.mp4")).toBeInViewport();
       expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
       await expect(from.transfer("film.mp4")).toContainText("Everything arrived");
       await expect(from.page.getByText(`To ${to.name}`, { exact: true })).toBeVisible();
@@ -528,6 +531,30 @@ test("a first code opened in a tab with the window open is asked about there", a
   await receiveButton(laptop.page).click();
   await finishWith(phone, laptop.page);
   await isOffered(phone, laptop, film);
+});
+
+test("a tab finds the code for it also when it didn't hear of it", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", 100);
+  await send(phone, film);
+  await openCode(phone, laptop);
+  await phone.page.evaluate(() => {
+    addEventListener("storage", (event) => event.stopImmediatePropagation(), true);
+    const read = Storage.prototype.getItem;
+    const start = performance.now();
+    Storage.prototype.getItem = function (key) {
+      return this === localStorage && performance.now() - start < 3000
+        ? null
+        : read.call(this, key);
+    };
+  });
+  const tab = await phone.page.context().newPage();
+  await tab.goto(await codeLink(laptop.page));
+  await isOffered(phone, laptop, film);
+  await expect(tab.getByText("Close this tab and go back")).toBeVisible();
 });
 
 /** How many entries of this tab Back would go through. */

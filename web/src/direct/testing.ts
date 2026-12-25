@@ -294,7 +294,14 @@ export class FakePeerConnection {
 
   async addIceCandidate(): Promise<void> {}
 
+  addEventListener(): void {}
+
+  async getStats(): Promise<Map<string, unknown>> {
+    return new Map();
+  }
+
   close(): void {
+    this.connectionState = "closed";
     for (const channel of this.channels) channel.close();
   }
 

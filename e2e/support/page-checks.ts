@@ -9,6 +9,8 @@ declare global {
     /** From this many bytes on, direct connections stand still. */
     directLimit: number;
     letDirectGoOn: () => void;
+    /** Whether the page named who gets the files when the person began to choose them. */
+    wasNamed: boolean | undefined;
   }
 }
 
