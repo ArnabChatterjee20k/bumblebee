@@ -483,6 +483,8 @@ test("files chosen for one device never go to another that came meanwhile", asyn
   scratch,
 }) => {
   await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
+  await laptop.accept("one.txt");
+  await expect(phone.transfer("one.txt")).toContainText("Everything arrived");
   const chooser = await phone.openChooser();
   await laptop.page.reload(); // nothing shows that it is the same one afterwards
   await expect(phone.page.getByText("Tap Send or Receive to connect.")).toBeVisible();
