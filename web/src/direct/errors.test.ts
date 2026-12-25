@@ -13,10 +13,10 @@ test("what the browser says itself becomes a plain sentence, whichever frame it 
   const text = "The browser could not do this. Try again.";
   const technical = "Failed to execute 'setLocalDescription' on 'RTCPeerConnection'";
   expect(errorText(new DOMException(technical, "OperationError"))).toBe(text);
-  const other = runInNewContext(
-    "({ name: 'OperationError', message: 'x', [Symbol.toStringTag]: 'DOMException' })",
-  );
-  expect(errorText(other)).toBe(text);
+  for (const kind of ["DOMException", "QuotaExceededError", "RTCError"]) {
+    const other = runInNewContext("({ message: 'x', [Symbol.toStringTag]: kind })", { kind });
+    expect(errorText(other)).toBe(text);
+  }
 });
 
 test("other things that are thrown have no message for people", () => {

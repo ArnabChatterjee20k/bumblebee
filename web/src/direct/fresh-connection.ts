@@ -4,8 +4,8 @@
  * a hotspot that was turned on later. For an empty frame it looks again.
  */
 export function freshConnection(): RTCPeerConnection {
-  // Only Chrome and its relatives have this. Their name leaves out Android with "Desktop site" on.
-  if (!("connection" in navigator)) return new RTCPeerConnection();
+  // So say all browsers that are made from Chrome. "Desktop site" only changes the user agent.
+  if (navigator.vendor !== "Google Inc.") return new RTCPeerConnection();
   const frame = document.createElement("iframe");
   frame.hidden = true;
   document.body.append(frame);

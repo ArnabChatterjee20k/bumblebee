@@ -13,7 +13,7 @@ test("Chrome connects from a frame of its own, whatever name it gives", () => {
       },
     },
   };
-  vi.stubGlobal("navigator", { connection: {}, userAgent: "X11; Linux x86_64" });
+  vi.stubGlobal("navigator", { vendor: "Google Inc.", userAgent: "X11; Linux x86_64" });
   vi.stubGlobal("document", { createElement: () => frame, body: { append: vi.fn() } });
   const connection = freshConnection();
   expect(connection).toBeInstanceOf(frame.contentWindow.RTCPeerConnection);
@@ -24,7 +24,7 @@ test("Chrome connects from a frame of its own, whatever name it gives", () => {
 });
 
 test("other browsers need no frame", () => {
-  vi.stubGlobal("navigator", { userAgent: "Firefox" });
+  vi.stubGlobal("navigator", { vendor: "", userAgent: "Chrome" });
   vi.stubGlobal("RTCPeerConnection", class {});
   expect(freshConnection()).toBeInstanceOf(RTCPeerConnection);
 });

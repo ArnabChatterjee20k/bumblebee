@@ -39,9 +39,13 @@ interface Fixtures {
   otherPhone: Device;
 }
 
-/** Firefox can't pretend to be a phone, but can have the size of one. */
-const phoneIn = (browser: Browser) =>
-  browser.browserType().name() === "firefox" ? {} : devices["Pixel 7"];
+/** Firefox can't pretend to be a phone, but can have the size of one. It keeps its own name. */
+function deviceIn(browser: Browser, kind: "phone" | "computer") {
+  if (browser.browserType().name() === "firefox") {
+    return { userAgent: devices["Desktop Firefox"].userAgent };
+  }
+  return kind === "phone" ? devices["Pixel 7"] : {};
+}
 
 export const serveArgs = (saveDir: string, port = 0) => [
   ...["--dir", saveDir, "--port", String(port), "--pin", PIN, "--name", COMPUTER],
@@ -102,9 +106,10 @@ export const test = base.extend<Options & Fixtures>({
     const contexts: { close: () => Promise<void> }[] = [];
     await use(async (kind, name) => {
       const browser = await browserOf(name);
-      const context = await browser.newContext(
-        kind === "phone" ? { ...phoneIn(browser), viewport: phoneScreen } : {},
-      );
+      const context = await browser.newContext({
+        ...deviceIn(browser, kind),
+        ...(kind === "phone" && { viewport: phoneScreen }),
+      });
       contexts.push(context);
       const page = await context.newPage();
       await watchPage(page, connectionLossExpected, problems);
