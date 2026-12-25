@@ -160,7 +160,15 @@ export class AndroidPhone {
     await this.device.beforeChoosing();
     await this.device.page.getByRole("button", { name: "Choose files", exact: true }).click();
     // Chrome asks for the camera first, because one could also take a photo now (#152).
-    await this.tap("Don’t allow");
+    // The question slides in, and a tap can come too early.
+    await this.find("Don’t allow");
+    await expect(async () => {
+      const no = (await this.screen()).find(({ text }) => text === "Don’t allow");
+      if (!no) return;
+      await this.shell(`input tap ${no.x} ${no.y}`);
+      await wait(1000);
+      expect(await this.readScreen()).not.toContain("Don’t allow");
+    }).toPass({ timeout: 90_000 });
     const [first = "", ...others] = names;
     // The list of places slides in, and a tap can come too early.
     await expect(async () => {
