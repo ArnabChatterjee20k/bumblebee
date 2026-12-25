@@ -186,7 +186,15 @@ export function Receive(props: CodeProps & { name: string; othersAreHere: boolea
   };
   // Nobody can send from a device that doesn't have this page yet.
   const isCodeFirst = isHost && !props.othersAreHere;
-  const code = <CodeForOther {...props} onUsed={({ name }) => setConnected(name)} />;
+  const code = (
+    <CodeForOther
+      {...props}
+      onUsed={(peer) => {
+        setConnected(peer.name);
+        setShowsCode(false); // it works once
+      }}
+    />
+  );
   return (
     <div class="invite">
       <StepTitle>

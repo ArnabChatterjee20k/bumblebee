@@ -29,7 +29,6 @@ test("a phone sends files and a folder to the computer, twice", async ({
   });
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, TRIP);
-  await expect(phone.page.getByRole("radio", { name: COMPUTER, exact: true })).toBeChecked();
 
   await phone.chooseFiles([movie, note]);
   await expect(phone.transfer("movie.mp4 and 1 more")).toContainText(`Saved on ${COMPUTER}`);
@@ -69,7 +68,7 @@ test("tidying the list of the phone leaves the computer's list alone", async ({
   // Both pages ask the computer anew.
   for (const { page } of [pc, phone]) await page.reload();
   await expect(pc.transfer("note.txt")).toBeVisible();
-  await expect(phone.page.getByRole("heading", { name: "Send to" })).toBeVisible();
+  await expect(phone.page.getByRole("heading", { name: "Send", exact: true })).toBeVisible();
   await expect(phone.transfer("note.txt")).toHaveCount(0);
 
   await pc.transfer("note.txt").getByRole("button", remove).click();
@@ -81,7 +80,7 @@ test("the computer sends one file and a folder to a phone", async ({ pc, phone, 
   const song = await makeFile(scratch, "song.mp3", 5_000_000);
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, TRIP);
-  await pc.sendTo(phone.name, "Through a computer");
+  pc.sendTo(phone.name, "Through a computer");
 
   await pc.chooseFiles(song);
   const download = await phone.download(
@@ -110,7 +109,7 @@ test("the sender reads that everything arrived at the other phone", async ({
 }) => {
   const trip = join(scratch, "Goa trip");
   await makeFiles(trip, { "beach.jpg": 1000, "day 2/boat.mp4": 1000 });
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFolder(trip);
   const sent = phone.transfer("Goa trip");
   await expect(sent).toContainText(`${otherPhone.name} can download it now, or later.`);
@@ -213,13 +212,13 @@ test("a phone sends to another phone, and a third one sees nothing of it", async
   const video = await makeFile(scratch, "video.mp4", 12_000_000);
   const forComputer = await makeFile(scratch, "salary.pdf", 5000);
 
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(video);
   const download = await otherPhone.download(
     otherPhone.transfer("video.mp4").getByRole("link", { name: "Download", exact: true }),
   );
   expect(await hashFile(download.path)).toBe(await hashFile(video));
-  await phone.sendTo(COMPUTER);
+  phone.sendTo(COMPUTER);
   await phone.chooseFiles(forComputer);
   await expect(phone.transfer("salary.pdf")).toContainText("Saved on");
 
@@ -247,7 +246,7 @@ test("an open list of files offers more while they arrive", async ({
 }) => {
   const folder = join(scratch, "trip");
   await makeFiles(folder, { "a.txt": 5, "b.bin": 2 * CHUNK, "c.bin": 8 * CHUNK });
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.slowDown(5_000_000);
   await phone.chooseFolder(folder);
   const card = otherPhone.transfer("trip");

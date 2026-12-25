@@ -36,16 +36,17 @@ for (const megabits of [100, 400]) {
       speeds.push(["bare link, phone to computer", await bareSpeed(one, computer, size)]);
       speeds.push(["bare link, phone to phone", await bareSpeed(one, other, size)]);
 
-      await phone.sendTo(COMPUTER, "Save it there");
+      phone.sendTo(COMPUTER);
       const upload = await phone.openChooser();
       await measure("phone to computer, through the computer", async () => {
         await upload.setFiles(film);
+        await phone.chooseRecipient();
         await expect(phone.transfer(FILM)).toContainText(`Saved on ${COMPUTER}`, {
           timeout: 60_000,
         });
       });
 
-      await pc.sendTo(phone.name, "Through a computer");
+      pc.sendTo(phone.name, "Through a computer");
       await pc.chooseFiles(film);
       const link = phone.transfer(FILM).getByRole("link", { name: "Download", exact: true });
       await expect(link).toBeVisible();
@@ -54,7 +55,7 @@ for (const megabits of [100, 400]) {
       });
       expect(await hashFile(path)).toBe(hash);
 
-      await phone.sendTo(otherPhone.name, "Directly");
+      phone.sendTo(otherPhone.name, "Directly");
       await phone.chooseFiles(film);
       await expect(otherPhone.transfer(FILM)).toContainText("wants to send you");
       await measure("phone to phone, directly", async () => {

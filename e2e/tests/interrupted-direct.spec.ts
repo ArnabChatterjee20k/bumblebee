@@ -18,7 +18,7 @@ const OVERHEAD = 0.01 * SIZE;
 /** Starts a transfer that stands still when a part of it has arrived. */
 async function sendPart(from: Device, to: Device, film: string): Promise<void> {
   await from.stallDirectAfter(ARRIVED + CHUNK / 2);
-  await from.sendTo(to.name, "Directly");
+  from.sendTo(to.name, "Directly");
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
   await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(ARRIVED_PERCENT);
@@ -99,7 +99,7 @@ test("a direct transfer continues when the sender chooses the same file after a 
   await sendPart(phone, otherPhone, film);
   await phone.page.reload();
   await expect(otherPhone.transfer(FILM)).toContainText("they can choose the same files again");
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   const downloading = otherPhone.page.waitForEvent("download", { timeout: 90_000 });
   await phone.chooseFiles(film); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
@@ -117,10 +117,10 @@ test("a sender who reloaded the page is told how to go on", async ({
   await phone.page.reload();
   const sent = phone.transfer(FILM);
   await expect(sent).toContainText("Not finished. Choose the same files again to continue.");
-  await phone.chooseFiles(await makeFile(scratch, "other.mp4", 1000), "Choose the same files");
+  await phone.chooseAgain(await makeFile(scratch, "other.mp4", 1000), "Choose the same files");
   await expect(sent).toContainText("Those are different files.");
   const downloading = otherPhone.page.waitForEvent("download", { timeout: 90_000 });
-  await phone.chooseFiles(film, "Choose the same files"); // no second Accept
+  await phone.chooseAgain(film, "Choose the same files"); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));
   await expect(sent).toHaveCount(1);
   await expect(sent).toContainText("Everything arrived at Ravi’s phone");
@@ -220,9 +220,9 @@ test("a device that comes back while the computer is away can be chosen by hand"
   await maria.page.goBack();
   await maria.isReady();
   await expect(sent).toContainText(
-    "To continue, choose Maria and “Directly” under “Send to”, then choose the same files again.",
+    "To continue, choose the same files again under “Send”, then “Directly” and Maria.",
   );
-  await phone.sendTo("Maria", "Directly");
+  phone.sendTo("Maria", "Directly");
   await phone.chooseFiles(film);
   await maria.accept(FILM);
   await expect(sent).toHaveCount(1);
@@ -257,7 +257,7 @@ test("the copy of a finished download is in the list after a reload", async ({
   otherPhone,
   scratch,
 }) => {
-  await phone.sendTo(otherPhone.name, "Directly");
+  phone.sendTo(otherPhone.name, "Directly");
   await phone.chooseFiles(await makeFile(scratch, "note.txt", 2000));
   await otherPhone.accept("note.txt");
   await expect(phone.transfer("note.txt")).toContainText("Everything arrived at Ravi’s phone");
@@ -289,16 +289,16 @@ test("without a computer that knows the devices, the person says who goes on rec
   const [from, to] = phones as [Device, Device];
   const film = await makeFile(scratch, FILM, SIZE);
   await from.stallDirectAfter(ARRIVED + CHUNK / 2);
-  await from.sendTo(to.name);
+  from.sendTo(to.name);
   await from.chooseFiles(film);
   await to.transfer(FILM).getByRole("button", { name: "Accept" }).click();
   await expect.poll(() => to.progress(FILM), { timeout: 60_000 }).toBe(ARRIVED_PERCENT);
   await from.page.reload();
   const sent = from.transfer(FILM);
   await expect(sent).toContainText(
-    "To continue, choose Ravi’s phone under “Send to”, then choose the same files again.",
+    "To continue, choose the same files again under “Send”, then Ravi’s phone.",
   );
-  await from.sendTo(to.name);
+  from.sendTo(to.name);
   const downloading = to.page.waitForEvent("download", { timeout: 90_000 });
   await from.chooseFiles(film); // no second Accept
   expect(await hashFile(await (await downloading).path())).toBe(await hashFile(film));

@@ -73,7 +73,7 @@ for (const how of ["screen off", "another app"] as const) {
     scratch,
   }) => {
     const film = await makeFile(scratch, "film.mp4", FILM);
-    await pc.sendTo("Anna’s phone", "Through a computer");
+    pc.sendTo("Anna’s phone", "Through a computer");
     await pc.chooseFiles(film);
     const card = android.device.transfer("film.mp4");
     const link = card.getByRole("link", { name: "Download", exact: true });
@@ -104,7 +104,7 @@ for (const how of ["screen off", "another app"] as const) {
     const laptop = await newDevice("computer", "Ravi’s laptop");
     await laptop.pair(server.address, PIN);
     const film = await makeFile(scratch, "film.mp4", FILM);
-    await laptop.sendTo("Anna’s phone", "Directly");
+    laptop.sendTo("Anna’s phone", "Directly");
     await laptop.stallDirectAfter(3.5 * CHUNK);
     await laptop.chooseFiles(film);
     const card = bare.device.transfer("film.mp4");

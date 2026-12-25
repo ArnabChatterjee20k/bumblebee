@@ -947,6 +947,11 @@ code {
   object-fit: cover;
 }
 
+.to-list {
+  width: 100%;
+  margin-top: 12px;
+}
+
 .address {
   overflow-wrap: anywhere;
   font-size: 1.1rem;

@@ -11,7 +11,7 @@ test("a wrong PIN is refused in words, the right one works", async ({ server, ne
   await phone.page.getByLabel("PIN").fill("1111");
   await phone.page.getByRole("button", { name: "Connect" }).click();
   await expect(phone.page.getByRole("alert")).toHaveText(/PIN/);
-  await expect(phone.page.getByRole("heading", { name: "Send to" })).toHaveCount(0);
+  await expect(phone.page.getByRole("button", { name: "Choose files" })).toHaveCount(0);
   await phone.pair(server.address, PIN);
 
   await phone.page.reload();
@@ -60,10 +60,11 @@ test("two devices meet with a code and send without a computer in between", asyn
     await device.closeDialog();
   }
 
-  await laptop.page.getByRole("button", { name: "Add device" }).click();
-  const invitation = laptop.page.getByRole("dialog", { name: "Add device" });
+  await laptop.page.getByRole("button", { name: "Receive" }).click();
+  await laptop.page.getByRole("button", { name: "Show a code for the other device" }).click();
+  const invitation = laptop.page.getByRole("dialog", { name: "Receive" });
   const code = invitation.getByText(/^\d{3} \d{3}$/);
-  await phone.page.getByRole("button", { name: "Add device" }).click();
+  await phone.page.getByRole("button", { name: "Receive" }).click();
   const answer = phone.page.getByLabel("Code from the other device");
   await answer.fill("000 000");
   await phone.page.getByRole("button", { name: "Connect" }).click();
@@ -71,12 +72,10 @@ test("two devices meet with a code and send without a computer in between", asyn
   await answer.fill(await code.innerText());
   await phone.page.getByRole("button", { name: "Connect" }).click();
   // Both are told, and nobody can try the used code again.
-  await expect(phone.page.getByText("Connected to Ravi’s laptop.")).toBeVisible();
+  await expect(phone.page.getByText("Connected. The files show up here.")).toBeVisible();
   await expect(laptop.page.getByText("Connected to Anna’s phone.")).toBeVisible();
   await expect(code).toHaveCount(0);
   await expect(invitation.getByRole("img")).toHaveCount(0);
-  await invitation.getByRole("button", { name: "Connect another device" }).click();
-  await expect(code).toBeVisible();
   await phone.closeDialog();
   await laptop.closeDialog();
 
@@ -92,7 +91,7 @@ test("two devices meet with a code and send without a computer in between", asyn
   }
 
   const photo = await makeFile(scratch, "photo.jpg", 3_000_000);
-  await phone.sendTo(laptop.name);
+  phone.sendTo(laptop.name);
   await phone.chooseFiles(photo);
   const download = await laptop.accept("photo.jpg");
   expect(await hashFile(download.path)).toBe(await hashFile(photo));
@@ -149,7 +148,7 @@ test("who connected without a PIN enters it once when there is one", async ({
   scratch,
   newDevice,
 }) => {
-  const args = ["--dir", saveDir, "--port", "0", "--no-qr", "--no-discovery"];
+  const args = ["--dir", saveDir, "--port", "0", "--name", COMPUTER, "--no-qr", "--no-discovery"];
   const open = await start("serve", ...args, "--no-pin");
   const phone = await newDevice("phone", "Anna’s phone");
   await phone.page.goto(open.address);
@@ -221,19 +220,21 @@ test("no address is offered that only works on this computer", async ({
 }) => {
   const browser = await newDevice("computer", "Second browser");
   await browser.pair(`http://localhost:${server.port}`, PIN);
-  await browser.page.getByRole("button", { name: "Add device" }).click();
-  const dialog = browser.page.getByRole("dialog", { name: "Add device" });
+  await browser.page.getByRole("button", { name: "Receive" }).click();
+  const dialog = browser.page.getByRole("dialog", { name: "Receive" });
+  await dialog.getByRole("button", { name: "Show a code for the other device" }).click();
   await expect(dialog).toContainText("Look at the window where bumblebee runs");
   await expect(dialog.getByRole("img")).toHaveCount(0);
   await expect(dialog).not.toContainText("localhost");
 
   // The owner's page knows a good one.
-  await pc.page.getByRole("button", { name: "Add device" }).click();
+  await pc.page.getByRole("button", { name: "Receive" }).click();
+  await pc.page.getByRole("button", { name: "Show a code for the other device" }).click();
   await expect(pc.page.getByRole("dialog").getByRole("img")).toBeVisible();
 });
 
 test("another save folder disconnects nobody", async ({ start, saveDir, scratch, newDevice }) => {
-  const options = ["--no-qr", "--no-discovery"];
+  const options = ["--name", COMPUTER, "--no-qr", "--no-discovery"];
   const before = await start("serve", "--dir", saveDir, "--port", "0", ...options);
   const phone = await newDevice("phone", "Anna’s phone");
   await phone.page.goto(before.joinLink);
@@ -265,16 +266,18 @@ test("a PIN may have letters", async ({ start, saveDir, newDevice }) => {
 test("a known device that comes back does not take the code off the screen", async ({
   start,
   newDevice,
+  scratch,
 }) => {
   const { address } = await start("introduce", "--port", "0");
   const phone = await newDevice("phone", "Anna’s phone");
   const laptop = await newDevice("computer", "Ravi’s laptop");
   for (const { page } of [phone, laptop]) await page.goto(address);
   const openInvitation = async () => {
-    await phone.page.getByRole("button", { name: "Add device" }).click();
+    await phone.page.getByRole("button", { name: "Receive" }).click();
+    await phone.page.getByRole("button", { name: "Show a code for the other device" }).click();
     return phone.page.getByRole("dialog").getByText(/^\d{3} \d{3}$/);
   };
-  await laptop.page.getByRole("button", { name: "Add device" }).click();
+  await laptop.page.getByRole("button", { name: "Receive" }).click();
   const code = await (await openInvitation()).innerText();
   await laptop.page.getByLabel("Code from the other device").fill(code);
   await laptop.page.getByRole("button", { name: "Connect", exact: true }).click();
@@ -283,13 +286,17 @@ test("a known device that comes back does not take the code off the screen", asy
   await phone.closeDialog();
 
   await laptop.leave();
-  await expect(phone.page.getByRole("radio")).toHaveCount(0);
   // Also when this page was opened again in the meantime.
   await phone.page.reload();
   const shown = await openInvitation();
   await expect(shown).toBeVisible();
   await laptop.page.goto(address);
-  await expect(phone.page.locator(".target")).toHaveCount(1);
+  await laptop.isReady();
+  // Each sees the other.
+  await (await laptop.openChooser()).setFiles(await makeFile(scratch, "note.txt", 10));
+  const dialog = laptop.page.getByRole("dialog", { name: "Send" });
+  const isHere = dialog.getByRole("button", { name: "Show the devices that are here" });
+  await expect(dialog.getByRole("heading", { name: "Who gets it?" }).or(isHere)).toBeVisible();
   await phone.page.waitForTimeout(500);
   await expect(connected).toHaveCount(0);
   await expect(shown).toBeVisible();

@@ -6,6 +6,13 @@
 
 - You can try direct transfers without installing anything: <https://arnabchatterjee20k.github.io/bumblebee/>. Two devices connect with two QR codes.
 
+### Changed
+
+- The page starts with **Send** and **Receive**. Choose files or a folder, then tap who gets them. If no other device is there yet, a code shows at
+  once, and the files are offered as soon as the other device has scanned it. **Receive** says what to do on the other device, or opens the camera
+  where the page may use it. "Add device" is gone.
+- The page no longer keeps a chosen device. It asks who gets the files each time, and only remembers **Directly**.
+
 ### Fixed
 
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.

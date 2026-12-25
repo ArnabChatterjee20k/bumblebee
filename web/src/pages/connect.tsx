@@ -291,8 +291,8 @@ export function Connect(props: {
       )}
       {(step.at === "first" || step.at === "second" || step.at === "connecting") && (
         <p class="hint">
-          Both need to be on the same Wi-Fi. If the browser asks whether this page may reach devices
-          on your network, allow it.
+          Both need to be on the same Wi-Fi, or one on the hotspot of the other. If the browser asks
+          whether this page may reach devices on your network, allow it.
         </p>
       )}
     </div>

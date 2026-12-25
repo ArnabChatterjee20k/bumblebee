@@ -35,14 +35,12 @@ export function Dialog(props: { title: string; onClose: () => void; children: Co
   );
 }
 
-/** The title of a step in a window. What the keyboard was on is gone with the step before. */
+/** The title of a step in a window. The keyboard starts here, because the step before is gone. */
 export function StepTitle({ children, id }: { children: ComponentChildren; id?: string }) {
   const title = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    if (!document.activeElement?.closest("dialog *")) title.current?.focus();
-  }, []);
+  useEffect(() => title.current?.focus(), []);
   return (
-    <h3 class="step" id={id} ref={title} tabIndex={-1}>
+    <h3 class="step" id={id} ref={title} tabIndex={-1} autofocus>
       {children}
     </h3>
   );

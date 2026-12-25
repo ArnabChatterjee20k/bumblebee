@@ -9,6 +9,8 @@ import { ChooseButton } from "./ui";
 export function SendPanel(props: {
   /** Who gets the files, when that is certain before they are chosen. */
   to: ComponentChildren;
+  /** Before the browser's own window opens. */
+  onOpen: () => void;
   onChoose: (files: OutgoingFile[]) => void;
   onReceive: () => void;
 }) {
@@ -66,6 +68,7 @@ export function SendPanel(props: {
             label="Choose files"
             class="button ink"
             describedBy={`${id}-recipient`}
+            onOpen={props.onOpen}
             onChoose={choose}
             onProblem={setProblem}
           />
@@ -74,6 +77,7 @@ export function SendPanel(props: {
             label="Choose folder"
             class="button ink"
             describedBy={`${id}-recipient`}
+            onOpen={props.onOpen}
             onChoose={choose}
             onProblem={setProblem}
           />

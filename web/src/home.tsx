@@ -53,7 +53,13 @@ export interface ByHand {
 }
 
 type Open =
-  { is: "recipient" | "code"; files: OutgoingFile[] } | { is: "receive" | "again" | "settings" };
+  | {
+      is: "recipient" | "code";
+      files: OutgoingFile[];
+      /** Who has just connected, after the code was shown. */
+      newcomer?: string;
+    }
+  | { is: "receive" | "again" | "settings" };
 
 const TITLES = { recipient: "Send", code: "Send", receive: "Receive", again: "Connect again" };
 
@@ -137,15 +143,21 @@ export function Home(props: {
     setSendProblem(null);
     directSends.send(peerId, files).catch((error) => setSendProblem(errorText(error)));
   };
+  /** Who was named on the screen when the browser's own window opened. Another one may be there now. */
+  const meant = useRef<string | null | undefined>(undefined);
   const chosen = (files: OutgoingFile[]) => {
     setSendProblem(null);
-    if (only?.peerId) sendDirectly(only.peerId, files);
+    const isMeant = meant.current === undefined || meant.current === only?.key;
+    meant.current = undefined;
+    if (only?.peerId && isMeant) sendDirectly(only.peerId, files);
     else setOpen({ is: recipients.length > 0 ? "recipient" : "code", files });
   };
   const newcomer = useNewcomer(session, open?.is === "code");
   useEffect(() => {
     if (!newcomer || open?.is !== "code") return;
-    if (!newcomer.isInvited) return setOpen({ is: "recipient", files: open.files });
+    if (!newcomer.isInvited) {
+      return setOpen({ is: "recipient", files: open.files, newcomer: newcomer.name });
+    }
     session?.send({ kind: "device", id: newcomer.id }, open.files);
     close();
   }, [newcomer?.id, newcomer?.isInvited]);
@@ -238,6 +250,9 @@ export function Home(props: {
                 </>
               )
             }
+            onOpen={() => {
+              meant.current = only?.key ?? null;
+            }}
             onChoose={chosen}
             onReceive={() => setOpen({ is: "receive" })}
           />
@@ -289,7 +304,7 @@ export function Home(props: {
               files={open.files}
               targets={recipients}
               state={session?.state ?? null}
-              newcomer={newcomer?.name ?? null}
+              newcomer={open.newcomer ?? null}
               onSend={(target, isDirect) => {
                 if (isDirect && target.peerId) return sendDirectly(target.peerId, open.files);
                 if (!target.recipient) return;
@@ -327,6 +342,16 @@ export function Home(props: {
               },
               onClose: close,
             })}
+          {/* Below the code, so that it doesn't move when someone arrives. */}
+          {open.is === "code" && recipients.length > 0 && (
+            <button
+              type="button"
+              class="button to-list"
+              onClick={() => setOpen({ is: "recipient", files: open.files })}
+            >
+              Show the devices that are here
+            </button>
+          )}
         </Dialog>
       )}
       {session?.state && choosingComputer && (

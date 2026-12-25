@@ -35,12 +35,12 @@ test("everyone includes who connects later, and the sender is told before and af
   scratch,
 }) => {
   await otherPhone.isReady();
-  await phone.sendTo("Everyone");
-  const row = phone.page.locator("label", {
-    has: phone.page.getByRole("radio", { name: "Everyone" }),
-  });
-  await expect(row).toContainText("All devices, also ones that connect later");
-  await phone.chooseFiles(await makeFile(scratch, "song.mp3", 1000));
+  phone.sendTo("Everyone");
+  const dialog = await phone.askWho(await makeFile(scratch, "song.mp3", 1000));
+  await expect(dialog.getByRole("button", { name: "Everyone" })).toHaveAccessibleDescription(
+    "All devices, also ones that connect later",
+  );
+  await phone.chooseRecipient();
   const sent = phone.transfer("song.mp3");
   await expect(sent).toContainText("also ones that connect later, until you remove it.");
 
@@ -53,7 +53,7 @@ test("everyone includes who connects later, and the sender is told before and af
 });
 
 test("everyone is told which copy is deleted", async ({ phone, otherPhone, pc, scratch }) => {
-  await phone.sendTo("Everyone");
+  phone.sendTo("Everyone");
   await phone.chooseFiles(await makeFile(scratch, "song.mp3", 1000));
   const sent = phone.transfer("song.mp3");
   await sent.getByRole("button", { name: "Remove" }).click();
@@ -85,7 +85,7 @@ test("a double tap only asks, and the keyboard answers at once", async ({
   otherPhone,
   scratch,
 }) => {
-  await phone.sendTo(otherPhone.name, "Through a computer");
+  phone.sendTo(otherPhone.name, "Through a computer");
   await phone.chooseFiles(await makeFile(scratch, "song.mp3", 1000));
   const sent = phone.transfer("song.mp3");
   await phone.doubleTap(sent.getByRole("button", { name: "Remove" }));

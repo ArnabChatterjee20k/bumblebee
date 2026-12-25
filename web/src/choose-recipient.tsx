@@ -55,8 +55,10 @@ export function ChooseRecipient(props: {
   // A row that moved under a finger would send the files to someone else.
   const rows = useRef<Row[]>([]);
   rows.current = keepPlaces(rows.current, props.targets);
-  const hasWays =
-    state !== null && (prefersDirect || rows.current.some(({ target }) => target.peerId));
+  // They stay once they were shown, or they would vanish under the finger that picks one.
+  const showedWays = useRef(prefersDirect);
+  showedWays.current ||= rows.current.some(({ target }) => target.peerId);
+  const hasWays = state !== null && showedWays.current;
   const direct = state === null || (hasWays && prefersDirect);
   const [awayAtFirst] = useState(() => new Set(foldAway(props.targets).map(({ key }) => key)));
   const isFolded = ({ target }: Row) => awayAtFirst.has(target.key);

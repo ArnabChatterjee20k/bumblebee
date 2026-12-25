@@ -66,6 +66,14 @@ export class Device {
     await this.chooseRecipient();
   }
 
+  /** Chooses files, and stops where the page asks who gets them. */
+  async askWho(files: string | string[]): Promise<Locator> {
+    await (await this.openChooser()).setFiles(files);
+    const dialog = this.page.getByRole("dialog", { name: "Send" });
+    await expect(dialog.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
+    return dialog;
+  }
+
   /** Chooses files with the button, and then who gets them. */
   async chooseFiles(files: string | string[]): Promise<void> {
     await (await this.openChooser()).setFiles(files);

@@ -171,6 +171,7 @@ export class AndroidPhone {
     await this.holdDown(first);
     for (const name of others) await this.tap(name);
     await this.tap("Select", "Open");
+    await this.device.chooseRecipient();
   }
 
   /** Taps “Choose folder” and picks a folder in the phone's Pictures. */
@@ -182,6 +183,7 @@ export class AndroidPhone {
     await this.tap("Allow");
     // Chrome asks once more: “Upload 4 files to this site?”
     await this.tap("Upload");
+    await this.device.chooseRecipient();
   }
 
   /** SHA-256 of a file on the phone, once it is there under its own name. */

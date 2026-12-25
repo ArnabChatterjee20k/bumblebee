@@ -155,7 +155,7 @@ The page on GitHub Pages (`web/src/pages`, built with `npm run build:pages`) has
 pages does it instead, and people make that one with two codes:
 
 1. The first device shows its code, an offer, as a QR code of the link `<page>#c=<code>`.
-2. The second device opens the link and asks the person. Only after a tap on Connect does it use the addresses in the code, and show a code of its
+2. The second device opens the link and asks the person. Only after a tap on Receive does it use the addresses in the code, and show a code of its
    own, the answer. A code that was scanned or pasted in the page itself needs no question.
 3. The first device reads that with its camera, from pasted text, or from another tab of the same browser that was opened with the link. That tab
    leaves it in `localStorage` for at most 2 minutes, with the time; older ones are refused.
