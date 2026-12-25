@@ -261,10 +261,11 @@ export function Connect(props: {
               onProblem={() => setHasNoCamera(true)}
               onSlow={() => setSlow(true)}
             />
-            {/* Always there, because screen readers only tell what changes in it. */}
+            {/* Always there, because screen readers only tell what changes in it. The page doesn't
+                know whether the code is too far away or too near. */}
             <p role="status">
               {isSlow && !hasNoCamera && !problem
-                ? "No code read yet. Move back a little, or wipe the lens."
+                ? "No code read yet. Move closer or back, or wipe the lens."
                 : null}
             </p>
           </div>
