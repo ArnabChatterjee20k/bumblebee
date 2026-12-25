@@ -30,4 +30,4 @@ createServer(async (request, response) => {
   const type = types[extname(file)] ?? "application/octet-stream";
   response.writeHead(200, { "content-type": type });
   createReadStream(join(root, file)).pipe(response);
-}).listen(Number(process.env.PORT), "127.0.0.1");
+}).listen(Number(process.env.PORT), process.env.HOST ?? "127.0.0.1");

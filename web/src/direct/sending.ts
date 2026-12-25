@@ -111,6 +111,11 @@ export class Sending extends Session {
     return true;
   }
 
+  /** While it still connects for the first time. */
+  explainWait(message: string): void {
+    if (this.stage === "connecting") this.setStage("connecting", message);
+  }
+
   submitPin(pin: string): void {
     if (this.stage !== "pinNeeded") return;
     this.control?.send({ type: "pin", pin });

@@ -36,7 +36,7 @@ export class Device {
 
   /** The files are chosen, and the page asks who gets them. */
   async chooseRecipient({ target, route } = this.to): Promise<void> {
-    const dialog = this.page.getByRole("dialog", { name: "Send" });
+    const dialog = this.sendDialog;
     // A device that just arrived may be known in one way only, so wait for the choice.
     const isHere = dialog.getByRole("button", { name: "Show the devices that are here" });
     const other = dialog.getByRole("button", { name: "Another device" });
@@ -62,32 +62,59 @@ export class Device {
 
   /** Drops files and folders on the page, as from a file manager. */
   async drop(paths: string[]): Promise<void> {
+    const before = await this.page.locator(".card").count();
     const session = await this.page.context().newCDPSession(this.page);
     const data = { items: [], files: paths, dragOperationsMask: 1 };
     for (const type of ["dragEnter", "dragOver", "drop"] as const) {
       await session.send("Input.dispatchDragEvent", { type, x: 100, y: 100, data });
     }
     await session.detach();
-    await this.chooseRecipient();
+    await this.finishChoosing(before);
+  }
+
+  private get sendDialog(): Locator {
+    return this.page.getByRole("dialog", { name: "Send" });
+  }
+
+  /** When somebody is named already, asks for the list instead. */
+  private async wantsList(): Promise<void> {
+    const other = this.page.getByRole("button", { name: "Someone else" });
+    // It goes away by itself when another device connects.
+    if (await other.isVisible()) await other.click({ timeout: 1000 }).catch(() => {});
+  }
+
+  /** The page asks who gets the files, or sends them to the only one, whom it named before. */
+  async finishChoosing(before: number): Promise<void> {
+    const cards = this.page.locator(".card");
+    await expect
+      .poll(async () => (await this.sendDialog.isVisible()) || (await cards.count()) > before)
+      .toBe(true);
+    if (await this.sendDialog.isVisible()) await this.chooseRecipient();
+  }
+
+  private async choose(files: string | string[], button?: string): Promise<void> {
+    if (this.to.route || this.to.target !== COMPUTER) await this.wantsList();
+    const before = await this.page.locator(".card").count();
+    await (await this.openChooser(button)).setFiles(files);
+    await this.finishChoosing(before);
   }
 
   /** Chooses files, and stops where the page asks who gets them. */
   async askWho(files: string | string[]): Promise<Locator> {
+    await this.wantsList();
     await (await this.openChooser()).setFiles(files);
-    const dialog = this.page.getByRole("dialog", { name: "Send" });
+    const dialog = this.sendDialog;
     await expect(dialog.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
     return dialog;
   }
 
   /** Chooses files with the button, and then who gets them. */
   async chooseFiles(files: string | string[]): Promise<void> {
-    await (await this.openChooser()).setFiles(files);
-    await this.chooseRecipient();
+    await this.choose(files);
   }
 
   async chooseFolder(folder: string): Promise<void> {
-    await (await this.openChooser("Choose folder")).setFiles(folder);
-    await this.chooseRecipient();
+    await this.choose(folder, "Choose folder");
   }
 
   /** With a button of a transfer, which knows who gets them. */

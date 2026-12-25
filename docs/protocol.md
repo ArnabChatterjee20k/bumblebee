@@ -162,6 +162,11 @@ pages does it instead, and people make that one with two codes:
 
 A code is base64url without padding of these bytes. Both sides wait until the browser knows its addresses; nothing is added later.
 
+Without permission for the camera, browsers tell a page only the address towards the internet, as a `.local` name, and none at all without a way to the
+internet. On a phone that makes a hotspot that is the wrong one. So the first device asks for the camera before it makes its code. The second one asks only when
+the code it read has no open address, because one device that tells its address is enough: the other one starts the connection to it. The connection also
+shows each side the address of the other one, which direct mode then uses as `address`, see above.
+
 | Bytes | Content                                                                                                                                         |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1     | Version (1) in the upper 4 bits. Below it 0 for an offer, 1 for an answer                                                                       |
@@ -169,7 +174,7 @@ A code is base64url without padding of these bytes. Both sides wait until the br
 | 1 + n | ICE user: number of characters (4–63), then 6 bits for each, filled up with zeros                                                               |
 | 1 + n | ICE password: the same, 22–63 characters                                                                                                        |
 | 32    | SHA-256 fingerprint of the DTLS certificate                                                                                                     |
-| 1     | Number of addresses, 1–5                                                                                                                        |
+| 1     | Number of addresses, 0–5                                                                                                                        |
 | each  | Kind and address: 4 and an IPv4 address, 6 and an IPv6 address, or 1 and the 16 bytes of a `<uuid>.local` name. Then the port (u16, big-endian) |
 
 A code comes from outside, so a page refuses every other length, version, character and value, and addresses that are loopback, link-local or multicast.

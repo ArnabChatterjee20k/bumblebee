@@ -80,7 +80,8 @@ export function readCode(text: string): Code {
     candidates: [],
   };
   const count = reader.byte();
-  if (count === 0 || count > MAX_CANDIDATES) throw broken();
+  // None at all: a hotspot without mobile data, where the browser hides the rest.
+  if (count > MAX_CANDIDATES) throw broken();
   for (let i = 0; i < count; i++) code.candidates.push(reader.candidate());
   // Also refuses bits at the end that say nothing, so that there is one way to write a code.
   if (!reader.isAtEnd || writeCode(code) !== text) throw broken();
@@ -137,17 +138,20 @@ export function isUsable(address: string): boolean {
     const isLinkLocal = first === 169 && second === 254;
     return first !== 0 && first !== 127 && first < 224 && !isLinkLocal;
   }
-  if (address.endsWith(".local")) return UUID_NAME.test(address);
+  if (isHidden(address)) return UUID_NAME.test(address);
   const bytes = ipv6Bytes(address);
   // Ones that are only valid together with the name of a network card, such as fe80, don't help either.
   const isLinkLocal = bytes?.[0] === 0xfe && ((bytes[1] ?? 0) & 0xc0) === 0x80;
   return bytes !== null && bytes[0] !== 0 && bytes[0] !== 0xff && !isLinkLocal;
 }
 
+/** Behind a name that only the browsers on the same network can look up, and not on every network. */
+export const isHidden = (address: string) => address.endsWith(".local");
+
 const UUID_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.local$/;
 
 function packAddress(address: string): number[] {
-  if (address.endsWith(".local")) {
+  if (isHidden(address)) {
     return [LOCAL, ...fromHex(address.slice(0, -".local".length).replace(/-/g, ""))];
   }
   if (address.includes(":")) return [IPV6, ...(ipv6Bytes(address) as number[])];

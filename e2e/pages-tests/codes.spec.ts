@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { type Browser, chromium, firefox, type Page } from "@playwright/test";
+import { type Browser, chromium, firefox, type Locator, type Page } from "@playwright/test";
 import type { Device } from "../support/device";
 import {
   CHUNK,
@@ -171,6 +171,15 @@ test("two devices connect with two codes, and send a file and a folder", async (
 }) => {
   const film = await makeFile(scratch, "beach.mp4", 2 * CHUNK + 1);
   await connect(phone, laptop, film);
+  // The codes say already who it is, so the number takes no room.
+  const [mine, theirs] = [phone, laptop].map((device) =>
+    device.transfer("beach.mp4").getByText(/^\d{3} \d{3}$/),
+  );
+  await expect(theirs as Locator).toBeHidden();
+  for (const device of [phone, laptop]) {
+    await device.transfer("beach.mp4").getByText("Check that it’s them").click();
+  }
+  await expect(theirs as Locator).toHaveText((await (mine as Locator).textContent()) ?? "");
   expect(await hashFile((await laptop.accept("beach.mp4")).path)).toBe(await hashFile(film));
 
   const folder = `${scratch}/Goa trip`;

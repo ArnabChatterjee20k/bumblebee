@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
 import { isHandheld } from "../device-name";
+import { WHY_CAMERA } from "../direct/own-address";
 import type { Purpose } from "../home";
 import { errorText, FieldForm, StepTitle } from "../ui";
 import type { Opened } from "./app";
@@ -13,17 +14,21 @@ import { Scanner } from "./scanner";
 type Step =
   /** Opened with the code of a device that began. Nothing is contacted before the person agrees. */
   | { at: "asking"; received: string }
-  | { at: "preparing" }
+  /** `why`: what the browser asks for just now. */
+  | { at: "preparing"; why?: string }
   /** This device began, and the other one has to read its code. */
   | { at: "first"; code: string }
   /** The camera is on. With a code this device began, and now has to read the one of the other. */
   | { at: "scan"; code: string | null }
   /** The other device began, and has to read the code of this one. */
-  | { at: "second"; code: string }
+  /** `late`: what to do when this takes long. */
+  | { at: "second"; code: string; late?: string }
   | { at: "connecting" }
   | { at: "connected"; name: string }
   | { at: "failed"; message: string };
 
+/** Most people have scanned the second code by then. */
+const LATE_AFTER = 45_000;
 const NEXT = "The other device shows a code";
 
 /**
@@ -65,6 +70,9 @@ export function Connect(props: {
   const failIf = (isCurrent: () => boolean) => (error: unknown) => {
     if (isCurrent()) setStep({ at: "failed", message: errorText(error) });
   };
+  const explainIf = (isCurrent: () => boolean) => () => {
+    if (isCurrent()) setStep({ at: "preparing", why: WHY_CAMERA });
+  };
   const isConnected = async (made: HandLink, isCurrent: () => boolean) => {
     const { id, name } = await introducer.add(made);
     if (!isCurrent()) return;
@@ -75,7 +83,7 @@ export function Connect(props: {
 
   const begin = () => {
     const isCurrent = startOver({ at: "preparing" });
-    HandLink.offer()
+    HandLink.offer(explainIf(isCurrent))
       .then(({ link: made, code }) => {
         if (!isCurrent()) return made.close();
         link.current = made;
@@ -90,12 +98,16 @@ export function Connect(props: {
   };
   const answer = (received: string) => {
     const isCurrent = startOver({ at: "preparing" });
-    HandLink.answer(received)
+    HandLink.answer(received, explainIf(isCurrent))
       .then(async ({ link: made, code }) => {
         if (!isCurrent()) return made.close();
         link.current = made;
         setStep({ at: "second", code });
-        await made.opened;
+        // This side can't notice that the other one read the code and failed.
+        const late = setTimeout(() => {
+          if (isCurrent()) setStep({ at: "second", code, late: made.whyUnreachable });
+        }, LATE_AFTER);
+        await made.opened.finally(() => clearTimeout(late));
         await isConnected(made, isCurrent);
       })
       .catch(failIf(isCurrent));
@@ -172,7 +184,7 @@ export function Connect(props: {
           </div>
         </>
       )}
-      {step.at === "preparing" && <p role="status">Making a code…</p>}
+      {step.at === "preparing" && <p role="status">{step.why ?? "Making a code…"}</p>}
       {step.at === "first" && (
         <>
           <StepTitle>Scan this with the other device</StepTitle>
@@ -254,7 +266,16 @@ export function Connect(props: {
           <StepTitle>Now show this to the other device</StepTitle>
           <p>Hold it in front of its camera. If that is not on, tap “{NEXT}” there.</p>
           <CodeImage code={step.code} />
-          <p role="status">Waiting for the other device…</p>
+          <p role="status">
+            {step.late
+              ? "Not connected yet. If the other device has not scanned this code, take your time: it still works."
+              : "Waiting for the other device…"}
+          </p>
+          {step.late && (
+            <p class="error" role="alert">
+              If it has: {step.late} Then start again there with a new code.
+            </p>
+          )}
           <OtherWay
             title="The other device can’t scan it?"
             text="Send yourself this link, for example by email. Open it on the device where you began, in the same browser."

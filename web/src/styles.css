@@ -505,6 +505,8 @@ label {
 }
 
 .recipient {
+  /* As high with a button, so that nothing below moves when someone connects. */
+  min-height: 44px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

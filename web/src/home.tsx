@@ -34,7 +34,7 @@ import type { Session } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import { useSettledPeers } from "./settled-peers";
 import { useStandstill } from "./standstill";
-import { COMPUTER, listTargets, onlyTarget, ownName, type Target, wayBefore } from "./targets";
+import { COMPUTER, listTargets, namedTarget, ownName, type Target, wayBefore } from "./targets";
 import { Dialog, errorText, StepTitle } from "./ui";
 import { useDirectSends } from "./unfinished-sends";
 
@@ -130,8 +130,7 @@ export function Home(props: {
   const directSends = useDirectSends(direct, targets);
   const shownTargets = listTargets(session?.state ?? null, peers.shown);
   const recipients = recipientsOf(shownTargets);
-  // People have just connected it themselves, and it still asks before it takes anything.
-  const only = byHand && !wantsOther ? onlyTarget(recipients) : undefined;
+  const only = wantsOther ? undefined : namedTarget(recipients, byHand !== undefined);
 
   const wanted = byHand?.wanted ?? null;
   useEffect(() => {
@@ -148,13 +147,20 @@ export function Home(props: {
     setSendProblem(null);
     directSends.send(peerId, files).catch((error) => setSendProblem(errorText(error)));
   };
+  const sendTo = ({ peerId, recipient }: Target, isDirect: boolean, files: OutgoingFile[]) => {
+    if (isDirect && peerId) return sendDirectly(peerId, files);
+    if (!recipient) return;
+    session?.send(recipient, files);
+    close();
+  };
   /** Who was named on the screen when the browser's own window opened. Another one may be there now. */
   const meant = useRef<string | null | undefined>(undefined);
   const chosen = (files: OutgoingFile[]) => {
     setSendProblem(null);
-    const isMeant = meant.current === undefined || meant.current === only?.key;
+    const key = meant.current === undefined ? only?.key : meant.current;
+    const target = recipients.find((one) => one.key === key);
     meant.current = undefined;
-    if (only?.peerId && isMeant) return sendDirectly(only.peerId, files);
+    if (target) return sendTo(target, byHand !== undefined, files);
     const ask = (isAnyone: boolean) => setOpen({ is: isAnyone ? "recipient" : "code", files });
     if (recipients.length > 0 || !session) return ask(recipients.length > 0);
     // Someone may have connected since the computer was asked, and must not look like a newcomer.
@@ -243,6 +249,7 @@ export function Home(props: {
             <Incoming
               waiting={incoming.shown}
               direct={direct}
+              byHand={byHand !== undefined}
               state={session?.state ?? null}
               onHandled={handle}
             />
@@ -251,7 +258,7 @@ export function Home(props: {
         <div class="sending">
           <SendPanel
             to={
-              only && (
+              only ? (
                 <>
                   <span class="untrusted">
                     To <strong>{only.name}</strong>
@@ -260,6 +267,10 @@ export function Home(props: {
                     Someone else
                   </button>
                 </>
+              ) : recipients.length > 0 ? (
+                "Then tap who gets it."
+              ) : (
+                "Then the other device scans a code."
               )
             }
             onOpen={() => {
@@ -317,12 +328,7 @@ export function Home(props: {
               targets={recipients}
               state={session?.state ?? null}
               newcomer={open.newcomer ?? null}
-              onSend={(target, isDirect) => {
-                if (isDirect && target.peerId) return sendDirectly(target.peerId, open.files);
-                if (!target.recipient) return;
-                session?.send(target.recipient, open.files);
-                close();
-              }}
+              onSend={(target, isDirect) => sendTo(target, isDirect, open.files)}
               onOther={() => setOpen({ is: "code", files: open.files })}
             />
           )}
@@ -395,10 +401,11 @@ const ACCEPTED_SHOWN = 3;
 function Incoming(props: {
   waiting: Waiting[];
   direct: Direct;
+  byHand: boolean;
   state: ServerState | null;
   onHandled: (id: string, how: Handled[string]) => void;
 }) {
-  const { waiting, direct, state, onHandled } = props;
+  const { waiting, direct, byHand, state, onHandled } = props;
   const [all, setAll] = useState(false);
   // What waits for an answer is never hidden.
   const extra = all ? [] : waiting.filter(({ asks }) => !asks).slice(ACCEPTED_SHOWN);
@@ -409,7 +416,7 @@ function Incoming(props: {
           .filter((item) => !extra.includes(item))
           .map((item) =>
             "direct" in item ? (
-              <DirectCard key={item.key} transfer={item.direct} direct={direct} />
+              <DirectCard key={item.key} transfer={item.direct} direct={direct} byHand={byHand} />
             ) : (
               state && (
                 <ReadyCard
@@ -497,7 +504,14 @@ function Transfers(props: {
     ...directTransfers.map((transfer) => ({
       key: transfer.id,
       created: Number.MAX_VALUE,
-      card: <DirectCard key={transfer.id} transfer={transfer} direct={direct} />,
+      card: (
+        <DirectCard
+          key={transfer.id}
+          transfer={transfer}
+          direct={direct}
+          byHand={props.connectsByHand}
+        />
+      ),
     })),
     ...direct.state.stored.map((stored) => ({
       key: stored.id,

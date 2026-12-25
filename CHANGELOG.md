@@ -15,6 +15,11 @@
 
 ### Fixed
 
+- Two phones connect when one is on the hotspot of the other, also without mobile data. Browsers hide a device's address until the page may
+  use the camera, behind a name that other devices can't look up on every network. When neither device could use the name of the other, they did
+  not connect. Now the page asks for the camera before it makes a code, and one device that allows it is enough. The same happens with a
+  bumblebee server on the internet when a first try fails.
+- When two devices can't connect, both say so and what to try. Before, the second one went on waiting for ever.
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the

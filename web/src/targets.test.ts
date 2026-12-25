@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ServerState } from "./api";
 import type { Peer } from "./direct";
-import { foldAway, keepPlaces, listTargets, rememberWay, wayBefore } from "./targets";
+import { foldAway, keepPlaces, listTargets, namedTarget, rememberWay, wayBefore } from "./targets";
 
 beforeEach(() => {
   const kept = new Map<string, string>();
@@ -103,6 +103,20 @@ test("another device with the name of one that left does not take its row", () =
     ["b1", true],
     ["b2", false],
   ]);
+});
+
+test("only the computer, or a device connected by hand, is named without asking", () => {
+  const phone = listTargets(null, [peer("p1", "Phone")]);
+  const alone = listTargets(state(), []);
+  expect(namedTarget(alone, false)?.name).toBe("laptop");
+  expect(namedTarget(listTargets(state(device("d1", "Ravi")), []), false)).toBeUndefined();
+  expect(namedTarget(phone, true)?.name).toBe("Phone");
+  // Found on the same network, so nobody here chose it.
+  expect(namedTarget(phone, false)).toBeUndefined();
+  expect(namedTarget([...phone, ...phone], true)).toBeUndefined();
+  expect(namedTarget([], true)).toBeUndefined();
+  rememberWay(true);
+  expect(namedTarget(alone, false)).toBeUndefined();
 });
 
 test("the direct way is remembered in this tab, and is not the first one", () => {

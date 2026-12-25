@@ -9,10 +9,12 @@ the phone: it uses the browser.
 
 ## Try it without installing
 
-Open <https://arnabchatterjee20k.github.io/bumblebee/> on two devices on the same Wi-Fi: tap **Choose files** under
-**Send** on one, and **Receive** on the other. Hold the camera of the second one in front of the code on the first, then the other way round. The
+Open <https://arnabchatterjee20k.github.io/bumblebee/> on two devices on the same Wi-Fi, or with one on the hotspot
+of the other: tap **Choose files** under **Send** on one, and **Receive** on the other. Hold the camera of the second one in front of the code on the first, then the other way round. The
 files are offered at once, and **Accept** gets them. While both pages stay open, either can send more without new codes. Everything goes directly and
-encrypted. No server sees the files or introduces the devices, so you connect them again after a reload. To save into a folder on your PC, or to send to
+encrypted. No server sees the files or introduces the devices, so you connect them again after a reload. Allow the
+camera when the browser asks: besides scanning, it lets the page know the address of the device, without which phones on a hotspot may not find
+each other. To save into a folder on your PC, or to send to
 a device that isn't there right now, install it.
 
 ## Install

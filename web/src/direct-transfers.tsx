@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { afterDownload, shortKeepHint } from "./device-name";
 import type { Direct, DirectTransfer, OutgoingFile, StoredFiles } from "./direct";
@@ -34,7 +35,7 @@ export function directStatus(transfer: DirectTransfer): string {
   const sending = direction === "send";
   switch (status) {
     case "connecting":
-      return `Connecting to ${peer.name}…`;
+      return message ?? `Connecting to ${peer.name}…`;
     case "waiting":
       return sending ? `Waiting for ${peer.name} to accept` : `${peer.name} wants to send you this`;
     case "pinNeeded":
@@ -137,6 +138,20 @@ export function UnfinishedSendCard(props: {
   );
 }
 
+/**
+ * With codes that were scanned nobody can get in between, because they say whose connection it is.
+ * One that was sent as a link could have been changed on the way.
+ */
+const CheckNumber = (props: { isFolded: boolean; children: ComponentChildren }) =>
+  props.isFolded ? (
+    <details>
+      <summary>Check that it’s them</summary>
+      <p class="check-number">{props.children}</p>
+    </details>
+  ) : (
+    <p class="check-number">{props.children}</p>
+  );
+
 function storedText(stored: StoredFiles): string {
   const { from, size, arrived, bytes, downloaded } = stored;
   if (downloaded) {
@@ -185,7 +200,13 @@ export function StoredCard({ stored, direct }: { stored: StoredFiles; direct: Di
   );
 }
 
-export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; direct: Direct }) {
+export function DirectCard(props: {
+  transfer: DirectTransfer;
+  direct: Direct;
+  /** People connected the devices themselves. */
+  byHand: boolean;
+}) {
+  const { transfer, direct, byHand } = props;
   const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
@@ -233,14 +254,14 @@ export function DirectCard({ transfer, direct }: { transfer: DirectTransfer; dir
       }
     >
       {checkNumber && (status === "waiting" || status === "pinNeeded") && (
-        <p class="check-number">
+        <CheckNumber isFolded={byHand}>
           <strong>{checkNumber.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</strong>
           <span>
             {peer.name} should show the same number. If you want to check, compare them before{" "}
             {sending ? `${peer.name} accepts` : "you accept"}. If they differ, someone may be in
             between: press {sending ? "Cancel" : "Decline"}.
           </span>
-        </p>
+        </CheckNumber>
       )}
       {numberMissing && directActive(transfer) && (
         <p class="check-number">

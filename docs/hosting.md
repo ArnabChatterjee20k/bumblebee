@@ -113,7 +113,10 @@ location / {
 
 - Some mobile providers and offices put many people behind one public address. They may see each other's device names under
   nearby. Nothing is received without the other person accepting it.
-- Both devices have to be able to reach each other: usually the same Wi-Fi, and not a guest network that separates its users.
+- Both devices have to be able to reach each other: usually the same Wi-Fi, or one on the hotspot of the
+  other, and not a guest network that separates its users.
+- When a first try fails, the page asks for the camera. It records nothing: browsers only tell a page the address of the device when it may
+  use the camera, and on a hotspot that can be the only way.
 - Chrome may ask whether the site may reach devices on your local network. That is needed: allow it.
 
 ## Check that it works

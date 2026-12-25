@@ -104,8 +104,16 @@ export function ownName({ me, devices }: ServerState): string {
 export const lastingKey = ({ key }: Target): string | undefined =>
   key.startsWith(PEER) ? undefined : key;
 
-export const onlyTarget = (targets: Target[]): Target | undefined =>
-  targets.length === 1 ? targets[0] : undefined;
+/**
+ * The one that the page names before files are chosen, so that they go there without a question.
+ * Only when nobody else is there: the computer, or a device that people connected themselves.
+ */
+export function namedTarget(targets: Target[], byHand: boolean): Target | undefined {
+  const [only, ...others] = targets;
+  if (!only || others.length > 0) return undefined;
+  // Through the computer. Who sends directly picks that in the list.
+  return byHand || (only.key === COMPUTER && !wayBefore()) ? only : undefined;
+}
 
 /** Devices that are away share one row, or the list pushes everything else off a phone's screen. */
 export function foldAway(targets: Target[]): Target[] {

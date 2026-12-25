@@ -82,6 +82,28 @@ test("files meant to go directly never go through the computer", async ({
   expect(uploads).toBe(1);
 });
 
+test("the computer gets files without a question when nobody else is there", async ({
+  phone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  const button = chooseFiles(phone);
+  await expect(button).toHaveAccessibleDescription(new RegExp(`^To ${COMPUTER}`));
+  const before = await button.boundingBox();
+  const chooser = await phone.openChooser();
+  const guest = await newDevice("phone", "Guest");
+  await guest.pair(server.address, PIN);
+  // Nobody is named any more, but this choice began while the computer was. Nothing moved.
+  await expect(button).toHaveAccessibleDescription("Then tap who gets it.");
+  expect(await button.boundingBox()).toEqual(before);
+  await chooser.setFiles(await makeFile(scratch, "letter.txt", 1000));
+  await expect(phone.transfer("letter.txt")).toContainText(`Saved on ${COMPUTER}`);
+
+  await phone.askWho(await makeFile(scratch, "photo.jpg", 1000));
+  await expect(phone.transfer("photo.jpg")).toHaveCount(0);
+});
+
 test("a device that was removed can't be tapped any more", async ({
   pc,
   phone,
