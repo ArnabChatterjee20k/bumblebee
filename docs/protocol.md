@@ -187,14 +187,15 @@ The connection has one negotiated data channel, id 0, with JSON text messages of
 
 - `{"type": "hello", "name", "computer": bool, "proofs": ["<64 hex digits>", …]}` first, and again when the name changes, then without proofs.
   `"answers": true` says that the page answers a hello with `"asks": true` at once with one of its own. A page asks before it sends files and when it
-  comes back into view, and closes the connection when nothing at all comes within 3 seconds: phones stop pages that are out of sight, and their
+  comes back into view, and closes the connection when nothing at all comes within 5 seconds: phones stop pages that are out of sight, and their
   connections can look alive for long. Pages that don't say `answers` are not asked.
 - `{"type": "ticket", "ticket": "<32 random hex digits>"}`: the answer to a device that proved nothing. It is a new one, and this is only for it.
 - `{"type": "signal", "data": any}`: the signals of direct mode, below.
 
 A camera app opens a first code in a new tab. When another tab of the browser has a transfer, which it says with the web lock
 `bumblebee.transfer`, the new tab leaves the code for it in `localStorage` in the same way as a second code, because only there the transfer
-goes on by itself. It notes the time in
+goes on by itself. When several tabs have one, all of them ask, each with the name of its transfer. The first one where the person agrees takes the code
+away and notes when it was left there, as `bumblebee.code-used`, and the others stop asking. A tab with a transfer notes the time in
 `localStorage` every minute while a transfer is connected. When that is older than 5 minutes, a new tab ignores the lock and connects by itself.
 
 Each page gives every device a ticket of its own. Both keep a secret made of it: blake3 hex of `<ticket>:returns:<fingerprint of the offer>:<of the answer>`, the

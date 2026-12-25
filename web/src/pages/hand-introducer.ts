@@ -41,8 +41,8 @@ interface Guest {
 const MAX_GUESTS = 8;
 /** A page that connected but doesn't say who it is. */
 const HELLO_TIMEOUT = 10_000;
-/** A page that is running needs much less. */
-const ANSWER_TIME = 3000;
+/** A page that is running needs much less, unless its phone is busy. */
+const ANSWER_TIME = 5000;
 const MAX_TICKETS = 32;
 const TICKET = /^[0-9a-f]{32}$/;
 const PROOF = /^[0-9a-f]{64}$/;
@@ -135,11 +135,11 @@ export class HandIntroducer implements Introducing {
     if (guest) this.tell(guest.link, { type: "signal", data });
   }
 
-  isThere(id: string, patience = ANSWER_TIME): Promise<boolean> {
+  isThere(id: string): Promise<boolean> {
     const guest = [...this.guests].find(({ peer }) => peer?.id === id);
     if (!guest) return Promise.resolve(false);
     if (!guest.answers) return Promise.resolve(true);
-    guest.question ??= this.ask(guest, patience);
+    guest.question ??= this.ask(guest);
     return guest.question.reply.finally(() => {
       guest.question = null;
     });
@@ -178,13 +178,13 @@ export class HandIntroducer implements Introducing {
   }
 
   /** The connection of a page that a phone has stopped can stay open for long. */
-  private ask({ link }: Guest, patience: number): Question {
+  private ask({ link }: Guest): Question {
     let heard = () => {};
     const reply = new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         resolve(false);
         link.close();
-      }, patience);
+      }, ANSWER_TIME);
       heard = () => {
         clearTimeout(timer);
         resolve(true);

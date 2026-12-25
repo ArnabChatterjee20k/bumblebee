@@ -25,9 +25,11 @@
 
 - An old tab with an unfinished transfer no longer takes every later code. After five minutes a new tab connects by itself, and before that its
   button **Connect here** is easy to find. There, too, only what is missing is sent.
+- With unfinished transfers in two tabs, "Connect again?" says in each tab which transfer it is about, and goes away when the other tab connects.
 - Devices connected by codes can send again after one of them was away, for example while a folder was chosen or its screen was off. Before,
-  the page still said "To …", tried for 20 seconds, blamed the Wi-Fi, and did the same for every next try. Now it notices within 3 seconds
+  the page still said "To …", tried for 20 seconds, blamed the Wi-Fi, and did the same for every next try. Now it notices within 5 seconds
   that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
+  Until then it says what it waits for. A phone that is only busy for a moment stays connected.
 - Files chosen while a new code opens by itself no longer replace the ones that the code was for. The same device gets both.
 - A device that comes back in a new tab, as after scanning with the camera app, is still the same one, and gets the files that were kept for it.
   When that can't be proven, those files say that a device of that name is connected, and one tap sends them.
