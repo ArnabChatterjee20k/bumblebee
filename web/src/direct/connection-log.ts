@@ -1,3 +1,5 @@
+import { within } from "./within";
+
 /**
  * How the last tries to connect went, for a person to pass on when none worked. Kept in this page
  * only. Never holds a whole address, nor anything else that a code contains.
@@ -24,6 +26,8 @@ const MAX_TRIES = 4;
 const MAX_EVENTS = 12;
 const MAX_PAIRS = 8;
 const LOOK_EVERY = 1000;
+/** For the browser to answer one question. */
+const ANSWER_TIME = 1000;
 const tries: Try[] = [];
 
 /** Follows a new connection until it is open or closed. Returns a function that adds an event. */
@@ -52,12 +56,18 @@ export function logTry(title: string, rtc: RTCPeerConnection): (event: string) =
 export const hasFailedTry = () =>
   tries.some(({ rtc, wasOpen }) => !wasOpen && rtc.connectionState === "closed");
 
+/** One question that the browser refuses or never answers must not leave the details empty. */
+const orElse = <T>(other: T, ask: () => Promise<T>): Promise<T> =>
+  within(ANSWER_TIME, Promise.resolve().then(ask)).catch(() => other);
+
 export async function describeTries(): Promise<string> {
   await Promise.all(tries.map(look));
   return [await describeBrowser(), ...tries.map(describeTry)].join("\n\n");
 }
 
-async function look({ rtc, pairs }: Try): Promise<void> {
+const look = (attempt: Try) => orElse(undefined, () => readPairs(attempt));
+
+async function readPairs({ rtc, pairs }: Try): Promise<void> {
   if (rtc.connectionState === "closed") return;
   const stats = new Map<string, RTCStats>(await rtc.getStats());
   for (const entry of stats.values()) {
@@ -151,17 +161,16 @@ async function describeBrowser(): Promise<string> {
   const { connection } = navigator as { connection?: { type?: string } };
   const permissions = await Promise.all(
     ["camera", "local-network-access"].map(async (name) => {
-      const state = await navigator.permissions
-        ?.query({ name: name as PermissionName })
-        .then(({ state }) => state)
-        .catch(() => null); // this browser doesn't know it
-      return state ? `${name} ${state}` : [];
+      const status = await orElse(null, () =>
+        navigator.permissions.query({ name: name as PermissionName }),
+      );
+      return status ? `${name} ${status.state}` : [];
     }),
   );
   return [
     `${new Date().toISOString().slice(0, 10)}, opened ${clock(new Date(performance.timeOrigin))}, now ${clock(new Date())}`,
     `Page ${import.meta.url.split("/").pop()}`,
-    await browserVersion(),
+    await orElse(navigator.userAgent, browserVersion),
     `Internet: ${connection?.type ?? (navigator.onLine ? "yes" : "no")}`,
     permissions.flat().join(", ") || "Permissions: unknown",
   ].join("\n");

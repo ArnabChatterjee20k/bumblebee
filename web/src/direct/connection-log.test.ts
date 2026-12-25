@@ -77,6 +77,30 @@ private 192.168.… (wifi) → private 192.168.…: in-progress, asked 14, answe
 });
 
 test.each([
+  ["refuses", () => Promise.reject(new Error("no"))],
+  [
+    "throws",
+    () => {
+      throw new Error("no");
+    },
+  ],
+  ["never answers", () => new Promise<never>(() => {})],
+])("a browser that %s still gives the times and addresses", async (_, answer) => {
+  const rtc = new FakeConnection();
+  rtc.getStats = answer;
+  Object.assign(navigator, {
+    userAgentData: { getHighEntropyValues: answer },
+    permissions: { query: answer },
+  });
+  logTry("For files", rtc as unknown as RTCPeerConnection)("gave up");
+  const describing = describeTries();
+  await vi.advanceTimersByTimeAsync(4000);
+  const text = await describing;
+  expect(text).toContain("A browser\nInternet: cellular\nPermissions: unknown");
+  expect(text).toContain("For files, 10:00:00\n0.0 s gave up\nHere: private 192.168.…, public v6");
+});
+
+test.each([
   ["10.1.2.3", "private 10.…"],
   ["172.20.10.2", "private 172.…"],
   ["100.72.1.1", "mobile 100.…"],
