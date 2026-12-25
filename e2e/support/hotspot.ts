@@ -6,6 +6,7 @@ const PROVIDER = "100.70.1.1";
 const MOBILE = "100.70.1.23";
 const HOTSPOT = "192.168.43.1";
 const GUEST = "192.168.43.57";
+const NEW_GUEST = "192.168.43.58";
 
 /**
  * Two phones without a Wi-Fi: one has mobile data and makes a hotspot, the other one is its guest.
@@ -56,6 +57,14 @@ export class Hotspot {
     nft("add chain inet names in { type filter hook input priority 0; }");
     nft("add rule inet names in iifname ap0 meta l4proto udp drop");
     nft("add rule inet names out oifname ap0 meta l4proto udp drop");
+  }
+
+  /** As when it was off for a moment. */
+  giveGuestNewAddress(): void {
+    const { guest } = this.networks;
+    run("ip", "-n", guest, "addr", "flush", "dev", "wlan0");
+    use(guest, "wlan0", `${NEW_GUEST}/24`);
+    run("ip", "-n", guest, "route", "add", "default", "via", HOTSPOT);
   }
 
   /** A script that starts `program` on one of the phones, or on a server on the internet. */

@@ -134,11 +134,11 @@ export class HandIntroducer implements Introducing {
     if (guest) this.tell(guest.link, { type: "signal", data });
   }
 
-  isThere(id: string): Promise<boolean> {
+  isThere(id: string, patience = ANSWER_TIME): Promise<boolean> {
     const guest = [...this.guests].find(({ peer }) => peer?.id === id);
     if (!guest) return Promise.resolve(false);
     if (!guest.answers) return Promise.resolve(true);
-    guest.question ??= this.ask(guest);
+    guest.question ??= this.ask(guest, patience);
     return guest.question.reply.finally(() => {
       guest.question = null;
     });
@@ -174,13 +174,13 @@ export class HandIntroducer implements Introducing {
   }
 
   /** The connection of a page that a phone has stopped can stay open for long. */
-  private ask({ link }: Guest): Question {
+  private ask({ link }: Guest, patience: number): Question {
     let heard = () => {};
     const reply = new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         resolve(false);
         link.close();
-      }, ANSWER_TIME);
+      }, patience);
       heard = () => {
         clearTimeout(timer);
         resolve(true);
