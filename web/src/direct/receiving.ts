@@ -1,6 +1,7 @@
 import { chunkCount, chunkLength } from "../chunk";
 import { sizeOf, zip } from "../zip";
 import { type Chunk, ChunkReceiver } from "./chunk-receiver";
+import { isError } from "./errors";
 import type { ControlStream } from "./link";
 import type { ReconnectKey } from "./messages";
 import {
@@ -13,21 +14,37 @@ import {
 } from "./messages";
 import { randomId } from "./random";
 import { cleanPath, FolderSaver, FreeNames, settleUnfinished, whileSaving } from "./save";
-import { prove, Session } from "./session";
-import { type SavedFile, StorageError, type Store, type TransferRecord } from "./store";
+import { type End, prove, Session } from "./session";
+import { freeSpace, PageFullError, type TooLarge } from "./space";
+import {
+  DOWNLOADED_AFTER,
+  type SavedFile,
+  StorageError,
+  type Store,
+  type TransferRecord,
+} from "./store";
 import { TryGuard } from "./try-guard";
 
 const PARALLEL_SAVES = 4;
 
 const JOIN_AFTER = 300;
 
+const TRY_AGAIN_AFTER = 1000;
+/** Shorter waits are nobody's concern. */
+const SAY_AFTER = 2000;
+
+const sleep = (time: number) => new Promise((resolve) => setTimeout(resolve, time));
+
 export type Download = (content: Blob, name: string) => () => void;
+
+const WAITS_FOR_SPACE =
+  "Waiting a moment until the browser has freed the space of what was deleted. Then it goes on.";
 
 /** Never right after reading the pieces: that is when Chrome is most likely to end the page. */
 async function joined(pieces: Blob[]): Promise<Blob> {
   const [first] = pieces;
   if (first && pieces.length === 1) return first;
-  await new Promise((resolve) => setTimeout(resolve, JOIN_AFTER));
+  await sleep(JOIN_AFTER);
   return new Blob(pieces);
 }
 
@@ -53,6 +70,9 @@ export class Receiving extends Session {
   private releaseDownload = () => {};
   /** What went to the browser's downloads. */
   private arrived: { content: Blob; name: string } | null = null;
+  private freeingCopy: ReturnType<typeof setTimeout> | undefined;
+  private bytesHeld = 0;
+  private hasTooLittleSpace = false;
 
   constructor(
     id: string,
@@ -78,11 +98,24 @@ export class Receiving extends Session {
     return this.folder ? "folder" : "downloads";
   }
 
+  protected override get lacksSpace() {
+    return this.hasTooLittleSpace || this.reason === "full" || this.reason === "storage";
+  }
+
+  protected override get held() {
+    return this.ended ? this.bytesHeld : 0;
+  }
+
+  /** How much space there is here is told only to someone whose files the person wanted. */
+  protected override get goodbye(): Control {
+    return this.accepted ? super.goodbye : { type: "cancel", reason: this.reason };
+  }
+
   /** Shows the offer and what of it is already here. */
   async ask(control: ControlStream): Promise<void> {
     this.checkNumber = control.checkNumber;
     this.earlier = this.store.transfer(this.id).catch(() => null);
-    this.background(this.showArrived());
+    this.background(this.showArrived().then(() => this.judgeSpace()));
     await this.converse(control);
   }
 
@@ -146,6 +179,7 @@ export class Receiving extends Session {
       releaseEarlier();
       release();
     };
+    this.freeCopyLater();
   }
 
   /** After this, nothing here touches the stored chunks any more. */
@@ -156,15 +190,55 @@ export class Receiving extends Session {
     await this.finishing;
   }
 
-  /** Pieces that another tab still counts on stay. */
   async dismiss(isBusyElsewhere: (owner: string) => Promise<boolean>): Promise<void> {
+    clearTimeout(this.freeingCopy);
     await this.stop();
-    this.releaseDownload();
+    this.letGo();
+    await this.free(isBusyElsewhere);
+  }
+
+  /** Deletes what is stored of it. Pieces that another tab still counts on stay. */
+  async free(isBusyElsewhere: (owner: string) => Promise<boolean>): Promise<void> {
+    await this.stop();
     const earlier = await this.earlier;
     if (earlier && !(await isBusyElsewhere(earlier.owner))) {
       await this.store.forget(this.id, earlier.owner);
     }
     await this.store.forget(this.id, this.owner);
+    await this.countHeld();
+  }
+
+  /**
+   * While the person is asked: whether the browser has space for it. If not, and no folder can be
+   * chosen instead, there is nothing to ask, and both devices say so.
+   */
+  async judgeSpace(): Promise<void> {
+    if (this.stage !== "waiting") return;
+    const missing = this.size - this.transferred;
+    const tooLarge = await this.lack(missing);
+    const largest = this.files.reduce((most, { size }) => Math.max(most, size), 0);
+    const fitsInFolder = "showDirectoryPicker" in globalThis && !(await this.lack(largest));
+    if (this.stage !== "waiting") return;
+    if (tooLarge && !fitsInFolder) return this.fail(new PageFullError(tooLarge));
+    this.hasTooLittleSpace = tooLarge !== null;
+    this.setStage(
+      "waiting",
+      tooLarge && `${new PageFullError(tooLarge).message} A folder you choose now can take it.`,
+    );
+  }
+
+  override fail(error: unknown): void {
+    if (this.ended) return;
+    const isPageFull = !this.folder && isError(error) && error.name === "QuotaExceededError";
+    if (isPageFull && !(error instanceof PageFullError && error.tooLarge)) {
+      // The browser said before that there is more, so what arrived is the better number.
+      super.fail(new PageFullError({ needed: this.size, space: this.transferred }));
+    } else super.fail(error);
+  }
+
+  protected override end(stage: End, message?: string | null): void {
+    super.end(stage, message);
+    this.countHeld();
   }
 
   protected handle(message: Control): void {
@@ -195,30 +269,37 @@ export class Receiving extends Session {
     if (this.stage === "saving") control.send(await this.acceptance(control, []));
     if (this.stage === "saving" || this.ended) return;
     // First take over, then look: from now on nobody else deletes what is here.
-    await this.store.putTransfer({
-      id: this.id,
-      ...this.keyRecord,
-      owner: this.owner,
-      updated: Date.now(),
-      downloaded: false,
-      about: {
-        label: this.label,
-        from: this.peer.name,
-        files: this.files.length,
-        size: this.size,
-      },
-    });
+    await this.whenFree(() =>
+      this.store.putTransfer({
+        id: this.id,
+        ...this.keyRecord,
+        owner: this.owner,
+        updated: Date.now(),
+        downloaded: false,
+        about: {
+          label: this.label,
+          from: this.peer.name,
+          files: this.files.length,
+          size: this.size,
+          sizes: this.files.map(({ size }) => size),
+        },
+      }),
+    );
     if (this.folder) await settleUnfinished(this.store, this.id, this.owner, this.folder);
     const missing = await this.findMissing();
     const acceptance = await this.acceptance(control, missing);
     if (this.control !== control) return;
 
     this.transferred = this.size - missingBytes(missing, this.files);
+    const tooLarge = await this.lack(this.neededFor(missing));
+    if (this.control !== control) return;
+    if (tooLarge) throw new PageFullError(tooLarge);
+    this.hasTooLittleSpace = false;
     this.storedNow = 0;
     this.remaining.clear();
     for (const [file, chunks] of missing) this.remaining.set(file, chunks.length);
     const chunks = new ChunkReceiver(this.files, missing, {
-      store: (chunks) => this.store.putChunks(this.id, chunks),
+      store: (chunks) => this.whenFree(() => this.store.putChunks(this.id, chunks)),
       onStored: (chunks) => this.onStored(chunks),
       onDamaged: ({ file, chunk }) => this.control?.send({ type: "resend", file, chunk }),
       onError: (error) => this.fail(error),
@@ -237,6 +318,81 @@ export class Receiving extends Session {
     if (this.paused) control.send({ type: "pause" });
     if (this.folder) for (const file of this.files.keys()) this.saveIfComplete(file);
     if (this.remaining.size === 0) this.allStored();
+  }
+
+  /** Bytes to store here before any can go. Files in a chosen folder go as soon as they are whole. */
+  private neededFor(missing: Missing): number {
+    if (!this.folder) return missingBytes(missing, this.files);
+    return missing.reduce((most, one) => Math.max(most, missingBytes([one], this.files)), 0);
+  }
+
+  /** Null when it fits, as far as the browser says. */
+  private async lack(needed: number): Promise<TooLarge | null> {
+    let free = await freeSpace();
+    const began = Date.now();
+    while (free !== null && needed > free && this.store.spaceToCome.isWorthWaiting && !this.ended) {
+      this.sayWaiting(began);
+      await sleep(TRY_AGAIN_AFTER);
+      free = await freeSpace();
+    }
+    this.sayWaiting(null);
+    if (free === null || needed <= free) return null;
+    // Counted with what is here, as people know the size of the whole.
+    return this.folder
+      ? { needed, space: free }
+      : { needed: needed + this.transferred, space: free + this.transferred };
+  }
+
+  /** What was deleted just now may still take its space, so a full page is not the end yet. */
+  private async whenFree(write: () => Promise<void>): Promise<void> {
+    const began = Date.now();
+    while (true) {
+      const mayBeFreed = this.store.spaceToCome.isWorthWaiting;
+      try {
+        await write();
+        return this.sayWaiting(null);
+      } catch (error) {
+        const isFull = isError(error) && error.name === "QuotaExceededError";
+        if (!isFull || !mayBeFreed || this.ended) throw error;
+      }
+      this.sayWaiting(began);
+      await sleep(TRY_AGAIN_AFTER);
+    }
+  }
+
+  private sayWaiting(since: number | null): void {
+    if (this.stage !== "connecting" && this.stage !== "active") return;
+    if (since !== null && Date.now() - since < SAY_AFTER) return;
+    const message = since === null ? null : WAITS_FOR_SPACE;
+    if (this.message === message) return;
+    this.message = message;
+    this.changed();
+  }
+
+  private async countHeld(): Promise<void> {
+    await this.chunks?.settled().catch(() => {});
+    await Promise.all(this.savers);
+    this.bytesHeld = await this.store.heldBytes(this.id).catch(() => 0);
+    this.changed();
+  }
+
+  /** The browser frees the space only when nothing here refers to it. */
+  private letGo(): void {
+    this.releaseDownload();
+    this.releaseDownload = () => {};
+    this.arrived = null;
+  }
+
+  /** The browser has long made its own file by then. */
+  private freeCopyLater(): void {
+    clearTimeout(this.freeingCopy);
+    this.freeingCopy = setTimeout(() => {
+      this.letGo();
+      this.store
+        .forget(this.id, this.owner)
+        .then(() => this.countHeld())
+        .catch(() => {}); // the next start of the page tries again
+    }, DOWNLOADED_AFTER);
   }
 
   private get keyRecord() {
@@ -319,6 +475,8 @@ export class Receiving extends Session {
       this.arrived = { content, name };
       this.releaseDownload = this.download(content, name);
       await this.store.markDownloaded(this.id, this.owner);
+      this.bytesHeld = this.size;
+      this.freeCopyLater();
     }
     if (this.ended) return;
     this.control?.send({ type: "done" });

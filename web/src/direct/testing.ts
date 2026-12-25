@@ -333,6 +333,8 @@ export class FakeChannel {
   onbufferedamountlow: () => void = () => {};
   /** The most bytes that were on their way at once, as far as the sender can know. */
   static mostUnconfirmed = 0;
+  /** Every text sent, except confirmations. */
+  static controlSent: string[] = [];
   /** What a hostile page confirms instead of the truth. */
   static lie: string | null = null;
   private sent = 0;
@@ -351,6 +353,7 @@ export class FakeChannel {
 
   send(data: string | Uint8Array): void {
     const size = data.length;
+    if (typeof data === "string" && data.startsWith("{")) FakeChannel.controlSent.push(data);
     const copy = typeof data === "string" ? data : data.slice().buffer;
     this.bufferedAmount += size;
     if (typeof data !== "string") {

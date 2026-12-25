@@ -230,7 +230,7 @@ test("a device that got full without a connection says so when it is back", asyn
   await reaches(receiving, "failed");
   await connect(sending, receiving);
   await reaches(sending, "failed");
-  expect(sending.snapshot.message).toMatch(/out of space/);
+  expect(sending.snapshot.message).toMatch(/Pixel has no space left/);
 });
 
 test.each([0, 1, 100, 129, 300])("continues after a drop at message %i", async (cutAt) => {
@@ -836,7 +836,7 @@ test("the sender hears that all is well only after saving", async () => {
   await reaches(receiving, "failed");
   expect(receiving.snapshot.message).toMatch(/This device is out of space/);
   await reaches(sending, "failed");
-  expect(sending.snapshot.message).toMatch(/ is out of space. Free some up there/);
+  expect(sending.snapshot.message).toMatch(/Pixel doesn’t have enough space for this/);
 });
 
 test("a transfer never ends well when stored chunks are gone", async () => {
@@ -904,11 +904,73 @@ test("full storage gives a clear message and keeps what arrived", async () => {
   };
   await receiving.accept();
   await reaches(receiving, "failed");
-  expect(receiving.snapshot.message).toMatch(/This device is out of space/);
+  expect(receiving.snapshot.message).toMatch(/this page store only 8.3 MB/);
   await reaches(sending, "failed");
-  expect(sending.snapshot.message).toMatch(/ is out of space. Free some up there/);
+  expect(sending.snapshot.message).toMatch(/Pixel has space for only 8.3 MB/);
   expect(sending.snapshot.unsent).toBeNull();
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
+});
+
+test("the copy of a download goes after an hour, also on an open page", async () => {
+  const sending = await makeSending([file("a", "hello")]);
+  const { receiving } = await connect(sending);
+  let anHourLater = () => {};
+  const later = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((work: () => void, time?: number) => {
+    if (time !== 60 * 60 * 1000) return later(work, time);
+    anHourLater = work;
+  }) as typeof setTimeout);
+  await receiving.accept();
+  await reaches(receiving, "done");
+  expect(receiving.snapshot.held).toBe(5);
+  anHourLater();
+  await until(() => receiving.snapshot.held === 0);
+  expect(await store.transfers()).toEqual([]);
+});
+
+test("after a deletion it waits until the browser has freed the space, and only then", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving } = await connect(sending);
+  const put = store.putChunks.bind(store);
+  let isFreed = false;
+  store.putChunks = async (...args) => {
+    if (!isFreed) throw new DOMException("", "QuotaExceededError");
+    return put(...args);
+  };
+  store.spaceToCome.deleted(5 * CHUNK_SIZE, null);
+  await receiving.accept();
+  await until(() => /^Waiting a moment/.test(receiving.snapshot.message ?? ""));
+  expect(receiving.status).toBe("active");
+  isFreed = true;
+  await reaches(receiving, "done");
+  await reaches(sending, "done");
+});
+
+test("space is there again when the browser counts what was deleted no more", async () => {
+  let usage = 1000;
+  const estimate = async () => ({ quota: 1e12, usage });
+  vi.stubGlobal("navigator", { locks: new FakeLocks(), storage: { estimate } });
+  const onFree = vi.fn();
+  store.onFree = onFree;
+  store.spaceToCome.deleted(400, 1000);
+  store.spaceToCome.stored(100); // something else goes on meanwhile
+  usage = 1090;
+  await pause(1200);
+  expect(store.spaceToCome.isAwaited).toBe(true);
+  usage = 700;
+  await until(() => !store.spaceToCome.isAwaited);
+  expect(onFree).toHaveBeenCalledOnce();
+});
+
+test("counting what is held never reads the pieces, or their space would stay taken", async () => {
+  const sending = await makeSending([file("a", noise(2 * CHUNK_SIZE + 5)), file("b", "bee")]);
+  const { receiving } = await connect(sending);
+  await receiving.accept();
+  await reaches(receiving, "done");
+  const readAll = vi.spyOn(IDBObjectStore.prototype, "getAll");
+  expect(await store.heldBytes(receiving.id)).toBe(2 * CHUNK_SIZE + 5 + 3);
+  const ofChunks = readAll.mock.contexts.filter((one) => (one as IDBObjectStore).name === "chunks");
+  expect(ofChunks).toEqual([]);
 });
 
 test("a write that fails for another reason is told in plain words on both sides", async () => {
