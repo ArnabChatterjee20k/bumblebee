@@ -36,6 +36,10 @@ export class AndroidPhone {
     return new AndroidPhone(serial);
   }
 
+  static of(serial: string) {
+    return new AndroidPhone(serial);
+  }
+
   async adb(...args: string[]): Promise<string> {
     const { stdout } = await run("adb", ["-s", this.serial, ...args], {
       maxBuffer: 64 * 1024 * 1024,

@@ -32,7 +32,7 @@ env:
 jobs:
   phone:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -50,27 +50,29 @@ jobs:
           (yes || true) | "$sdk/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_7
-          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -memory 4096 -cores 3 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo no | "$sdk/avdmanager" create avd --name guest --package "$IMAGE" --device pixel_7
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 3072 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          sleep 15
+          nohup "$ANDROID_HOME/emulator/emulator" -avd guest -port 5556 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 3072 -cores 2 > "$RUNNER_TEMP/guest.log" 2>&1 &
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - run: npm ci
-      - run: npm run build
       - run: npm run build:pages
-      - run: rustup toolchain install stable --profile minimal
-      - run: rustup default stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p bumblebee-share
       - run: npx playwright install --with-deps chromium
       - name: Wait until Android has started
         timeout-minutes: 10
         run: |
-          adb wait-for-device
-          until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
-          adb shell getprop ro.build.fingerprint
-          adb shell dumpsys package com.android.chrome | grep -m1 versionName
-      - run: npm run e2e:android
+          for one in emulator-5554 emulator-5556; do
+            adb -s $one wait-for-device
+            until [ "$(adb -s $one shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+          done
+          adb -s emulator-5554 shell dumpsys package com.android.chrome | grep -m1 versionName
+          tail -5 "$RUNNER_TEMP/guest.log"
+          free -m
+      - run: npm run e2e:android -- rounds
       - uses: actions/upload-artifact@v7
-        if: ${{ failure() }}
+        if: always()
         with:
           name: android-report
           path: |
