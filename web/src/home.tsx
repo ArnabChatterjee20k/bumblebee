@@ -54,6 +54,8 @@ export interface ByHand {
     onConnecting: (connecting: Connecting) => void;
     onClose: () => void;
   }) => ComponentChildren;
+  /** Where another device has the name of this one, and what tells this one apart there. */
+  ownMarks: { at: string; mark: string }[];
   /** What the page around this one wants to be opened. */
   wanted: "receive" | "again" | null;
   onClose: () => void;
@@ -393,6 +395,15 @@ export function Home(props: {
             Others see this device as{" "}
             <strong>{session?.state ? ownName(session.state) : name}</strong>
           </p>
+          {byHand?.ownMarks.map(({ at, mark }) => (
+            <p key={`${at} ${mark}`} class="own-name">
+              On <strong class="untrusted">{at}</strong>, choose{" "}
+              <strong class="untrusted">
+                {name} {mark}
+              </strong>{" "}
+              to send to this device. Another one there has the same name.
+            </p>
+          ))}
           {props.nameNote}
         </div>
         <Transfers
