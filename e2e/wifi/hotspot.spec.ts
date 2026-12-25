@@ -184,9 +184,12 @@ test("without the camera both hear why it can't work", async ({ serve, newDevice
     await expect(report).toContainText("Here: hidden");
     await expect(report).toContainText("There: hidden");
     // As a person does where the button can't copy. New text comes every two seconds.
-    await report.selectText();
+    await report.dblclick({ position: { x: 10, y: 8 } });
+    const selected = () => page.evaluate(() => String(getSelection()).trim());
+    const word = await selected();
+    expect(word).not.toBe("");
     await page.waitForTimeout(2500);
-    expect(await page.evaluate(() => String(getSelection()))).toContain("With codes");
+    expect(await selected()).toBe(word);
     await expect(report).not.toContainText(/\d+\.\d+\.\d+\.\d+ →|\.local/);
   }
 });
