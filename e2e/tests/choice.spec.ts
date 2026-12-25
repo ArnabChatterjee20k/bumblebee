@@ -62,7 +62,7 @@ test("files meant to go directly never go through the computer", async ({
   await expect(row).toBeEnabled();
   await otherPhone.leave();
   await expect(row).toBeDisabled();
-  await expect(row).toHaveAccessibleDescription("Can’t be reached directly right now");
+  await expect(row).toHaveAccessibleDescription("Can’t be reached directly");
 
   await otherPhone.page.goto(server.address);
   await row.click();
@@ -103,6 +103,92 @@ test("the computer gets files without a question when nobody else is there", asy
   await phone.askWho(await makeFile(scratch, "photo.jpg", 1000));
   await expect(phone.transfer("photo.jpg")).toHaveCount(0);
 });
+
+test("dropped files go to whom the page names then, not when a file window was opened", async ({
+  phone,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  await phone.openChooser(); // and closed again without files, of which the page hears nothing
+  const guest = await newDevice("phone", "Guest");
+  await guest.pair(server.address, PIN);
+  await expect(chooseFiles(phone)).toHaveAccessibleDescription("Then tap who gets it.");
+  await phone.dropOnly([await makeFile(scratch, "secret.txt", 1000)]);
+  const dialog = phone.page.getByRole("dialog", { name: "Send" });
+  await expect(dialog.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
+  await expect(phone.transfer("secret.txt")).toHaveCount(0);
+
+  // Files dropped on the open list take the place of the others, and it still asks.
+  await phone.dropOnly([await makeFile(scratch, "other.txt", 1000)]);
+  await expect(dialog.getByText(/^other\.txt/)).toBeVisible();
+  await dialog.getByRole("button", { name: COMPUTER, exact: true }).click();
+  await expect(phone.transfer("other.txt")).toContainText(`Saved on ${COMPUTER}`);
+  await expect(phone.transfer("secret.txt")).toHaveCount(0);
+});
+
+for (const [width, height, text] of [
+  [390, 844, "100%"],
+  [320, 568, "100%"],
+  [320, 568, "200%"],
+  [1280, 800, "100%"],
+] as const) {
+  test(`nothing in the open list moves when devices come and go, at ${width} × ${height} with text at ${text}`, async ({
+    phone,
+    server,
+    newDevice,
+    scratch,
+  }) => {
+    const { page } = phone;
+    await page.setViewportSize({ width, height });
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = size;
+    }, text);
+    const dialog = await phone.askWho(await makeFile(scratch, "private.txt", 1000));
+    /** Where each thing that can be tapped is. A device keeps its row when it gets a number. */
+    const places = () =>
+      dialog.locator(".target, .fold, .route").evaluateAll((all) =>
+        all.map((one) => {
+          const { x, y, height } = one.getBoundingClientRect();
+          const name = one.querySelector(".target-name, .route-name")?.textContent ?? "";
+          return { name: name.replace(/ #\w{4}$/, ""), x, y, height };
+        }),
+      );
+    const way = dialog.getByRole("radio", { name: "Directly" });
+    const alone = await places();
+    expect(alone.map(({ name }) => name)).toEqual([
+      "Through a computer",
+      "Directly",
+      COMPUTER,
+      "Another device",
+    ]);
+    if (text === "100%") {
+      await expect(dialog.getByRole("button", { name: COMPUTER })).toBeInViewport({ ratio: 1 });
+    }
+
+    const name = "Guest with a long name";
+    const guests = dialog.getByRole("button", { name: new RegExp(`^${name}`) });
+    const guest = await newDevice("phone", name);
+    await guest.pair(server.address, PIN);
+    await expect(guests).toHaveCount(1);
+    await expect(dialog.getByRole("button", { name: "Everyone" })).toBeAttached();
+    const two = await places();
+    expect(two.slice(0, alone.length)).toEqual(alone);
+
+    // Now both have a number, which makes their names longer.
+    const twin = await newDevice("phone", name);
+    await twin.pair(server.address, PIN);
+    await expect(guests).toHaveCount(2);
+    await expect(guests.first()).toHaveAccessibleName(/#/);
+    const three = await places();
+    expect(three.slice(0, two.length)).toEqual(two);
+
+    await way.check();
+    await guest.leave();
+    await expect(guests.first()).toBeDisabled();
+    expect(await places()).toEqual(three);
+  });
+}
 
 test("a device that was removed can't be tapped any more", async ({
   pc,

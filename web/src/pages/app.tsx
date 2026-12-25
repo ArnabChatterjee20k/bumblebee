@@ -158,7 +158,7 @@ function Main(props: {
               key={wants.purpose.is}
               {...wants}
               introducer={introducer}
-              received={received}
+              received={wants.purpose.is === "receive" ? received : null}
               begins={
                 wants.purpose.is === "send" ||
                 (wants.purpose.is === "again" &&

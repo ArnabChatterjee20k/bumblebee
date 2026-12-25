@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderSVG } from "uqr";
 import { isHandheld } from "../device-name";
 import { WHY_CAMERA } from "../direct/own-address";
-import type { Purpose } from "../home";
+import type { Connecting, Purpose } from "../home";
 import { errorText, FieldForm, StepTitle } from "../ui";
 import type { Opened } from "./app";
 import { awaitHandedOver, codeIn, codeLink } from "./code-link";
@@ -45,9 +45,13 @@ export function Connect(props: {
   /** A transfer lost its connection, or waits for one. */
   hasTransfer: boolean;
   onConnected: (peerId: string) => void;
+  onConnecting: (connecting: Connecting) => void;
   onClose: () => void;
 }) {
   const { introducer, purpose } = props;
+  // Connecting takes a while, and other files may have been chosen since it began.
+  const latest = useRef(props);
+  latest.current = props;
   const first = (): Step => {
     if (props.received) return { at: "asking", received: props.received.code };
     return props.begins ? { at: "preparing" } : { at: "scan", code: null };
@@ -55,14 +59,20 @@ export function Connect(props: {
   const [step, setStep] = useState<Step>(first);
   const [problem, setProblem] = useState<string | null>(null);
   const link = useRef<HandLink | null>(null);
+  /** This device showed a first code, and then read the one of the other. Theirs may have too. */
+  const own = useRef<{ link: HandLink; code: string } | null>(null);
   /** Counts what the person began here. What an earlier try still finds out is of no use. */
   const tries = useRef(0);
 
+  const closeAll = () => {
+    link.current?.close();
+    own.current?.link.close();
+    link.current = own.current = null;
+  };
   /** Ends what was going on. Returns whether nothing newer has begun. */
   const startOver = (next: Step) => {
     const number = ++tries.current;
-    link.current?.close();
-    link.current = null;
+    closeAll();
     setProblem(null);
     setStep(next);
     return () => tries.current === number;
@@ -77,8 +87,9 @@ export function Connect(props: {
     const { id, name } = await introducer.add(made);
     if (!isCurrent()) return;
     link.current = null; // from now on the introducer has it
+    closeAll();
     setStep({ at: "connected", name });
-    props.onConnected(id);
+    latest.current.onConnected(id);
   };
 
   const begin = () => {
@@ -97,7 +108,11 @@ export function Connect(props: {
       .catch(failIf(isCurrent));
   };
   const answer = (received: string) => {
+    const mine = "code" in step && step.code !== null && link.current;
+    const kept = mine ? { link: mine, code: step.code as string } : null;
+    if (kept) link.current = null;
     const isCurrent = startOver({ at: "preparing" });
+    own.current = kept;
     HandLink.answer(received, explainIf(isCurrent))
       .then(async ({ link: made, code }) => {
         if (!isCurrent()) return made.close();
@@ -111,6 +126,14 @@ export function Connect(props: {
         await isConnected(made, isCurrent);
       })
       .catch(failIf(isCurrent));
+  };
+  /** Both read the first code of the other, so now nobody scans. This one goes on as the first. */
+  const goBackToOwn = () => {
+    const kept = own.current;
+    if (!kept) return;
+    own.current = null;
+    startOver({ at: "scan", code: kept.code });
+    link.current = kept.link;
   };
   const finish = async (code: string) => {
     const made = link.current;
@@ -146,10 +169,15 @@ export function Connect(props: {
   useEffect(
     () => () => {
       tries.current++;
-      link.current?.close();
+      closeAll();
+      latest.current.onConnecting("no");
     },
     [],
   );
+  const isIdle = step.at === "scan" && step.code === null;
+  const connecting = step.at === "connected" ? "done" : isIdle ? "no" : "yes";
+  // Before anything that comes from the new connection.
+  useLayoutEffect(() => latest.current.onConnecting(connecting), [connecting]);
   const isWaiting = step.at === "first" || (step.at === "scan" && step.code !== null);
   useEffect(() => {
     if (!isWaiting) return;
@@ -159,6 +187,7 @@ export function Connect(props: {
     );
   }, [isWaiting]);
 
+  const [hasNoCamera, setHasNoCamera] = useState(false);
   const showScanner = (code: string | null) => setStep({ at: "scan", code });
   return (
     // With a key, so that a step begins with its title, also for the keyboard and screen readers.
@@ -166,9 +195,7 @@ export function Connect(props: {
       {step.at === "asking" && (
         <>
           <StepTitle>
-            {purpose.is === "again" || props.hasTransfer
-              ? "Connect again?"
-              : "Get files from the other device?"}
+            {props.hasTransfer ? "Connect again?" : "Get files from the other device?"}
           </StepTitle>
           <p>
             You opened the code of another device. Go on if you just scanned it yourself, or know
@@ -222,6 +249,7 @@ export function Connect(props: {
             onText={(text) => {
               take(text).catch((error) => setProblem(errorText(error)));
             }}
+            onProblem={() => setHasNoCamera(true)}
           />
           <p class="error" role="alert">
             {problem}
@@ -238,12 +266,14 @@ export function Connect(props: {
               Back to my code
             </button>
           )}
-          <details>
+          <details open={hasNoCamera}>
             <summary>Without this camera</summary>
-            {isHandheld() && step.code !== null && (
+            {isHandheld() && (
               <p>
-                Scan it with this device’s camera app. That opens another tab, which passes the code
-                on to this one. Then come back here, and leave that tab open.
+                Scan it with this device’s camera app.{" "}
+                {step.code === null
+                  ? "That opens this page in another tab. Go on there."
+                  : "That opens another tab, which passes the code on to this one. Then come back here, and leave that tab open."}
               </p>
             )}
             <FieldForm
@@ -275,6 +305,14 @@ export function Connect(props: {
             <p class="error" role="alert">
               If it has: {step.late} Then start again there with a new code.
             </p>
+          )}
+          {own.current && (
+            <>
+              <p>Do both show “Now show this to the other device”? Then tap here on one of them:</p>
+              <button type="button" class="button" onClick={goBackToOwn}>
+                {NEXT}
+              </button>
+            </>
           )}
           <OtherWay
             title="The other device can’t scan it?"

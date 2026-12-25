@@ -337,6 +337,13 @@ label {
   outline: none;
 }
 
+/* What the person asked for is here. */
+.incoming.pointed-at {
+  border-radius: 12px;
+  outline: 4px solid var(--honey);
+  outline-offset: 4px;
+}
+
 .name-note {
   padding: 8px 6px 0;
   font-size: 0.9rem;
@@ -461,6 +468,7 @@ label {
   display: grid;
 }
 
+.target-title,
 .target-name {
   font-weight: 700;
   line-height: 1.25;
@@ -471,32 +479,42 @@ label {
   font-weight: 400;
 }
 
-.routes {
-  margin-top: 16px;
+.ways {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
 }
 
-.routes legend {
-  padding: 0;
-  font-weight: 700;
+.route-name {
+  font-size: 0.95rem;
 }
 
 .route {
-  align-items: flex-start;
+  gap: 8px;
   min-height: 44px;
-  padding: 8px 4px;
+}
+
+/* The longer text is there too, but not to be seen. */
+.roomy {
+  display: grid;
+}
+
+.roomy > *,
+.roomy::after {
+  grid-area: 1 / 1;
+}
+
+.roomy::after {
+  content: attr(data-room);
+  visibility: hidden;
 }
 
 .route input {
   flex: none;
   width: 20px;
   height: 20px;
-  margin: 1px 0 0;
+  margin: 0;
   accent-color: var(--honey);
-}
-
-.route-name,
-.route-about {
-  display: block;
 }
 
 .route-about {
@@ -733,6 +751,16 @@ label {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .incoming.pointed-at {
+    animation: point 0.75s ease-in-out 2;
+  }
+
+  @keyframes point {
+    50% {
+      outline-offset: 10px;
+    }
+  }
+
   .moving .fill {
     animation: fly 1.1s linear infinite;
     transition: width 0.3s linear;
@@ -858,6 +886,14 @@ summary {
   overflow-wrap: anywhere;
 }
 
+.dialog.pinned {
+  --top: clamp(12px, 8svh, 80px);
+  margin-top: var(--top);
+  max-height: calc(100dvh - var(--top) - 12px);
+  /* A bar for scrolling would make the texts narrower, and rows higher. */
+  scrollbar-gutter: stable;
+}
+
 .dialog::backdrop {
   background: rgb(20 16 6 / 0.6);
 }
@@ -947,6 +983,10 @@ code {
   border-radius: 12px;
   background: var(--ink);
   object-fit: cover;
+}
+
+.also-waiting {
+  margin-top: 12px;
 }
 
 .to-list {

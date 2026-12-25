@@ -309,3 +309,23 @@ test("what was received stays at the top until it is removed", async ({
   await expect(otherPhone.transfer("beach.mp4")).toHaveCount(0);
   await expect(top).toHaveCount(0);
 });
+
+test("Receive shows a file that waits already", async ({ phone, otherPhone, scratch }) => {
+  const { page } = otherPhone;
+  await page.setViewportSize({ width: 320, height: 568 });
+  phone.sendTo(otherPhone.name, "Through a computer");
+  await phone.chooseFiles(await makeFile(scratch, "beach.mp4", 1000));
+  const top = forYou(otherPhone);
+  await expect(top).toContainText("sent you beach.mp4");
+  const receive = page.getByRole("button", { name: "Receive", exact: true });
+  await receive.click();
+  await expect(top).toBeFocused();
+  await expect(top.getByRole("link", { name: "Download", exact: true })).toBeInViewport({
+    ratio: 1,
+  });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await top.getByRole("button", { name: "Not now" }).click();
+  await receive.click();
+  await expect(page.getByRole("heading", { name: "Ready for files" })).toBeVisible();
+});

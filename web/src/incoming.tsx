@@ -56,6 +56,7 @@ function isForPerson({ sender, recipient, complete }: Transfer, { me }: ServerSt
 
 /** How long nobody must have touched anything before the page may move. */
 const QUIET_MS = 1500;
+const POINT_MS = 1500;
 const TOUCHES = ["pointerdown", "pointermove", "keydown", "scroll"];
 
 /**
@@ -67,6 +68,7 @@ export function useIncoming(waiting: Waiting[]) {
   const [placed, setPlaced] = useState(() => waiting.map(({ key }) => key));
   const [inView, setInView] = useState(true);
   const [settling, setSettling] = useState(false);
+  const [isPointedAt, setPointedAt] = useState(false);
   const section = useRef<HTMLElement>(null);
   const below = useRef<HTMLElement>(null);
   const touchedAt = useRef(Number.NEGATIVE_INFINITY);
@@ -136,11 +138,14 @@ export function useIncoming(waiting: Waiting[]) {
     asking.length > 0 && (asking.some(({ key }) => !placed.includes(key)) || !inView);
   const show = () => {
     place();
+    // Without it nothing would seem to happen when the page is there already.
+    setPointedAt(true);
+    setTimeout(() => setPointedAt(false), POINT_MS);
     // The new cards are there after the next drawing.
     setTimeout(() => {
       section.current?.scrollIntoView({ block: "start" });
       section.current?.focus({ preventScroll: true });
     });
   };
-  return { shown, section, below, settling, bar: needsBar ? show : null };
+  return { shown, section, below, settling, isPointedAt, show, bar: needsBar ? show : null };
 }

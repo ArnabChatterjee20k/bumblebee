@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ServerState } from "./api";
 import type { OutgoingFile } from "./direct";
 import { howChosen } from "./files";
@@ -18,10 +19,29 @@ import { StepTitle } from "./ui";
 
 const about = ({ target, isGone }: Row, direct: boolean): string => {
   if (isGone) return "No longer connected";
-  if (direct && !target.peerId) return "Can’t be reached directly right now";
+  if (direct && !target.peerId) return "Can’t be reached directly";
   if (target.key === COMPUTER) return direct ? "The page open there" : "Saves it in its folder";
   if (target.kind === "everyone") return "All devices, also ones that connect later";
-  return target.online ? "Online" : "Not here right now. Gets it later";
+  return target.online ? "Online" : "Not here now. Gets it later";
+};
+
+/** The number of a device with a common name. */
+const MARK = / #\w{4}$/;
+
+const longest = (texts: string[]) => texts.reduce((a, b) => (b.length > a.length ? b : a));
+
+/** The longest that can be said about it, whatever happens to it while the list is open. */
+const longestAbout = (target: Target, ways: boolean[]) => {
+  const both = [true, false];
+  return longest(
+    ways.flatMap((direct) =>
+      both.flatMap((online) =>
+        [null, "reachable"].flatMap((peerId) =>
+          both.map((isGone) => about({ target: { ...target, online, peerId }, isGone }, direct)),
+        ),
+      ),
+    ),
+  );
 };
 
 export function describeFiles(files: OutgoingFile[]): string {
@@ -46,26 +66,20 @@ export function ChooseRecipient(props: {
   const [prefersDirect, setPrefersDirect] = useState(wayBefore);
   const [showsAway, setShowsAway] = useState(false);
   const id = useId();
-  // The last tap in the browser's own window can be a double tap.
-  const [settling, setSettling] = useState(true);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettling(false), SETTLE_MS);
-    return () => clearTimeout(timer);
-  }, []);
   // A row that moved under a finger would send the files to someone else.
   const rows = useRef<Row[]>([]);
   rows.current = keepPlaces(rows.current, props.targets);
-  // They stay once they were shown, or they would vanish under the finger that picks one.
-  const showedWays = useRef(prefersDirect);
-  showedWays.current ||= rows.current.some(({ target }) => target.peerId);
-  const hasWays = state !== null && showedWays.current;
-  const direct = state === null || (hasWays && prefersDirect);
+  const hasWays = state !== null;
+  const direct = !hasWays || prefersDirect;
   const [awayAtFirst] = useState(() => new Set(foldAway(props.targets).map(({ key }) => key)));
   const isFolded = ({ target }: Row) => awayAtFirst.has(target.key);
+  const through = `${state?.computer} passes it on, now or later. You can close this page once it’s sent.`;
   const pickWay = (isDirect: boolean) => {
     setPrefersDirect(isDirect);
     rememberWay(isDirect);
   };
+  const list = useRef<HTMLUListElement>(null);
+  const settling = useStill(list);
   const row = (item: Row) => {
     const { target, isGone } = item;
     return (
@@ -82,18 +96,26 @@ export function ChooseRecipient(props: {
             <Icon name={target.kind} />
           </span>
           <span class="target-text">
-            <span class="target-name" id={`${id}-${target.key}`}>
-              {target.name}
-            </span>
-            <span class="target-about" id={`${id}-${target.key}-about`}>
-              {about(item, direct)}
-            </span>
+            {/* Another one with this name gives it a number, at most this wide. */}
+            <Roomy class="target-title" for={`${target.name.replace(MARK, "")} #DDDD`}>
+              <span class="target-name" id={`${id}-${target.key}`}>
+                {target.name}
+              </span>
+            </Roomy>
+            <Roomy
+              class="target-about"
+              for={longestAbout(target, hasWays ? [true, false] : [true])}
+            >
+              <span id={`${id}-${target.key}-about`}>{about(item, direct)}</span>
+            </Roomy>
           </span>
         </button>
       </li>
     );
   };
   const folded = rows.current.filter(isFolded);
+  const unfolded = rows.current.filter((item) => !isFolded(item));
+  const [countAtFirst] = useState(unfolded.length);
   return (
     <div class="invite">
       <StepTitle id={`${id}-title`}>Who gets it?</StepTitle>
@@ -105,8 +127,39 @@ export function ChooseRecipient(props: {
           </>
         )}
       </p>
-      <ul class={settling ? "targets settling" : "targets"} aria-labelledby={`${id}-title`}>
-        {rows.current.filter((item) => !isFolded(item)).map(row)}
+      {hasWays && (
+        <fieldset class="routes">
+          <legend class="visually-hidden">How to send</legend>
+          <div class="ways">
+            <Way
+              id={`${id}-through`}
+              name="Through a computer"
+              checked={!direct}
+              onChoose={() => pickWay(false)}
+            />
+            <Way
+              id={`${id}-directly`}
+              name="Directly"
+              checked={direct}
+              onChoose={() => pickWay(true)}
+            />
+          </div>
+          <Roomy class="route-about" for={longest([through, DIRECTLY])}>
+            <span id={`${id}-through-about`} hidden={direct}>
+              {through}
+            </span>
+            <span id={`${id}-directly-about`} hidden={!direct}>
+              {DIRECTLY}
+            </span>
+          </Roomy>
+        </fieldset>
+      )}
+      <ul
+        ref={list}
+        class={settling ? "targets settling" : "targets"}
+        aria-labelledby={`${id}-title`}
+      >
+        {unfolded.slice(0, countAtFirst).map(row)}
         {folded.length > 0 && (
           <li class="target-row" key="fold">
             <button
@@ -132,37 +185,45 @@ export function ChooseRecipient(props: {
             </span>
           </button>
         </li>
+        {/* After everything that was there, or a tap on that would send the files to them. */}
+        {unfolded.slice(countAtFirst).map(row)}
       </ul>
-      {hasWays && (
-        <fieldset class="routes">
-          <legend>How to send</legend>
-          <Way
-            id={`${id}-through`}
-            name="Through a computer"
-            about={`${state?.computer} passes it on, now or later. You can close this page once it’s sent.`}
-            checked={!direct}
-            onChoose={() => pickWay(false)}
-          />
-          <Way
-            id={`${id}-directly`}
-            name="Directly"
-            about="Straight to the other device. Someone there has to accept it. Keep this page open on both."
-            checked={direct}
-            onChoose={() => pickWay(true)}
-          />
-        </fieldset>
-      )}
     </div>
   );
 }
 
-const Way = (props: {
-  id: string;
-  name: string;
-  about: string;
-  checked: boolean;
-  onChoose: () => void;
-}) => (
+const DIRECTLY = "Straight to it. Someone there has to accept it. Keep this page open on both.";
+
+/** Takes as much room as the longer text would, so that nothing moves when the text changes. */
+const Roomy = (props: { for: string; class?: string; children: ComponentChildren }) => (
+  <span class={`roomy ${props.class ?? ""}`} data-room={props.for}>
+    {props.children}
+  </span>
+);
+
+/**
+ * Whether taps are ignored: right after the list opens, because the last tap in the browser's own
+ * window can be a double tap, and if a row moved after all, for example with a new name.
+ */
+function useStill(list: { current: HTMLElement | null }): boolean {
+  const [settling, setSettling] = useState(true);
+  const places = useRef<number[]>([]);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useLayoutEffect(() => {
+    const before = places.current;
+    places.current = [...(list.current?.children ?? [])].map(
+      (row) => (row as HTMLElement).offsetTop,
+    );
+    if (before.length > 0 && before.every((place, row) => place === places.current[row])) return;
+    setSettling(true);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setSettling(false), SETTLE_MS);
+  });
+  useLayoutEffect(() => () => clearTimeout(timer.current), []);
+  return settling;
+}
+
+const Way = (props: { id: string; name: string; checked: boolean; onChoose: () => void }) => (
   <label class="route">
     <input
       type="radio"
@@ -172,13 +233,8 @@ const Way = (props: {
       aria-describedby={`${props.id}-about`}
       onChange={props.onChoose}
     />
-    <span>
-      <span class="route-name" id={props.id}>
-        {props.name}
-      </span>
-      <span class="route-about" id={`${props.id}-about`}>
-        {props.about}
-      </span>
+    <span class="route-name" id={props.id}>
+      {props.name}
     </span>
   </label>
 );

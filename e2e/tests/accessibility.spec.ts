@@ -32,6 +32,9 @@ test("every control has a name, on every screen", async ({
   await expect(otherPhone.page.getByRole("button", { name: "Accept" })).toBeVisible();
   // Reads out what happens, without having to look for it.
   await expect(phone.page.getByRole("status").first()).toContainText("photo.jpg");
+  await everythingHasAName(otherPhone.page);
+  // Receive would show it as long as it waits.
+  await otherPhone.page.getByRole("button", { name: "Decline" }).click();
   for (const { page } of [pc, phone, otherPhone]) {
     await everythingHasAName(page);
     for (const dialog of ["Receive", "Settings"]) {
@@ -81,6 +84,7 @@ test("everything fits with text twice as large", async ({ phone, otherPhone, scr
   await page.evaluate(() => {
     document.documentElement.style.fontSize = "200%";
   });
+  await page.getByRole("button", { name: "Decline" }).click();
   for (const dialog of ["Receive", "Settings", "Change computer"]) {
     const button = page.getByRole("button", { name: dialog });
     await button.scrollIntoViewIfNeeded();

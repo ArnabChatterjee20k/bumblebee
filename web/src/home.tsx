@@ -41,10 +41,14 @@ import { useDirectSends } from "./unfinished-sends";
 /** Why two devices get connected: to send these files, to get some, or to go on with a transfer. */
 export type Purpose = { is: "send"; what: string } | { is: "receive" } | { is: "again" };
 
+/** Whether closing the window would end something. */
+export type Connecting = "no" | "yes" | "done";
+
 export interface ByHand {
   codes: (props: {
     purpose: Purpose;
     onConnected: (peerId: string) => void;
+    onConnecting: (connecting: Connecting) => void;
     onClose: () => void;
   }) => ComponentChildren;
   /** What the page around this one wants to be opened. */
@@ -143,25 +147,29 @@ export function Home(props: {
   };
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   const sendDirectly = (peerId: string, files: OutgoingFile[]) => {
-    close();
     setSendProblem(null);
     directSends.send(peerId, files).catch((error) => setSendProblem(errorText(error)));
   };
   const sendTo = ({ peerId, recipient }: Target, isDirect: boolean, files: OutgoingFile[]) => {
-    if (isDirect && peerId) return sendDirectly(peerId, files);
-    if (!recipient) return;
-    session?.send(recipient, files);
-    close();
+    if (!isDirect && recipient) session?.send(recipient, files);
+    else if (isDirect && peerId) sendDirectly(peerId, files);
   };
-  /** Who was named on the screen when the browser's own window opened. Another one may be there now. */
-  const meant = useRef<string | null | undefined>(undefined);
-  const chosen = (files: OutgoingFile[]) => {
+  const newest = useRef<OutgoingFile[]>(undefined);
+  /** `to`: who was named when the person began to choose. Without it, or when it left, the page asks. */
+  const chosen = (files: OutgoingFile[], to?: string) => {
     setSendProblem(null);
-    const key = meant.current === undefined ? only?.key : meant.current;
-    const target = recipients.find((one) => one.key === key);
-    meant.current = undefined;
+    const target = to === undefined ? undefined : recipients.find(({ key }) => key === to);
     if (target) return sendTo(target, byHand !== undefined, files);
-    const ask = (isAnyone: boolean) => setOpen({ is: isAnyone ? "recipient" : "code", files });
+    newest.current = files;
+    const ask = (isAnyone: boolean) => {
+      if (newest.current !== files) return;
+      // A window that was about getting files is over, and so is its question.
+      byHand?.onClose();
+      // The step stays, so a code that someone is scanning is still good.
+      setOpen((now) =>
+        now && "files" in now ? { ...now, files } : { is: isAnyone ? "recipient" : "code", files },
+      );
+    };
     if (recipients.length > 0 || !session) return ask(recipients.length > 0);
     // Someone may have connected since the computer was asked, and must not look like a newcomer.
     const late = new Promise((resolve) => setTimeout(resolve, ANSWER_AT_MOST));
@@ -179,13 +187,19 @@ export function Home(props: {
     session?.send({ kind: "device", id: newcomer.id }, open.files);
     close();
   }, [newcomer?.id, newcomer?.isInvited]);
+  const [connecting, setConnecting] = useState<Connecting>("no");
   const askedBefore = useRef(asking.map(({ key }) => key));
+  const cameMeanwhile = useRef(false);
   useEffect(() => {
     const isNew = asking.some(({ key }) => !askedBefore.current.includes(key));
     askedBefore.current = asking.map(({ key }) => key);
-    // What the window was open for has come.
-    if (isNew && open?.is === "receive") close();
-  }, [asking.map(({ key }) => key).join()]);
+    if (open?.is !== "receive") cameMeanwhile.current = false;
+    else {
+      cameMeanwhile.current ||= isNew;
+      // What the window was open for has come. But closing it would end connecting to another device.
+      if (connecting === "done" ? cameMeanwhile.current : isNew && connecting === "no") close();
+    }
+  }, [asking.map(({ key }) => key).join(), connecting]);
 
   const title = asking[0] ? `(${asking.length}) ${asking[0].text}` : "bumblebee";
   useEffect(() => {
@@ -244,7 +258,12 @@ export function Home(props: {
       )}
       <main class={incoming.settling ? "home settling" : "home"}>
         {incoming.shown.length > 0 && (
-          <section ref={incoming.section} class="incoming" aria-label="For you" tabIndex={-1}>
+          <section
+            ref={incoming.section}
+            class={incoming.isPointedAt ? "incoming pointed-at" : "incoming"}
+            aria-label="For you"
+            tabIndex={-1}
+          >
             <h2>For you</h2>
             <Incoming
               waiting={incoming.shown}
@@ -257,27 +276,19 @@ export function Home(props: {
         )}
         <div class="sending">
           <SendPanel
-            to={
-              only ? (
-                <>
-                  <span class="untrusted">
-                    To <strong>{only.name}</strong>
-                  </span>{" "}
-                  <button type="button" class="button" onClick={() => setWantsOther(true)}>
-                    Someone else
-                  </button>
-                </>
-              ) : recipients.length > 0 ? (
-                "Then tap who gets it."
-              ) : (
-                "Then the other device scans a code."
-              )
+            named={only}
+            onSomeoneElse={() => setWantsOther(true)}
+            otherwise={
+              recipients.length > 0
+                ? "Then tap who gets it."
+                : "Then the other device scans a code."
             }
-            onOpen={() => {
-              meant.current = only?.key ?? null;
-            }}
+            behind={
+              !open && !choosingComputer ? "nothing" : open && "files" in open ? "files" : "other"
+            }
             onChoose={chosen}
-            onReceive={() => setOpen({ is: "receive" })}
+            // What waits already is what they want to receive.
+            onReceive={() => (asking.length > 0 ? incoming.show() : setOpen({ is: "receive" }))}
           />
           {sendProblem && (
             <p class="error" role="alert">
@@ -321,14 +332,17 @@ export function Home(props: {
       </main>
       {/* One window for all steps: closing it goes back in the history, and would close the next. */}
       {open && open.is !== "settings" && (
-        <Dialog title={TITLES[open.is]} onClose={close}>
+        <Dialog title={TITLES[open.is]} isPinned onClose={close}>
           {open.is === "recipient" && (
             <ChooseRecipient
               files={open.files}
               targets={recipients}
               state={session?.state ?? null}
               newcomer={open.newcomer ?? null}
-              onSend={(target, isDirect) => sendTo(target, isDirect, open.files)}
+              onSend={(target, isDirect) => {
+                sendTo(target, isDirect, open.files);
+                close();
+              }}
               onOther={() => setOpen({ is: "code", files: open.files })}
             />
           )}
@@ -338,7 +352,10 @@ export function Home(props: {
               <p class="untrusted">Then it gets {describeFiles(open.files)}.</p>
               <CodeForOther
                 {...{ session, direct, settings, settingsProblem }}
-                onUsed={({ id }) => sendDirectly(id, open.files)}
+                onUsed={({ id }) => {
+                  sendDirectly(id, open.files);
+                  close();
+                }}
               />
             </div>
           )}
@@ -356,10 +373,16 @@ export function Home(props: {
                   : { is: open.is },
               onConnected: (id) => {
                 if (open.is === "code") sendDirectly(id, open.files);
-                else if (open.is === "again") close();
+                if (open.is !== "receive") close();
               },
+              onConnecting: setConnecting,
               onClose: close,
             })}
+          {(open.is === "receive" || open.is === "again") && asking[0] && (
+            <p class="untrusted also-waiting" role="status">
+              {asking[0].text}. It waits until this window is closed.
+            </p>
+          )}
           {/* Below the code, so that it doesn't move when someone arrives. */}
           {open.is === "code" && recipients.length > 0 && (
             <button

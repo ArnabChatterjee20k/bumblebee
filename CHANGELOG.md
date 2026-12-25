@@ -10,7 +10,7 @@
 
 - The page starts with **Send** and **Receive**. Choose files or a folder, then tap who gets them. If no other device is there yet, a code shows at
   once, and the files are offered as soon as the other device has scanned it. **Receive** says what to do on the other device, or opens the camera
-  where the page may use it. "Add device" is gone.
+  where the page may use it, or shows the files that wait already. "Add device" is gone.
 - The page no longer keeps a chosen device. It asks who gets the files each time, and only remembers **Directly**. When the computer is the only
   other device, the page names it, and files go there without a question.
 - With devices that were connected by two codes, the check number is behind "Check that it's them". The scanned codes already say who it is.

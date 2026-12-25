@@ -54,7 +54,11 @@ function whyNot(error: unknown): string {
 }
 
 /** Shows the camera, and calls back with every new text that it reads. */
-export function Scanner(props: { onText: (text: string) => void }) {
+export function Scanner(props: {
+  onText: (text: string) => void;
+  /** There is no camera, or this page may not use it. */
+  onProblem: () => void;
+}) {
   const video = useRef<HTMLVideoElement>(null);
   const onText = useRef(props.onText);
   onText.current = props.onText;
@@ -95,6 +99,7 @@ export function Scanner(props: { onText: (text: string) => void }) {
       if (isOver) return;
       stop();
       setProblem(whyNot(error));
+      props.onProblem();
     });
     return stop;
   }, []);

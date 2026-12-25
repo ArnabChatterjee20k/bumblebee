@@ -63,13 +63,18 @@ export class Device {
   /** Drops files and folders on the page, as from a file manager. */
   async drop(paths: string[]): Promise<void> {
     const before = await this.beforeChoosing();
+    await this.dropOnly(paths);
+    await this.finishChoosing(before);
+  }
+
+  /** Drops them, and stops where the page asks something. */
+  async dropOnly(paths: string[]): Promise<void> {
     const session = await this.page.context().newCDPSession(this.page);
     const data = { items: [], files: paths, dragOperationsMask: 1 };
     for (const type of ["dragEnter", "dragOver", "drop"] as const) {
       await session.send("Input.dispatchDragEvent", { type, x: 100, y: 100, data });
     }
     await session.detach();
-    await this.finishChoosing(before);
   }
 
   private get sendDialog(): Locator {

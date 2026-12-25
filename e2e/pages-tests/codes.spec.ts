@@ -546,3 +546,124 @@ test("a tab that passed on a second code takes a first one later", async ({
   await tab.goto(await codeLink(laptop.page));
   await tab.getByRole("button", { name: "Connect here instead" }).or(receiveButton(tab)).click();
 });
+
+const heading = (device: Device, name: string) => device.page.getByRole("heading", { name });
+
+test("after “Someone else” dropped files are asked about, also when a file window was open before", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
+  await phone.openChooser(); // and closed again without files
+  await phone.page.getByRole("button", { name: "Someone else" }).click();
+  await phone.dropOnly([await makeFile(scratch, "two.txt", 100)]);
+  await expect(heading(phone, "Who gets it?")).toBeVisible();
+  await expect(phone.transfer("two.txt")).toHaveCount(0);
+});
+
+test("files dropped while the code shows are the ones that are sent", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  await send(phone, await makeFile(scratch, "old.txt", 100));
+  const newer = await makeFile(scratch, "new.txt", 100);
+  const link = await codeLink(phone.page);
+  await phone.dropOnly([newer]);
+  await expect(phone.page.getByText("Sends new.txt")).toBeVisible();
+  expect(await codeLink(phone.page)).toBe(link);
+  await openCode(phone, laptop);
+  const tab = await phone.page.context().newPage();
+  await tab.goto(await codeLink(laptop.page));
+  await isOffered(phone, laptop, newer);
+  await expect(laptop.transfer("old.txt")).toHaveCount(0);
+});
+
+test("a tap on Receive never sends files", async ({ phone, laptop, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", 100);
+  const mine = await makeFile(scratch, "mine.txt", 100);
+  await send(phone, film);
+  const question = heading(laptop, "Get files from the other device?");
+  const chooser = await laptop.openChooser();
+  await laptop.page.goto(await codeLink(phone.page));
+  await expect(question).toBeVisible();
+  await laptop.dropOnly([mine]);
+  await laptop.page.waitForTimeout(300);
+  await expect(question).toBeVisible();
+
+  // Files from a window that was open before are for sending, so the question is over.
+  await chooser.setFiles(mine);
+  await expect(heading(laptop, FIRST)).toBeVisible();
+  await expect(receiveButton(laptop.page)).toHaveCount(0);
+  await laptop.closeDialog();
+
+  await laptop.page.goto(await codeLink(phone.page));
+  await receiveButton(laptop.page).click();
+  await expect(heading(laptop, SECOND)).toBeVisible();
+  await laptop.dropOnly([mine]);
+  await finishWith(phone, laptop.page);
+  await isOffered(phone, laptop, film);
+  await expect(phone.transfer("mine.txt")).toHaveCount(0);
+});
+
+test("an offer from one device doesn't end connecting to another", async ({
+  phone,
+  laptop,
+  newDevice,
+  baseURL,
+  scratch,
+}) => {
+  const one = await makeFile(scratch, "one.txt", 100);
+  await connect(phone, laptop, one);
+  await laptop.accept("one.txt");
+  const tablet = await prepare(await newDevice("phone", "Tablet"), baseURL ?? "");
+  const film = await makeFile(scratch, "film.mp4", 100);
+  await send(tablet, film);
+  await openInWindow(laptop, tablet);
+  await expect(heading(laptop, SECOND)).toBeVisible();
+  await (await phone.openChooser()).setFiles(await makeFile(scratch, "two.txt", 100));
+  await expect(laptop.page.getByRole("dialog")).toContainText("wants to send you two.txt");
+  await finishWith(tablet, laptop.page);
+  await isOffered(tablet, laptop, film);
+  await expect(laptop.transfer("two.txt")).toContainText("wants to send you");
+});
+
+test("two people who both tapped Send and scan each other get on", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  await send(phone, await makeFile(scratch, "from-phone.txt", 100));
+  await send(laptop, await makeFile(scratch, "from-laptop.txt", 100));
+  const codes = new Map<Device, string>();
+  for (const device of [phone, laptop]) codes.set(device, await codeLink(device.page));
+  const paste = async ({ page }: Device, link: string) => {
+    await page.getByText("Without this camera").click();
+    await page.getByLabel("Paste its link").fill(link);
+    await connectButton(page).click();
+  };
+  for (const { page } of [phone, laptop]) await page.getByRole("button", { name: NEXT }).click();
+  await Promise.all([paste(phone, codes.get(laptop) ?? ""), paste(laptop, codes.get(phone) ?? "")]);
+  for (const device of [phone, laptop]) await expect(heading(device, SECOND)).toBeVisible();
+  // As the text on the other one says.
+  await phone.page.getByRole("button", { name: NEXT }).click();
+  await look(phone, laptop);
+  await expect(laptop.transfer("from-phone.txt")).toContainText("wants to send you");
+  await expect(phone.transfer("from-laptop.txt")).toContainText("wants to send you");
+});
+
+test("without a camera the other way is there at once", async ({ phone, laptop }) => {
+  for (const { page } of [phone, laptop]) {
+    await page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = () =>
+        Promise.reject(new DOMException("No", "NotAllowedError"));
+    });
+    await page.getByRole("button", { name: "Receive", exact: true }).click();
+    await expect(page.getByText("may not use the camera")).toBeVisible();
+    await expect(page.getByLabel("Paste its link")).toBeVisible();
+  }
+  const app = (device: Device) => device.page.getByText("camera app");
+  await expect(app(phone)).toBeVisible();
+  await expect(app(laptop)).toHaveCount(0);
+});

@@ -10,7 +10,13 @@ import { useSettling } from "./settling";
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Something went wrong.";
 
-export function Dialog(props: { title: string; onClose: () => void; children: ComponentChildren }) {
+export function Dialog(props: {
+  title: string;
+  /** Its top edge stays when what is in it grows, and so does everything that was there. */
+  isPinned?: boolean;
+  onClose: () => void;
+  children: ComponentChildren;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -18,7 +24,12 @@ export function Dialog(props: { title: string; onClose: () => void; children: Co
     return closeOnBack(() => dialog.current?.close());
   }, []);
   return (
-    <dialog ref={dialog} class="dialog" aria-labelledby={titleId} onClose={props.onClose}>
+    <dialog
+      ref={dialog}
+      class={props.isPinned ? "dialog pinned" : "dialog"}
+      aria-labelledby={titleId}
+      onClose={props.onClose}
+    >
       <header class="dialog-header">
         <h2 id={titleId}>{props.title}</h2>
         <button
@@ -54,12 +65,14 @@ export function ChooseButton(props: {
   disabled?: boolean;
   /** The id of the text that says who gets the files. */
   describedBy?: string;
-  /** Before the browser's own window opens. */
-  onOpen?: () => void;
-  onChoose: (files: OutgoingFile[]) => void;
+  /** The key of the device that the page names as the one that gets the files. */
+  to?: string;
+  /** `to` is the one named when the browser's own window opened. Another may be named by now. */
+  onChoose: (files: OutgoingFile[], to?: string) => void;
   onProblem: (message: string) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const namedThen = useRef<string | undefined>(undefined);
   if (props.folder && !canChooseFolder()) {
     return <p class="note">This browser can’t send whole folders. Choose files instead.</p>;
   }
@@ -72,7 +85,7 @@ export function ChooseButton(props: {
     if (props.folder && !files.some(({ path }) => path.includes("/"))) {
       return props.onProblem("This browser can’t send whole folders. Choose files instead.");
     }
-    props.onChoose(files);
+    props.onChoose(files, namedThen.current);
   };
   return (
     <>
@@ -82,7 +95,7 @@ export function ChooseButton(props: {
         disabled={props.disabled}
         aria-describedby={props.describedBy}
         onClick={() => {
-          props.onOpen?.();
+          namedThen.current = props.to;
           input.current?.click();
         }}
       >

@@ -178,6 +178,7 @@ export function Receive(props: CodeProps & { name: string; othersAreHere: boolea
   const [showsCode, setShowsCode] = useState(false);
   const [connected, setConnected] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [sees, setSees] = useState(canScan);
   const isHost = state?.me.owner === true && onComputer();
   const scanned = (text: string) => {
     const link = pairingLink(text, location.origin);
@@ -221,8 +222,8 @@ export function Receive(props: CodeProps & { name: string; othersAreHere: boolea
           <hr />
           {canScan() && (
             <>
-              <p>Does it show a code? Hold it in front of this camera.</p>
-              <Scanner onText={scanned} />
+              {sees && <p>Does it show a code? Hold it in front of this camera.</p>}
+              <Scanner onText={scanned} onProblem={() => setSees(false)} />
               <p class="error" role="alert">
                 {problem}
               </p>
@@ -230,7 +231,7 @@ export function Receive(props: CodeProps & { name: string; othersAreHere: boolea
           )}
           <FieldForm
             label="Code from the other device"
-            hint={canScan() ? undefined : "Or scan its QR code with this device’s camera app."}
+            hint={sees ? undefined : "Or scan its QR code with this device’s camera app."}
             action="Connect"
             done="Connected. The files show up here."
             numeric
