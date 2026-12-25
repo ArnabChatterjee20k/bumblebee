@@ -467,6 +467,45 @@ test("a first code that was opened twice works with either second code", async (
   await isOffered(phone, newer, film);
 });
 
+test("when the browser fails to start a connection, the page tries again by itself", async ({
+  phone,
+  scratch,
+}) => {
+  const { page } = phone;
+  await page.addInitScript(() => {
+    const { prototype } = RTCPeerConnection;
+    const start = prototype.setLocalDescription;
+    const startOrFail = async function (this: RTCPeerConnection, ...wanted: unknown[]) {
+      const { failures } = sessionStorage; // one for all frames
+      if (failures > 0) {
+        sessionStorage.failures = failures - 1;
+        throw new DOMException("Failed to execute 'setLocalDescription'", "OperationError");
+      }
+      return Reflect.apply(start, this, wanted);
+    };
+    Object.assign(prototype, { setLocalDescription: startOrFail });
+  });
+  await page.reload();
+  const fail = (times: number) =>
+    page.evaluate((times) => {
+      sessionStorage.failures = times;
+    }, times);
+  const code = page.getByRole("img", { name: "QR code" });
+  await fail(1);
+  await send(phone, await makeFile(scratch, "film.mp4", 100));
+  await expect(code).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.failures)).toBe("0");
+
+  await page.getByRole("button", { name: "Close" }).click();
+  await fail(2);
+  await (await phone.openChooser()).setFiles(await makeFile(scratch, "song.mp3", 100));
+  const alert = page.getByRole("dialog").getByRole("alert");
+  await expect(alert).toContainText("The browser could not start the connection.");
+  await expect(alert).not.toContainText("Failed to execute");
+  await page.getByRole("button", { name: "Start again with a new code" }).click();
+  await expect(code).toBeVisible();
+});
+
 test("a person may take a minute to scan the second code", async ({ phone, laptop, scratch }) => {
   test.slow();
   const film = await makeFile(scratch, "film.mp4", 100);

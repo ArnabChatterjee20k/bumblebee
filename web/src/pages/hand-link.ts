@@ -81,24 +81,36 @@ export class HandLink {
    * about to ask for the camera.
    */
   static offer(onAsk?: () => void): Promise<{ link: HandLink; code: string }> {
-    return withOwnAddress(async (isHidden) => {
-      const link = new HandLink(randomId().slice(0, 2 * ID_BYTES), isHidden);
-      return { link, code: await link.describe("offer") };
-    }, onAsk);
+    const id = randomId().slice(0, 2 * ID_BYTES);
+    return withOwnAddress((isHidden) => HandLink.make(id, isHidden), onAsk);
   }
 
   /** The second device: reads the code of the first one, and shows one of its own. */
   static async answer(text: string, onAsk?: () => void): Promise<{ link: HandLink; code: string }> {
     const offer = readCode(text);
     if (offer.kind !== "offer") throw new CodeError(WRONG_CODE);
-    const make = async (isHidden: boolean) => {
-      const link = new HandLink(offer.id, isHidden);
-      await link.take(offer);
-      return { link, code: await link.describe("answer") };
-    };
+    const make = (isHidden: boolean) => HandLink.make(offer.id, isHidden, offer);
     // One of the two has to tell its address. If the first did, this one need not ask.
     if (openAddress(offer)) return make(true);
     return withOwnAddress(make, onAsk);
+  }
+
+  /** Browsers sometimes fail to start a connection, and then a new one works. */
+  private static async make(id: string, isHidden: boolean, offer?: Code) {
+    const start = async () => {
+      const link = new HandLink(id, isHidden);
+      try {
+        if (offer) await link.take(offer);
+        return { link, code: await link.describe(offer ? "answer" : "offer") };
+      } catch (error) {
+        link.close();
+        throw error;
+      }
+    };
+    return start().catch((error) => {
+      if (error instanceof CodeError) throw error;
+      return start();
+    });
   }
 
   /** Whether this code answers the one that was made here. */
@@ -145,7 +157,7 @@ export class HandLink {
   }
 
   private async take(code: Code): Promise<void> {
-    await this.rtc.setRemoteDescription({ type: code.kind, sdp: toSdp(code) });
+    await this.rtc.setRemoteDescription({ type: code.kind, sdp: toSdp(code) }).catch(sayPlainly);
     this.fingerprints[code.kind] = code.fingerprint.join();
     this.address = openAddress(code);
     this.note("read the code of the other device");
@@ -159,13 +171,12 @@ export class HandLink {
   }
 
   private async describe(kind: CodeKind): Promise<string> {
-    await describeSelf(this.rtc);
+    await describeSelf(this.rtc).catch(sayPlainly);
     await this.gathered();
     const described = fromSdp(this.rtc.localDescription?.sdp ?? "");
     if (described.candidates.length === 0) {
       // It can still work when the other device tells its address, because one is enough.
       if (!this.isHiding || (kind === "answer" && !this.address)) {
-        this.close();
         throw new CodeError(this.isHiding ? NO_ADDRESS : NO_NETWORK);
       }
     }
@@ -199,6 +210,13 @@ export class HandLink {
 
 const openAddress = ({ candidates }: Code) =>
   candidates.find(({ address }) => !isHidden(address))?.address ?? null;
+
+/** What the browser says is for programmers. */
+const sayPlainly = () => {
+  throw new Error(
+    "The browser could not start the connection. Start again. If that doesn’t help, reload the page on both devices.",
+  );
+};
 
 const NO_NETWORK =
   "This device is not on a network. Connect it to Wi-Fi or turn on its hotspot, then try again.";
