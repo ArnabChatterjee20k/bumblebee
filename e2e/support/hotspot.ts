@@ -49,6 +49,15 @@ export class Hotspot {
     run("ip", "-n", this.networks.host, "link", "set", "mobile0", "down");
   }
 
+  /** As when Android keeps the browser of one phone from the other: only pages still load. */
+  separate(): void {
+    const { host } = this.networks;
+    const nft = (rules: string) => run("ip", "netns", "exec", host, "nft", rules);
+    nft("add chain inet names in { type filter hook input priority 0; }");
+    nft("add rule inet names in iifname ap0 meta l4proto udp drop");
+    nft("add rule inet names out oifname ap0 meta l4proto udp drop");
+  }
+
   /** A script that starts `program` on one of the phones, or on a server on the internet. */
   startScript(where: "host" | "guest" | "internet", program: string): string {
     const network = where === "internet" ? this.internet : this.networks[where];

@@ -907,6 +907,7 @@ test("full storage gives a clear message and keeps what arrived", async () => {
   expect(receiving.snapshot.message).toMatch(/This device is out of space/);
   await reaches(sending, "failed");
   expect(sending.snapshot.message).toMatch(/ is out of space. Free some up there/);
+  expect(sending.snapshot.unreached).toBe(false);
   expect((await store.arrived(receiving.id)).chunks.size).toBe(1);
 });
 

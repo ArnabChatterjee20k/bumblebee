@@ -142,6 +142,7 @@ export class Sending extends Session {
   }
 
   override fail(error: unknown): void {
+    if (this.stage === "connecting") this.unreached = true;
     this.tellLater();
     super.fail(error);
   }

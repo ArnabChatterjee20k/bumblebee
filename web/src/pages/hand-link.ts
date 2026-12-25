@@ -156,8 +156,15 @@ export class HandLink {
     if (this.isOpen) this.onClose();
   }
 
+  private readonly sayPlainly = (error: Error): never => {
+    this.note(error.name); // its text could hold an address
+    throw new Error(NOT_STARTED);
+  };
+
   private async take(code: Code): Promise<void> {
-    await this.rtc.setRemoteDescription({ type: code.kind, sdp: toSdp(code) }).catch(sayPlainly);
+    await this.rtc
+      .setRemoteDescription({ type: code.kind, sdp: toSdp(code) })
+      .catch(this.sayPlainly);
     this.fingerprints[code.kind] = code.fingerprint.join();
     this.address = openAddress(code);
     this.note("read the code of the other device");
@@ -171,7 +178,7 @@ export class HandLink {
   }
 
   private async describe(kind: CodeKind): Promise<string> {
-    await describeSelf(this.rtc).catch(sayPlainly);
+    await describeSelf(this.rtc).catch(this.sayPlainly);
     await this.gathered();
     const described = fromSdp(this.rtc.localDescription?.sdp ?? "");
     if (described.candidates.length === 0) {
@@ -212,11 +219,8 @@ const openAddress = ({ candidates }: Code) =>
   candidates.find(({ address }) => !isHidden(address))?.address ?? null;
 
 /** What the browser says is for programmers. */
-const sayPlainly = () => {
-  throw new Error(
-    "The browser could not start the connection. Start again. If that doesn’t help, reload the page on both devices.",
-  );
-};
+const NOT_STARTED =
+  "The browser could not start the connection. Start again. If that doesn’t help, reload the page on both devices.";
 
 const NO_NETWORK =
   "This device is not on a network. Connect it to Wi-Fi or turn on its hotspot, then try again.";

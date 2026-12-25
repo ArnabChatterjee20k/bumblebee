@@ -53,6 +53,8 @@ export interface DirectTransfer {
   numberMissing: boolean;
   /** Set when status is "failed", "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, or "reconnecting" in vain. */
   message: string | null;
+  /** It failed because the two devices never got a connection. */
+  unreached: boolean;
   /**
    * Where accepted files go: into the folder the person chose, or to the browser's downloads. The
    * browser may ask about a download first, and nobody can see what the person answers.
