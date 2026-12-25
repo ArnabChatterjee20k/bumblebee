@@ -186,9 +186,6 @@ connection for the others, or run out of tries while people take their time. The
 The connection has one negotiated data channel, id 0, with JSON text messages of at most 65,536 characters:
 
 - `{"type": "hello", "name", "computer": bool, "proofs": ["<64 hex digits>", …]}` first, and again when the name changes, then without proofs.
-  `"answers": true` says that the page answers a hello with `"asks": true` at once with one of its own. A page asks before it sends files and when it
-  comes back into view, and closes the connection when nothing at all comes within 3 seconds: phones stop pages that are out of sight, and their
-  connections can look alive for long. Pages that don't say `answers` are not asked.
 - `{"type": "ticket", "ticket": "<32 random hex digits>"}`: the answer to a device that proved nothing. It is a new one, and this is only for it.
 - `{"type": "signal", "data": any}`: the signals of direct mode, below.
 

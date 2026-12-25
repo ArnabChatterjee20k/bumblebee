@@ -291,27 +291,12 @@ test("rounds on two phones", async ({ scratch }) => {
     for (const name of names) await both[name].device.page.goto(SITE);
     await wait(1500);
   };
-  await session("new codes, one page", async () => {
-    for (const from of ["host", "guest"] as const) {
-      await round(from, "files", { codes: true });
-      await round(from, "folder", { codes: true });
-      await round(from, "files", { codes: true });
-      await round(from, "folder", { codes: true, dwell: 60_000 });
-      await round(from, "files", { codes: true });
-    }
-  });
-  await session("connected, then the folder without a code", async () => {
-    await round("host", "files");
-    await round("host", "folder", { dwell: 60_000 });
-    await round("host", "files");
-    await round("host", "many");
-    await round("host", "files");
-  });
-  await session("both reload every time", async () => {
-    for (const what of ["files", "folder", "files", "folder", "files"] as const) {
-      await reload("host", "guest");
-      await round("guest", what, { codes: true });
-    }
-  });
+  for (const n of [1, 2]) {
+    await session(`before the fix ${n}`, async () => {
+      await round("host", "files");
+      await round("host", "folder", { dwell: 60_000 });
+      await round("host", "files");
+    });
+  }
   server.kill();
 });

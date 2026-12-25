@@ -53,11 +53,8 @@ export interface DirectTransfer {
   numberMissing: boolean;
   /** Set when status is "failed", "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, or "reconnecting" in vain. */
   message: string | null;
-  /**
-   * Why it failed before the other device could accept it: its page didn't answer, the two never got
-   * a connection, or they lost it. `filesOf` still has the files.
-   */
-  unsent: "silent" | "unreached" | "lost" | null;
+  /** It failed because the two devices never got a connection. */
+  unreached: boolean;
   /**
    * Where accepted files go: into the folder the person chose, or to the browser's downloads. The
    * browser may ask about a download first, and nobody can see what the person answers.
@@ -115,8 +112,6 @@ export interface Direct {
   /** Without a folder, the browser downloads the file, or a zip when there are several. */
   accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void>;
   decline(id: string): void;
-  /** Of a send, also after it failed. */
-  filesOf(id: string): OutgoingFile[];
   submitPin(id: string, pin: string): void;
   pause(id: string): void;
   resume(id: string): void;
