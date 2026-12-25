@@ -139,6 +139,61 @@ test("a lost connection comes back by itself, also under new peer ids", async ()
   expect(phone.first().peer.id).toBe(tabletId());
 });
 
+/** A browser that asks for the camera. The person answers later, or never. */
+function stubCamera() {
+  const track = { stop: vi.fn() };
+  let allow = () => {};
+  const answer = new Promise((resolve) => {
+    allow = () => resolve({ getTracks: () => [track] });
+  });
+  const getUserMedia = vi.fn(() => answer);
+  vi.stubGlobal("navigator", {
+    mediaDevices: { getUserMedia },
+    permissions: { query: async () => ({ state: "prompt" }) },
+  });
+  return { getUserMedia, track, allow: () => allow() };
+}
+
+test("nobody is asked for the camera when a running transfer connects again", async () => {
+  const { getUserMedia } = stubCamera();
+  const { phone, tablet, tabletId } = await twoDevices();
+  await phone.device.send(tabletId(), [file("big", 4 * CHUNK_SIZE)]);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  FakePeerConnection.startsToFail = 1;
+  for (const connection of FakePeerConnection.all) connection.cut();
+  await eventually(() => phone.is("done"));
+  expect(FakePeerConnection.startsToFail).toBe(0);
+  expect(getUserMedia).not.toHaveBeenCalled();
+});
+
+test("it goes on trying while the question for the camera is open", async () => {
+  const { getUserMedia, track, allow } = stubCamera();
+  const { phone, tablet, tabletId } = await twoDevices();
+  FakePeerConnection.startsToFail = 5; // more than it tries without a question
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  allow(); // too late, so it must not stay on
+  await eventually(() => expect(track.stop).toHaveBeenCalled());
+});
+
+test("the row stops asking for the camera once it is allowed, and Cancel turns it off", async () => {
+  FakePeerConnection.reachable = false;
+  const { track, allow } = stubCamera();
+  const { phone, tabletId } = await twoDevices();
+  FakePeerConnection.startsToFail = 1;
+  await phone.device.send(tabletId(), [file("a", 5)]);
+  await eventually(() => expect(phone.first().message).toMatch(/Allow the camera/));
+  allow();
+  await eventually(() => expect(phone.first().message).toBeNull());
+  phone.is("connecting");
+  expect(track.stop).not.toHaveBeenCalled();
+  await phone.device.cancel(phone.first().id);
+  expect(track.stop).toHaveBeenCalled();
+});
+
 async function reloadWhileSending(
   meanwhile: (receiver: ReturnType<typeof start>) => void | Promise<void> = () => {},
 ) {

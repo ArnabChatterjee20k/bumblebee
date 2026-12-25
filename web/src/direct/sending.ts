@@ -11,6 +11,7 @@ import {
   type Reason,
   type ReconnectKey,
 } from "./messages";
+import { CameraQuestion, WHY_CAMERA } from "./own-address";
 import { randomId } from "./random";
 import { isSameSecret } from "./secret";
 import { type End, prove, Session } from "./session";
@@ -42,6 +43,7 @@ export class Sending extends Session {
   private endedAt = 0;
   private givingUp: ReturnType<typeof setTimeout> | undefined;
   private chunks: ChunkSender | null = null;
+  private camera: CameraQuestion | null = null;
   /** What the receiver already had when this connection opened. */
   private before = 0;
 
@@ -111,9 +113,15 @@ export class Sending extends Session {
     return true;
   }
 
-  /** While it still connects for the first time. */
-  explainWait(message: string): void {
-    if (this.stage === "connecting") this.setStage("connecting", message);
+  /** While it connects for the first time. Says why until the person has answered. */
+  askForCamera(): CameraQuestion {
+    const explain = (message: string | null) => {
+      if (this.stage === "connecting") this.setStage("connecting", message);
+    };
+    explain(WHY_CAMERA);
+    this.camera = new CameraQuestion();
+    this.camera.answered.then(() => explain(null));
+    return this.camera;
   }
 
   submitPin(pin: string): void {
@@ -196,6 +204,7 @@ export class Sending extends Session {
   }
 
   protected override end(stage: End, message?: string): void {
+    this.camera?.end();
     // Otherwise it can go on later, from what the other device has.
     if (stage === "done") this.forget(this.reconnectKey, this.earlierKey);
     super.end(stage, message);
