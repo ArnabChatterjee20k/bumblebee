@@ -295,18 +295,17 @@ export function Connect(props: {
       {step.at === "second" && (
         <>
           <StepTitle>Now show this to the other device</StepTitle>
-          <p>Hold it in front of its camera. If that is not on, tap “{NEXT}” there.</p>
+          {step.late ? (
+            <NotConnectedYet why={step.late} />
+          ) : (
+            <p>Hold it in front of its camera. If that is not on, tap “{NEXT}” there.</p>
+          )}
           <CodeImage code={step.code} />
           <p role="status">
             {step.late
-              ? "Not connected yet. If the other device has not scanned this code, take your time: it still works."
+              ? "If it has not scanned this code, take your time: it still works."
               : "Waiting for the other device…"}
           </p>
-          {step.late && (
-            <p class="error" role="alert">
-              If it has: {step.late} Then start again there with a new code.
-            </p>
-          )}
           {own.current && (
             <>
               <p>Do both show “Now show this to the other device”? Then tap here on one of them:</p>
@@ -321,7 +320,7 @@ export function Connect(props: {
             code={step.code}
           />
           {/* Only the other device notices when it fails. */}
-          <ConnectionDetails />
+          {!step.late && <ConnectionDetails />}
         </>
       )}
       {step.at === "connecting" && <p role="status">Connecting…</p>}
@@ -363,6 +362,20 @@ export function Connect(props: {
 
 const NOT_FIRST =
   "This is a second code. Scan the one that the other device shows after you chose the files there.";
+
+/** Above the code, because on a small phone nothing below it is seen. So the code still fits too. */
+const NotConnectedYet = ({ why }: { why: string }) => (
+  <div class="not-yet">
+    <p class="error" role="alert">
+      Not connected yet. If the other device has scanned this code, it didn’t work.
+    </p>
+    <details>
+      <summary>What to try, and details to report</summary>
+      <p>{why} Then start again there with a new code.</p>
+      <ConnectionDetails />
+    </details>
+  </div>
+);
 
 function CodeImage({ code }: { code: string }) {
   const svg = useMemo(() => renderSVG(codeLink(code), { border: 2 }), [code]);
