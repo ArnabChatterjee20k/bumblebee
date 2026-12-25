@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Making a code, or connecting, no longer fails now and then with a technical message of the browser.
 - Two phones connect when the hotspot was turned on while the page was already open. Chrome on Android did not hear of it, so the code had the
   wrong addresses until the page was reloaded. Also with "Desktop site" switched on.
 - Two phones connect when one is on the hotspot of the other, also without mobile data. Browsers hide a device's address until the page may
@@ -27,11 +28,13 @@
   bumblebee server on the internet when a first try fails.
 - After two devices are connected again with the camera app, nothing stays in front of the transfer that goes on.
 - When two devices can't connect, both say so and what to try. Before, the second one went on waiting for ever.
+- When two devices are not connected yet, the page says first that there is still time, and what to try is above the code, where it is seen.
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
 - A tab that waits for a code from another tab also finds it when the browser didn't tell it.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
+- When the camera has not read a code for a while, the page says what to try, and offers the details for a problem report.
 - **Forget** also stops what the device is downloading. Before, a running download went on to its end.
 
 ## 1.0.0

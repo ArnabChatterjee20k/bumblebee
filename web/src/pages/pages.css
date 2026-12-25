@@ -22,6 +22,11 @@
   width: min(320px, 100%);
 }
 
+.not-yet ~ .qr.by-hand {
+  /* All of it stays on the screen, but not smaller than a camera can read. */
+  width: min(320px, 100%, max(200px, 40svh));
+}
+
 .code-link {
   padding: 8px;
   border: 1px solid var(--line);
