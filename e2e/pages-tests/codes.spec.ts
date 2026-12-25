@@ -892,6 +892,65 @@ test("a camera that reads nothing gets a hint and details, and still works", asy
   await isOffered(phone, laptop, film);
 });
 
+/** As when memory is short: the page hears nothing of its end, but its tab keeps what it stored. */
+async function throwAwayWhileChoosing(phone: Device, button?: string): Promise<void> {
+  await phone.page.evaluate(() => {
+    addEventListener("pagehide", (event) => event.stopImmediatePropagation(), { capture: true });
+  });
+  await phone.openChooser(button);
+  await phone.page.reload();
+}
+
+test("a page that the browser throws away while files are chosen says so", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  const { page } = phone;
+  const film = await makeFile(scratch, "film.mp4", 100);
+  await connect(phone, laptop, film);
+  await throwAwayWhileChoosing(phone, "Choose folder");
+  const told = page.getByRole("alert").filter({ hasText: "Android closed this page" });
+  await expect(told).toContainText("while you were choosing a folder");
+  await expect(told).toContainText("What you chose was not sent.");
+  await expect(told).toContainText("The connection to Laptop ended too.");
+  // It is said once.
+  await page.reload();
+  await expect(receiveCard(page)).toBeVisible();
+  await expect(told).toHaveCount(0);
+});
+
+test("choosing goes on after the page was thrown away", async ({ phone, scratch }) => {
+  const { page } = phone;
+  await throwAwayWhileChoosing(phone);
+  const told = page.getByRole("alert").filter({ hasText: "Android closed this page" });
+  await expect(told).not.toContainText("connection");
+  const again = await phone.openChooser("Choose the files again");
+  await again.setFiles(await makeFile(scratch, "film.mp4", 100));
+  await expect(page.getByRole("heading", { name: FIRST })).toBeVisible();
+  await expect(told).toHaveCount(0);
+});
+
+test("a reload, a closed window and a choice are no reason to say that", async ({
+  phone,
+  scratch,
+}) => {
+  const { page } = phone;
+  const told = page.getByText("closed this page");
+  await phone.openChooser();
+  await page.reload();
+  await expect(receiveCard(page)).toBeVisible();
+  await expect(told).toHaveCount(0);
+
+  const noted = () => page.evaluate(() => sessionStorage.getItem("bumblebee.choosing"));
+  await phone.openChooser();
+  expect(await noted()).not.toBeNull();
+  await page.locator("input[type=file]").first().dispatchEvent("cancel");
+  expect(await noted()).toBeNull();
+  await send(phone, await makeFile(scratch, "film.mp4", 100));
+  expect(await noted()).toBeNull();
+});
+
 test("the hint at the camera waits for the picture, and moves nothing", async ({ phone }) => {
   const { page } = phone;
   await page.clock.install();

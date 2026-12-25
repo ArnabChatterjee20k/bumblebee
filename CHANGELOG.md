@@ -44,6 +44,8 @@
 - When two devices are not connected yet, the page says first that there is still time, and what to try is above the code, where it is seen.
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.
+- When the phone closes the page while files or a folder are chosen, to free memory, the page says so afterwards and offers to choose again.
+  Before, it came back as if nothing had happened.
 - A tab that waits for a code from another tab also finds it when the browser didn't tell it.
 - After the last offer is removed, `bumblebee send` says so when a download it waits for has not moved for two minutes. It doesn't stop the
   download, which may only be paused. Ctrl-C stops bumblebee.
