@@ -20,25 +20,51 @@ export async function withOwnAddress<T>(
   work: (isHidden: boolean) => Promise<T>,
   onAsk: () => void = () => {},
 ): Promise<T> {
-  if (!navigator.mediaDevices) return work(false); // plain http, where nobody can be asked
-  if (await isCameraAllowed()) return work(false);
+  if (!(await isAddressHidden())) return work(false);
   onAsk();
-  const camera = await navigator.mediaDevices
-    .getUserMedia({ video: { facingMode: "environment" } })
-    .catch(() => null); // no camera, or not allowed
+  const camera = new CameraQuestion();
   try {
-    return await work(camera === null);
+    return await work(!(await camera.answered));
   } finally {
-    // Not before: Firefox and Safari hide the addresses again when the camera is off.
-    for (const track of camera?.getTracks() ?? []) track.stop();
+    camera.end();
   }
 }
 
-async function isCameraAllowed(): Promise<boolean> {
+/** False on plain http too, where nobody can be asked. */
+export async function isAddressHidden(): Promise<boolean> {
+  if (!navigator.mediaDevices) return false;
   try {
     const { state } = await navigator.permissions.query({ name: "camera" });
-    return state === "granted";
+    return state !== "granted";
   } catch {
-    return false; // this browser can't say
+    return true; // this browser can't say
+  }
+}
+
+/** Asks for the camera, and keeps it on: Firefox and Safari hide the addresses again without. */
+export class CameraQuestion {
+  /** Null while the question is open. */
+  isAllowed: boolean | null = null;
+  readonly answered: Promise<boolean>;
+  private camera: MediaStream | null = null;
+  private isOver = false;
+
+  constructor() {
+    this.answered = this.ask();
+  }
+
+  /** Turns the camera off, also when the answer comes later. */
+  end(): void {
+    this.isOver = true;
+    for (const track of this.camera?.getTracks() ?? []) track.stop();
+  }
+
+  private async ask(): Promise<boolean> {
+    this.camera = await navigator.mediaDevices
+      .getUserMedia({ video: { facingMode: "environment" } })
+      .catch(() => null); // no camera, or not allowed
+    if (this.isOver) this.end();
+    this.isAllowed = this.camera !== null;
+    return this.isAllowed;
   }
 }
