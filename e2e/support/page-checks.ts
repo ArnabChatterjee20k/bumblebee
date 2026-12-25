@@ -23,6 +23,11 @@ const CONNECTION_LOST =
 const CONNECTION_LOST_IN_FIREFOX =
   /connection to ws:.* was interrupted|can’t establish a connection to the server at ws:|WebRTC: ICE failed/;
 
+/** Which request failed, which the text of the browser doesn't say. Without what may be secret. */
+function pathOf(url: string): string {
+  return URL.canParse(url) ? ` (${new URL(url).pathname})` : "";
+}
+
 /** Collects everything that must not happen on any page. */
 export async function watchPage(
   page: Page,
@@ -36,7 +41,7 @@ export async function watchPage(
     const text = message.text();
     if (EXPECTED.test(text)) return;
     if (connectionLossExpected && lost.some((known) => known.test(text))) return;
-    problems.push(`Console error: ${text}`);
+    problems.push(`Console error: ${text}${pathOf(message.location().url)}`);
   });
   await page.addInitScript(controlDirectBytes);
   await page.addInitScript(scrollAtOnce);
