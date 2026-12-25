@@ -332,7 +332,7 @@ export class Receiving extends Session {
     const entries = [];
     for (const [file, { path, modified }] of this.files.entries()) {
       const pieces = await this.arrivedFile(file);
-      entries.push({ path: names.take(cleanPath(path)), modified, pieces });
+      entries.push({ path: names.take(cleanPath(path)), modified: modified || Date.now(), pieces });
     }
     return { content: await zip(entries), name: `${this.label.replace(/[/\\]/g, "_")}.zip` };
   }

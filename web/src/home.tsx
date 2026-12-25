@@ -379,6 +379,12 @@ export function Home(props: {
               onConnecting: setConnecting,
               onClose: close,
             })}
+          {/* The banner is behind this window. */}
+          {(open.is === "receive" || open.is === "again") && direct.state.warning && (
+            <p class="error" role="alert">
+              {direct.state.warning}
+            </p>
+          )}
           {(open.is === "receive" || open.is === "again") && asking[0] && (
             <p class="untrusted also-waiting" role="status">
               {asking[0].text}. It waits until this window is closed.

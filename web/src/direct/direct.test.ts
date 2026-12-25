@@ -1073,6 +1073,53 @@ test("PINs tried side by side count together", async () => {
   expect(tablet.device.state.transfers).toEqual([]);
 });
 
+/** As Chrome gives a file whose date nobody knows. */
+function undated(path: string, size: number) {
+  const one = file(path, size);
+  let looks = 0;
+  Object.defineProperty(one.file, "lastModified", { get: () => Date.now() + looks++ / 1000 });
+  return one;
+}
+
+test("files without a date arrive, and go on when they are chosen again", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const album = () => [undated("Goa/a.jpg", 2 * CHUNK_SIZE), undated("Goa/b.jpg", 5)];
+  await phone.device.send(tabletId(), album());
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  phone.device.cancel(phone.first().id);
+  await eventually(() => tablet.is("cancelled"));
+  await pause(20);
+  await phone.device.send(tabletId(), album());
+  await eventually(() => tablet.is("waiting"));
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => phone.is("done"));
+  expect(downloads).toMatchObject([{ name: "Goa.zip" }]);
+});
+
+test.each<[string, string, (text: string) => string]>([
+  ["a path that is not allowed", "Goa/../a", (text) => text],
+  ["a list that doesn't fit its hash", "a", (text) => text.replace('"modified":1', '"modified":2')],
+])("both people hear of an offer with %s", async (_, path, change) => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const send = FakeChannel.prototype.send;
+  vi.spyOn(FakeChannel.prototype, "send").mockImplementation(function (this: FakeChannel, data) {
+    send.call(this, typeof data === "string" ? change(data) : data);
+  });
+  await phone.device.send(tabletId(), [file(path, 5)]);
+  await eventually(() => phone.is("failed"));
+  expect(phone.first().message).toMatch(/^Tablet can’t take these files.*Reload the page/);
+  await eventually(() => expect(tablet.device.state.warning).toMatch(/^Phone tried to send/));
+  expect(tablet.device.state.transfers).toEqual([]);
+  vi.mocked(FakeChannel.prototype.send).mockRestore();
+
+  await phone.device.send(tabletId(), [file("b", 5)]);
+  await eventually(() => tablet.is("waiting"));
+  expect(tablet.device.state.warning).toBe(null);
+});
+
 test("offers that vanish unanswered are noticed, and soon no more are taken", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   // Someone in between sees the number first and hangs up when it doesn't suit.

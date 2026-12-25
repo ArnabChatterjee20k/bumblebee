@@ -26,7 +26,8 @@ export class ChunkSender {
 
   constructor(
     private readonly link: Link,
-    private readonly files: File[],
+    /** With the size that was offered. */
+    private readonly files: { file: File; size: number }[],
     missing: Missing,
   ) {
     this.missing = positions(missing);
@@ -86,11 +87,12 @@ export class ChunkSender {
     const position = this.resends.shift() ?? this.missing.next().value;
     if (!position) return null;
     const [index, chunk] = position;
-    const file = this.files[index] as File;
-    const frame = readFrame(file, index, chunk);
+    const { file, size } = this.files[index] as { file: File; size: number };
+    const length = chunkLength(size, chunk);
+    const frame = readFrame(file, index, chunk, length);
     // The error shows up again when this frame's turn comes.
     frame.catch(() => {});
-    return { length: chunkLength(file.size, chunk), frame };
+    return { length, frame };
   }
 
   /** Joins small frames and cuts big ones into full messages. */
@@ -120,14 +122,22 @@ export class ChunkSender {
   }
 }
 
-async function readFrame(file: File, index: number, chunk: number): Promise<Uint8Array> {
+async function readFrame(
+  file: File,
+  index: number,
+  chunk: number,
+  length: number,
+): Promise<Uint8Array> {
   const start = chunk * CHUNK_SIZE;
+  const gone = () =>
+    new Error(`“${file.name}” can no longer be read. Choose it again to continue.`);
   let data: ArrayBuffer;
   try {
-    data = await file.slice(start, start + CHUNK_SIZE).arrayBuffer();
+    data = await file.slice(start, start + length).arrayBuffer();
   } catch {
-    throw new Error(`“${file.name}” can no longer be read. Choose it again to continue.`);
+    throw gone();
   }
+  if (data.byteLength !== length) throw gone();
   return encodeFrame(index, chunk, new Uint8Array(data));
 }
 

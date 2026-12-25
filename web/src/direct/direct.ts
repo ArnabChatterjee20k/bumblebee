@@ -1,4 +1,5 @@
 import { fileListHash } from "../chunk";
+import { detailsOf } from "../file-details";
 import { Observable } from "../observable";
 import { agreeOnNumber } from "./check-number";
 import { ChosenDevice } from "./chosen-device";
@@ -12,7 +13,13 @@ import {
 } from "./introducer";
 import { type Kept, KeptMark, lostText } from "./kept";
 import { ControlStream } from "./link";
-import { insistPossibleSize, MAX_FILES, type Offer, type ReconnectKey } from "./messages";
+import {
+  insistPossibleSize,
+  MAX_FILES,
+  type Offer,
+  OfferError,
+  type ReconnectKey,
+} from "./messages";
 import { type CameraQuestion, isAddressHidden, NO_ADDRESS } from "./own-address";
 import { PinGuard } from "./pin-guard";
 import { randomId } from "./random";
@@ -48,6 +55,8 @@ const TOO_MANY =
   "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don’t expect. Sending through a computer still works.";
 const UNREADABLE =
   "This browser can’t read what this page has stored here, perhaps because the disk is full. Free some space. Until then, no files can be sent directly to or from this device.";
+const unclearFrom = (name: string) =>
+  `${name} tried to send something that this page can’t take. Reload the page on both devices, then send it again. If that doesn’t help, send the files as a zip.`;
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 /** Time for a device to say that it knows a key. */
@@ -95,6 +104,8 @@ export class DirectMode extends Observable implements Direct {
   private readonly keptMark: KeptMark;
   private lost: Kept = { pin: false, paired: false };
   private isUnreadable = false;
+  /** Whose offer could not be shown, because something in it can't be right. */
+  private unclear: { name: string } | null = null;
   private stored: StoredFiles[] = [];
   private readAgain: ReturnType<typeof setTimeout> | undefined;
   private rooms: string[] = [];
@@ -242,11 +253,7 @@ export class DirectMode extends Observable implements Direct {
         `Send at most ${MAX_FILES.toLocaleString()} files at once. A zip of them works too.`,
       );
     }
-    const metas = files.map(({ path, file }) => ({
-      path,
-      size: file.size,
-      modified: file.lastModified,
-    }));
+    const metas = files.map(detailsOf);
     insistPossibleSize(metas);
     // Before waiting for anything: it may leave meanwhile, and another one must not pass for it.
     const chosen = this.choose(peer);
@@ -522,7 +529,8 @@ export class DirectMode extends Observable implements Direct {
       if (error instanceof StorageError) {
         control?.send({ type: "cancel", reason: "storage" });
         control?.close();
-      } else connection?.drop(); // a stranger that does not follow the rules gets no attention
+      } else if (error instanceof OfferError && control) this.refuse(peer, control);
+      else connection?.drop(); // a stranger that does not follow the rules gets no attention
     } finally {
       const left = (this.arriving.get(peer.id) ?? 1) - 1;
       if (left > 0) this.arriving.set(peer.id, left);
@@ -538,7 +546,7 @@ export class DirectMode extends Observable implements Direct {
   ): Promise<void> {
     // The name of the transfer must fit its files, or stored chunks could be mixed up.
     if (offer.transfer !== (await fileListHash(offer.files))) {
-      control.close();
+      this.refuse(peer, control);
       return;
     }
     const { proof } = offer; // on a connection that came back only from an earlier version
@@ -588,11 +596,25 @@ export class DirectMode extends Observable implements Direct {
       known?.key ?? null,
       () => this.transferChanged(),
     );
+    this.unclear = null;
     this.show(receiving);
     if (attempt) this.tryGuard.forgive(attempt);
     receiving.ask(control).then(() => {
       if (!cameBack && !receiving.accepted && receiving.status !== "declined") this.countTry();
     });
+  }
+
+  /** Tells both people, because otherwise both would wait. */
+  private refuse({ name }: IntroducedPeer, control: ControlStream): void {
+    control.send({ type: "cancel", reason: "unclear" });
+    control.close();
+    const unclear = { name };
+    this.unclear = unclear;
+    this.changed();
+    setTimeout(() => {
+      if (this.unclear === unclear) this.unclear = null;
+      this.changed();
+    }, FORGET_AFTER);
   }
 
   /**
@@ -769,7 +791,8 @@ export class DirectMode extends Observable implements Direct {
   private get warning(): string | null {
     if (this.isUnreadable) return UNREADABLE;
     if (this.takesNoMore) return TOO_MANY;
-    return this.tryGuard.isSuspicious ? VANISHING : null;
+    if (this.tryGuard.isSuspicious) return VANISHING;
+    return this.unclear && unclearFrom(this.unclear.name);
   }
 
   private peer(id: string): IntroducedPeer | undefined {

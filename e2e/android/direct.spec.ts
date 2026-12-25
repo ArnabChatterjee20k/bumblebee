@@ -49,3 +49,37 @@ test("a file and a folder sent directly from a computer's browser end up in Down
   const zip = await bare.pullDownload("Goa trip.zip", scratch);
   expect(await unzip(zip, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
 });
+
+test("a folder from Android's picker is sent directly", async ({
+  bare,
+  server,
+  newDevice,
+  scratch,
+}) => {
+  await bare.pair(server.address, PIN);
+  const laptop = await newDevice("computer", "Ravi’s laptop");
+  await laptop.pair(server.address, PIN);
+  const trip = join(scratch, "Goa trip");
+  await makeFiles(trip, { "beach.jpg": 300_000, "day 1/boat.mp4": 9_000_000 });
+  await bare.adb("push", trip, "/sdcard/Pictures/");
+  await bare.device.page.evaluate(() => {
+    // Whether Chrome knows the dates, or says "now" at every look (#392).
+    const look = async ({ target }: Event) => {
+      const files = [...((target as HTMLInputElement).files ?? [])];
+      const read = () => files.map(({ size, lastModified }) => ({ size, lastModified }));
+      const first = read();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      Object.assign(window, { looks: { now: Date.now(), first, second: read() } });
+    };
+    document.addEventListener("change", look, { capture: true });
+  });
+  bare.device.sendTo("Ravi’s laptop", "Directly");
+  await bare.chooseFolder("Goa trip");
+  const { path } = await laptop.accept("Goa trip");
+  const looks = await bare.device.page.evaluate(() => (window as { looks?: unknown }).looks);
+  console.log(`Looked twice at the files: ${JSON.stringify(looks)}`);
+  expect(await unzip(path, scratch)).toEqual(inFolder("Goa trip", await contentsOf(trip)));
+  await expect(bare.device.transfer("Goa trip")).toContainText(
+    "Everything arrived at Ravi’s laptop",
+  );
+});

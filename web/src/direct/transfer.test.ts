@@ -963,6 +963,16 @@ test("a file that disappears on the sender", async () => {
   await reaches(receiving, "cancelled");
 });
 
+test("a file that got shorter since it was offered", async () => {
+  const shorter = file("a", "12345");
+  const sending = await makeSending([shorter]);
+  shorter.file.slice = () => new Blob(["123"]);
+  const { receiving } = await connect(sending);
+  await receiving.accept();
+  await reaches(sending, "failed");
+  expect(sending.snapshot.message).toMatch(/“a” can no longer be read/);
+});
+
 const frame = (index: number, chunk: number, size: number) =>
   encodeFrame(index, chunk, new Uint8Array(size));
 
