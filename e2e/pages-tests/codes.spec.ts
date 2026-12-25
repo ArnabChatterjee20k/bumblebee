@@ -738,6 +738,86 @@ test("two people who both tapped Send and scan each other get on", async ({
   await expect(phone.transfer("from-laptop.txt")).toContainText("wants to send you");
 });
 
+test("a camera that reads nothing gets a hint and details, and still works", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  test.slow();
+  const { page } = phone;
+  await page.setViewportSize({ width: 360, height: 560 });
+  const film = await makeFile(scratch, "film.mp4", 100);
+  await send(phone, film);
+  await openCode(phone, laptop);
+  const next = page.getByRole("button", { name: NEXT });
+  const camera = page.getByLabel("What the camera sees");
+  await expect(camera.or(next)).toBeVisible();
+  if (await next.isVisible()) await next.click();
+  await expect(camera).toBeVisible();
+  const hint = page.getByText("No code read yet");
+  const details = page.getByText("Details for a problem report");
+  await expect(hint).toHaveCount(0);
+  await expect(details).toHaveCount(0);
+  await expect(hint).toBeInViewport({ ratio: 1, timeout: 30_000 });
+  await expect(camera).toBeInViewport({ ratio: 1 });
+  await details.click();
+  await expect(page.locator(".report")).toContainText("made its code");
+
+  await page.getByRole("button", { name: "Back to my code" }).click();
+  await expect(details).toBeVisible();
+  await next.click();
+  await expect(camera).toBeVisible();
+  await look(phone, laptop);
+  await isOffered(phone, laptop, film);
+});
+
+test("the hint at the camera waits for the picture, and moves nothing", async ({ phone }) => {
+  const { page } = phone;
+  await page.clock.install();
+  await page.evaluate(() => {
+    const { mediaDevices } = navigator;
+    const ask = mediaDevices.getUserMedia.bind(mediaDevices);
+    mediaDevices.getUserMedia = async (wanted) => {
+      await new Promise<void>((allow) => Object.assign(window, { allow }));
+      return ask(wanted);
+    };
+  });
+  const hint = page.getByText("No code read yet");
+  const status = page.locator(".viewfinder").getByRole("status");
+  const places = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("dialog :is(h2, h3, video, button, summary)")].map(
+        (element) => [element.textContent, element.getBoundingClientRect().top],
+      ),
+    );
+  for (const [width, height] of [
+    [360, 560],
+    [412, 780],
+    [740, 330],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.getByRole("button", { name: "Receive", exact: true }).click();
+    await page.waitForFunction(() => "allow" in window);
+    await page.clock.fastForward(30_000);
+    await expect(hint).toHaveCount(0);
+    await page.evaluate(() => {
+      const { allow } = window as unknown as { allow: () => void };
+      Reflect.deleteProperty(window, "allow");
+      allow();
+    });
+    await page.waitForFunction(() => (document.querySelector("video")?.videoWidth ?? 0) > 0);
+    await expect(status).toBeEmpty();
+    await expect(status).toBeAttached();
+    const before = await places();
+    await page.clock.fastForward(21_000);
+    await expect(status).toContainText("No code read yet");
+    // The details come after everything else.
+    expect((await places()).slice(0, before.length)).toEqual(before);
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect(status).toHaveCount(0);
+  }
+});
+
 test("without a camera the other way is there at once", async ({ phone, laptop }) => {
   for (const { page } of [phone, laptop]) {
     await page.evaluate(() => {
