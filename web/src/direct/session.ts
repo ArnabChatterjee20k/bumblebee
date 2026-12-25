@@ -1,5 +1,6 @@
 import { type FileMeta, hashText } from "../chunk";
 import { SpeedMeter } from "../speed";
+import { isBrowserError, isError } from "./errors";
 import type { DirectStatus, DirectTransfer } from "./index";
 import type { ControlStream } from "./link";
 import type { Control, Reason } from "./messages";
@@ -92,7 +93,7 @@ export abstract class Session {
 
   fail(error: unknown): void {
     if (this.ended) return;
-    if (error instanceof Error && error.name === "QuotaExceededError") this.reason = "full";
+    if (isError(error) && error.name === "QuotaExceededError") this.reason = "full";
     if (isStorageError(error)) this.reason = "storage";
     this.control?.send(this.goodbye);
     this.end("failed", explain(error));
@@ -158,10 +159,10 @@ export function prove(secret: string, role: "sender" | "receiver", control: Cont
 
 /** What was stored can't be read when the browser deleted it, which it does on a full disk. */
 const isStorageError = (error: unknown) =>
-  error instanceof StorageError || (error instanceof Error && error.name === "NotReadableError");
+  error instanceof StorageError || (isError(error) && error.name === "NotReadableError");
 
 function explain(error: unknown): string {
-  if (!(error instanceof Error)) return "Something went wrong.";
+  if (!isError(error)) return "Something went wrong.";
   switch (error.name) {
     case "QuotaExceededError":
       return "This device is out of space. Free some up and send the same files again.";
@@ -172,7 +173,7 @@ function explain(error: unknown): string {
     case "NotReadableError":
       return new StorageError().message;
     default:
-      if (error instanceof DOMException) {
+      if (isBrowserError(error)) {
         return "The browser could not finish this. Send the same files again.";
       }
       return error.message || "Something went wrong.";
