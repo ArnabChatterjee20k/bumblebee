@@ -168,6 +168,23 @@ async function isOffered(from: Device, to: Device, file: string): Promise<void> 
   }
 }
 
+test("the page deletes what it kept about other devices for more than a day", async ({ phone }) => {
+  const { page } = phone;
+  const kept = () => page.evaluate(() => localStorage.getItem("bumblebee.secrets"));
+  await page.evaluate(() => {
+    const [hour, now] = [60 * 60_000, Date.now()];
+    const secrets = [
+      ["recent", now - hour],
+      ["old", now - 25 * hour],
+    ];
+    localStorage.setItem("bumblebee.secrets", JSON.stringify(secrets));
+  });
+  await page.reload();
+  await expect(receiveCard(page)).toBeVisible();
+  expect(await kept()).toContain("recent");
+  expect(await kept()).not.toContain("old");
+});
+
 test("two devices connect with two codes, and send a file and a folder", async ({
   phone,
   laptop,

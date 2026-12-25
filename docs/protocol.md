@@ -205,7 +205,7 @@ connection. A proof is made in the same way, of the secret and the new connectio
 end. They work on this connection only, and the secret itself is never sent. Later hellos can change the name, not who it is. Of the proofs that are right,
 the first one counts.
 
-A page keeps its secrets in `localStorage` for a day, because a camera app opens each code in a new tab, and that is still the same device. The new tab
+A page keeps its secrets in `localStorage` for a day, and deletes older ones when it starts, because a camera app opens each code in a new tab, and that is still the same device. The new tab
 proves them too, after its own. It doesn't while another tab of the browser has a transfer (see above), or it would push that tab out of its place. The
 page that gave the ticket remembers it only until it is reloaded. A private tab, or another browser of the same phone, is a new device.
 

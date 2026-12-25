@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { skipClosedWindows } from "../back-button";
 import { App, InsideAnotherSite } from "./app";
+import { forgetOldSecrets } from "./known-secrets";
 import "../styles.css";
 import "./pages.css";
 
@@ -15,5 +16,6 @@ if (root && window.top !== window.self) {
   render(<InsideAnotherSite />, root);
 } else if (root && isSupported) {
   skipClosedWindows();
+  forgetOldSecrets();
   render(<App />, root);
 }
