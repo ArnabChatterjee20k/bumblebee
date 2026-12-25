@@ -106,10 +106,40 @@ export async function stats() {
   for (const s of all.values()) if (s.type === "candidate-pair") out.push(`${s.state} ${name(s.localCandidateId)} -> ${name(s.remoteCandidateId)} sent ${s.requestsSent}/${s.packetsSent}/${s.bytesSent} answered ${s.responsesReceived} asked ${s.requestsReceived} discarded ${s.packetsDiscardedOnSend}`);
   return { states: window.states, pairs: out };
 }
-export const candidates = (sdp) => sdp.split("\n").filter((l) => l.startsWith("a=candidate")).map((l) => l.trim().split(" ").slice(2).join(" "));
+export const candidates = (sdp) => sdp.split("\n").filter((l) => /^a=candidate.* udp /i.test(l)).map((l) => l.trim().split(" ").slice(2).join(" "));
 export async function permissions() {
   const out = {};
   for (const name of ["local-network-access", "local-network", "loopback-network", "camera"])
     out[name] = await navigator.permissions.query({ name }).then((s) => s.state, (e) => e.name);
   return JSON.stringify(out);
+}
+
+export const CHROME_FLAGS = "--use-fake-device-for-media-stream";
+/** Only what matters: the result, and pairs that did something. */
+export const brief = (s) => `${s.states.join(", ")}\n     ${s.pairs.filter((p) => / wifi |unknown/.test(p) || /succeeded/.test(p)).join("\n     ")}`;
+export async function open(phone) {
+  for (let i = 0; i < 6; i++) {
+    const r = await phone.page.goto(PAGES, { timeout: 30000 }).then((x) => x.status(), (e) => e.message.split("\n")[0]);
+    if (r === 200) return; log("  pages:", r); await wait(3000);
+  }
+}
+/** `answer`: what a person taps on both phones when a question is there. */
+export async function connect(a, b, label, { cameras = [true, true], answer = [] } = {}) {
+  await a.camera(cameras[0]); await b.camera(cameras[1]);
+  const [p, q] = [a.page, b.page];
+  const info = [await p.evaluate(gather, cameras[0]), await q.evaluate(gather, cameras[1])];
+  const offer = await p.evaluate(describe, null), reply = await q.evaluate(describe, offer);
+  await p.evaluate(describe, reply);
+  log(`  -- ${label}: camera ${info.map((i) => i.camera)} errors ${JSON.stringify(info.flatMap((i) => i.errors))} gathered in ${offer.ms} ms`);
+  log("  offers:", candidates(offer.sdp).join(" ; "), "\n  answers:", candidates(reply.sdp).join(" ; "));
+  await wait(3000);
+  for (const [n, phone] of [["first", a], ["second", b]]) {
+    const text = await phone.read(); const asks = /Allow|Block|nearby|wants to/.test(text) && !/^bumblebee/.test(text);
+    if (asks) log(`  ${n} phone shows:`, text);
+    for (const re of answer) { const t = await phone.tap(re); if (t) log(`  tapped "${t}" on the ${n}`); }
+  }
+  for (let i = 0; i < 25; i++) { if ((await p.evaluate(stats)).states.some((x) => /got|conn failed/.test(x))) break; await wait(1000); }
+  const r = await p.evaluate(stats);
+  log(`  => ${r.states.some((x) => /got/.test(x)) ? "CONNECTED" : "NOT CONNECTED"}`);
+  log("  first:", brief(r)); log("  second:", brief(await q.evaluate(stats)));
 }
