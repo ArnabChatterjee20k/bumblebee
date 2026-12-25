@@ -985,11 +985,27 @@ code {
 
 .camera {
   justify-self: center;
-  width: min(320px, 100%);
+  /* On a small phone what is said below stays on the screen. */
+  width: min(320px, 100%, 45svh);
   aspect-ratio: 1;
   border-radius: 12px;
   background: var(--ink);
   object-fit: cover;
+}
+
+.viewfinder {
+  position: relative;
+  display: grid;
+}
+
+/* Over the picture, so that nothing below moves away under a finger. */
+.viewfinder [role="status"]:not(:empty) {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
 }
 
 .also-waiting {
