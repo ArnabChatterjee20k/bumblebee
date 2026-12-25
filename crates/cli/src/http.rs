@@ -6,7 +6,6 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
-use std::ops::Range;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
@@ -36,7 +35,7 @@ use tokio_stream::StreamExt;
 use crate::arriving::{Arriving, LastPiece};
 use crate::auth::{self, Access, Attempts};
 use crate::discovery::Discovery;
-use crate::download::{Coverage, Download};
+use crate::download::{Coverage, Download, Sent};
 use crate::error::{ApiError, Trouble};
 use crate::event::{self, Event, tidy};
 use crate::introductions::Introductions;
@@ -157,8 +156,8 @@ pub struct Server {
     last_received: Mutex<HashMap<String, Instant>>,
     /// Zips being downloaded, with the checksums worked out so far.
     zips: Mutex<HashMap<String, Arc<Zip>>>,
-    /// How much of what each device has downloaded, until it has all of it.
-    downloads: Mutex<HashMap<DownloadKey, Coverage>>,
+    /// What each device began to download during this run.
+    downloads: Mutex<HashMap<DownloadKey, Downloaded>>,
     /// What each device has downloaded completely in this run, by transfer and device.
     downloaded: Mutex<HashMap<String, HashMap<String, HashSet<Part>>>>,
     /// Every download holds a copy, and everything that may announce an arrival, until that is done.
@@ -178,6 +177,16 @@ struct DownloadKey {
     part: Part,
     /// Changes with the contents.
     etag: String,
+}
+
+#[derive(Default)]
+struct Downloaded {
+    /// Empty again when the device has all of it, because it may ask for it once more.
+    parts: Coverage,
+    /// It had all of it at least once.
+    complete: bool,
+    by: String,
+    what: String,
 }
 
 /// What of a transfer is downloaded at once.
@@ -264,6 +273,12 @@ impl Server {
             self.announce(Event::InvitationChanged);
         }
         Ok((access.pin.clone(), access.join.clone()))
+    }
+
+    /// Whether a device was removed, here or by another bumblebee.
+    fn was_removed(&self, device: &str) -> bool {
+        let removed = self.computer.removed([device.to_string()].into());
+        removed.is_ok_and(|removed| !removed.is_empty())
     }
 
     /// Lets go of what belongs to devices that were removed, here or by another bumblebee.
@@ -377,8 +392,35 @@ impl Server {
             || Arc::strong_count(&self.running) > 1
     }
 
-    /// What devices began to send during this run and is not complete, in words.
-    pub fn unfinished(&self) -> bumblebee_core::Result<Vec<String>> {
+    /// What devices began to send or to download during this run and is not complete, in words.
+    pub fn unfinished(&self) -> Vec<String> {
+        let mut lines = self.unfinished_uploads().unwrap_or_else(|_| {
+            let arrived = lock(&self.arrived);
+            let all_arrived = lock(&self.last_received).keys().all(|id| arrived.contains(id));
+            match all_arrived {
+                true => Vec::new(),
+                false => vec![
+                    "The save folder can't be read, so some files that were sent to this computer may not be complete".to_string(),
+                ],
+            }
+        });
+        let downloads = lock(&self.downloads);
+        let mut stopped: Vec<String> = downloads
+            .iter()
+            .filter(|(key, download)| !download.complete && !self.was_removed(&key.device))
+            .map(|(_, Downloaded { by, what, .. })| {
+                let (by, what) = (tidy(by), tidy(what));
+                format!(
+                    "{by} did not get all of {what}. To send it, run bumblebee send again and download it there"
+                )
+            })
+            .collect();
+        stopped.sort();
+        lines.append(&mut stopped);
+        lines
+    }
+
+    fn unfinished_uploads(&self) -> bumblebee_core::Result<Vec<String>> {
         let devices = self.computer.devices()?;
         let began = |id: &str| lock(&self.last_received).contains_key(id);
         let transfers = self.store.transfers()?.into_iter();
@@ -449,14 +491,23 @@ impl Server {
     }
 
     /// Notes which bytes of a download were sent, and announces it when it was all of them.
-    fn note_download(&self, key: &DownloadKey, size: u64, sent: Range<u64>, by: &str, what: &str) {
+    fn note_download(&self, key: &DownloadKey, size: u64, sent: Sent, by: &str, what: &str) {
         let mut downloads = lock(&self.downloads);
-        let coverage = downloads.entry(key.clone()).or_default();
-        coverage.add(sent);
-        if !coverage.is_all_of(size) {
+        // Its download goes on, but how it began is forgotten, so it would never count as complete.
+        if !downloads.contains_key(key) && self.was_removed(&key.device) {
             return;
         }
-        downloads.remove(key);
+        let download = downloads.entry(key.clone()).or_insert_with(|| Downloaded {
+            by: by.to_string(),
+            what: what.to_string(),
+            ..Downloaded::default()
+        });
+        download.parts.add(sent);
+        if !download.parts.is_all_of(size) {
+            return;
+        }
+        download.parts = Coverage::default();
+        download.complete = true;
         drop(downloads);
         lock(&self.downloaded)
             .entry(key.transfer.clone())

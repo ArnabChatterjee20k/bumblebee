@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
+  It no longer says then that all transfers are finished.
+
 ## 1.0.0
 
 24 December 2026
