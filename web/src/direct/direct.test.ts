@@ -1328,7 +1328,8 @@ async function connectedByHand() {
       handlers.onChange();
     };
     introducer = Object.assign(made, {
-      isThere: async (_id: string, patience = 3000) => {
+      isThere: async () => {
+        const patience = 5000;
         await new Promise((resolve) => setTimeout(resolve, Math.min(answers.after, patience)));
         if (answers.after > patience) lose();
         return made.peers.length > 0;
@@ -1352,6 +1353,20 @@ test("a page that is busy for 4 seconds while connecting is not given up", async
   answers.after = 0;
   FakePeerConnection.reachable = true;
   for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(1000);
+  await eventually(() => tablet.is("waiting"));
+});
+
+test("a page that is slow to answer is waited for, with words", async () => {
+  const { phone, tablet, answers, id } = await connectedByHand();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  answers.after = 4000;
+  await phone.device.send(id, [file("a", 5)]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(phone.first()).toMatchObject({ status: "connecting", message: null });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(phone.first().message).toMatch("Waiting for Tablet to answer");
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(phone.first().message).toBeNull();
   await eventually(() => tablet.is("waiting"));
 });
 

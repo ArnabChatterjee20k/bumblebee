@@ -1278,7 +1278,7 @@ test.describe("files, then a folder, then files again", () => {
     const goOn = await stopPage(phone);
     await (await laptop.openChooser("Choose folder")).setFiles(album);
     const { page } = laptop;
-    await expect(page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 6000 });
+    await expect(page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 9000 });
     await expect(page.getByText(`To ${phone.name}`, { exact: true })).toHaveCount(0);
     // Without the window the files are still there.
     await laptop.closeDialog();
@@ -1290,6 +1290,20 @@ test.describe("files, then a folder, then files again", () => {
     await expect(page.getByText(SILENT)).toHaveCount(0);
     await arrives(laptop, phone, "Album");
     await arrives(laptop, phone, "three.jpg");
+  });
+
+  test("while the receiver is only busy for 4 seconds", async ({ phone, laptop, scratch }) => {
+    test.slow();
+    const { one, album } = await make(scratch);
+    await connect(laptop, phone, one);
+    await arrives(laptop, phone, "one.jpg");
+    const goOn = await stopPage(phone);
+    const free = laptop.page.waitForTimeout(4000).then(goOn);
+    await (await laptop.openChooser("Choose folder")).setFiles(album);
+    await expect(laptop.transfer("Album")).toContainText(`Waiting for ${phone.name} to answer`);
+    await free;
+    await arrives(laptop, phone, "Album");
+    await expect(laptop.page.getByRole("dialog")).toHaveCount(0);
   });
 
   test("while the receiver, connected from two tabs, is stopped", async ({
@@ -1318,7 +1332,7 @@ test.describe("files, then a folder, then files again", () => {
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await chooser.setFiles(album);
     await expect(page.getByRole("heading", { name: "Who gets it?" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: FIRST })).toBeVisible({ timeout: 6000 });
+    await expect(page.getByRole("heading", { name: FIRST })).toBeVisible({ timeout: 9000 });
     await expect(page.getByRole("dialog").getByText("not connected any more")).toBeVisible();
     goOn();
     await connectAgain(laptop, phone, album);
@@ -1338,7 +1352,7 @@ test.describe("files, then a folder, then files again", () => {
     await (await laptop.openChooser("Choose folder")).setFiles(album);
     const chooser = await laptop.openChooser();
     // The code opens behind the file picker.
-    await expect(laptop.page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 6000 });
+    await expect(laptop.page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 9000 });
     await chooser.setFiles(three);
     goOn();
     await connectAgain(laptop, phone, three);
@@ -1354,7 +1368,7 @@ test.describe("files, then a folder, then files again", () => {
     const goOn = await stopPage(phone);
     await (await laptop.openChooser("Choose folder")).setFiles(album);
     const chooser = await laptop.openChooser("Choose folder");
-    await expect(laptop.page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 6000 });
+    await expect(laptop.page.getByRole("dialog").getByText(SILENT)).toBeVisible({ timeout: 9000 });
     await chooser.setFiles(album);
     goOn();
     await connectAgain(laptop, phone, album);
