@@ -21,6 +21,7 @@
   use the camera, behind a name that other devices can't look up on every network. When neither device could use the name of the other, they did
   not connect. Now the page asks for the camera before it makes a code, and one device that allows it is enough. The same happens with a
   bumblebee server on the internet when a first try fails.
+- After two devices are connected again with the camera app, nothing stays in front of the transfer that goes on.
 - When two devices can't connect, both say so and what to try. Before, the second one went on waiting for ever.
 - When `bumblebee send` stops, it names everyone who did not get all of a file or zip, for example because the download was cancelled.
   It no longer says then that all transfers are finished.

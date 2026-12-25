@@ -415,6 +415,9 @@ test.describe("a cut", () => {
       await expect(tab.getByText("could not start")).toHaveCount(0);
       await connectButton(to.page).click();
       await finishWith(from, to.page);
+      // Nothing is in front of the transfer that goes on.
+      await expect(to.page.getByRole("dialog")).toHaveCount(0);
+      await expect(to.transfer("film.mp4")).toBeInViewport();
       expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
       await expect(from.transfer("film.mp4")).toContainText("Everything arrived");
       await expect(from.page.getByText(`To ${to.name}`, { exact: true })).toBeVisible();
