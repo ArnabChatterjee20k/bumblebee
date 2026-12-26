@@ -64,6 +64,8 @@ export class HandIntroducer implements Introducing {
   readonly online = true;
   /** Devices whose connection was lost and that didn't come back, with their names. */
   private readonly left = new Map<string, string>();
+  /** Those of them that the person has read about. */
+  private readonly read = new Set<string>();
   /** The names that each device has had, newest last. */
   private readonly names = new Map<string, string[]>();
   private readonly guests = new Set<Guest>();
@@ -89,7 +91,26 @@ export class HandIntroducer implements Introducing {
 
   /** What to call the devices whose connection was lost. */
   get lost(): string[] {
-    return [...this.left].map(([id, name]) => this.shownName({ id, name }));
+    return this.namesOf([...this.left.keys()]);
+  }
+
+  /** Those of them that the person has not read about yet. */
+  get newlyLost(): string[] {
+    return this.namesOf([...this.left.keys()].filter((id) => !this.read.has(id)));
+  }
+
+  private namesOf(ids: string[]): string[] {
+    return ids.map((id) => this.shownName({ id, name: this.left.get(id) ?? "" }));
+  }
+
+  /** Of all of them. One that is lost later, or again, is news. */
+  confirmLost(): void {
+    for (const id of this.left.keys()) this.read.add(id);
+    this.handlers.onChange();
+  }
+
+  hasLeft(id: string): boolean {
+    return this.left.has(id);
   }
 
   /** Where another device has the name of this one, and what tells this one apart there. */
@@ -344,7 +365,10 @@ export class HandIntroducer implements Introducing {
   private remove(guest: Guest): void {
     if (!this.guests.delete(guest)) return;
     const { peer } = guest;
-    if (peer) this.left.set(peer.id, peer.name);
+    if (peer) {
+      this.left.set(peer.id, peer.name);
+      this.read.delete(peer.id);
+    }
     this.changed();
   }
 
