@@ -62,8 +62,10 @@ export function useDirectSends(direct: Direct, targets: Target[]) {
     if (!transfer) return;
     started.current.add(transfer.id);
     const { id, peer, label, size } = transfer;
+    // Without a mark, which means nothing after a reload.
+    const to = direct.state.peers.find((one) => one.id === peerId)?.name ?? peer.name;
     const unfinished: UnfinishedSend = {
-      ...{ id, to: peer.name, label, size },
+      ...{ id, to, label, size },
       key: target && lastingKey(target),
       files: files.length,
       chosenAs: howChosen(files),

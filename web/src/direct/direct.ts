@@ -145,19 +145,27 @@ export class DirectMode extends Observable implements Direct {
   get state(): DirectState {
     return {
       online: this.introducer.online,
-      peers: this.introducer.peers.map(({ id, name, device, nearby, rooms, computer }) => ({
-        id,
-        name,
-        device,
-        computer,
-        nearby,
-        paired: rooms.some((room) => this.rooms.includes(room)),
-      })),
-      transfers: this.transfers.map(({ snapshot }) =>
-        snapshot.status === "reconnecting" && this.introducer.explainLoss
-          ? { ...snapshot, message: this.introducer.explainLoss(snapshot) }
-          : snapshot,
+      peers: this.introducer.peers.map(
+        ({ id, name, device, nearby, rooms, computer, mark, couldBe }) => ({
+          id,
+          name,
+          device,
+          computer,
+          mark,
+          couldBe,
+          nearby,
+          paired: rooms.some((room) => this.rooms.includes(room)),
+        }),
       ),
+      transfers: this.transfers.map(({ snapshot }) => {
+        const { status, message, peer } = snapshot;
+        const explainLoss = status === "reconnecting" && this.introducer.explainLoss?.(snapshot);
+        return {
+          ...snapshot,
+          message: explainLoss || message,
+          peer: { ...peer, name: this.shownName(peer) },
+        };
+      }),
       warning: this.warning,
       stored: this.stored.filter(({ id }) => !this.transfer(id)),
       refusedFrom: this.refusedFrom,
@@ -479,17 +487,18 @@ export class DirectMode extends Observable implements Direct {
         // An empty list says nothing: this page may just be connecting to the server again.
         const now = peers.length > 0 ? chosen.find(peers) : peer;
         if (!now) {
-          if (this.introducer.isThere) throw new SilentError(peer.name);
+          if (this.introducer.isThere) throw new SilentError(this.shownName(peer));
           throw new Error(
             `The connection to ${peer.name} was interrupted. Choose it again, so that the files go to the right device.`,
           );
         }
         const { id, name } = now;
+        const shown = this.shownName(now);
         const isAsking = camera?.isAllowed === null; // the card says so already
-        const slow = setTimeout(() => !isAsking && sending.explain(slowText(name)), SLOW_ANSWER);
+        const slow = setTimeout(() => !isAsking && sending.explain(slowText(shown)), SLOW_ANSWER);
         const isThere = await this.isThere(id);
         clearTimeout(slow);
-        if (!isThere) throw new SilentError(name);
+        if (!isThere) throw new SilentError(shown);
         if (!isAsking) sending.explain(null);
         // It may get lost right after its answer.
         const watch = setTimeout(() => void this.isThere(id), ASK_AGAIN_AFTER);
@@ -506,7 +515,7 @@ export class DirectMode extends Observable implements Direct {
         } catch (error) {
           if (opening) this.opening.delete(opening);
           await pause(RETRY_AFTER);
-          if (this.hasLeft(id)) throw new SilentError(name);
+          if (this.hasLeft(id)) throw new SilentError(shown);
           // Only right after the person tapped, and not when a computer that both reach has told
           // their addresses already.
           const mayAsk = !camera && !sending.searchTag && !now.device;
@@ -860,6 +869,10 @@ export class DirectMode extends Observable implements Direct {
     if (this.isUnreadable) return UNREADABLE;
     if (this.takesNoMore) return TOO_MANY;
     return this.tryGuard.isSuspicious ? VANISHING : null;
+  }
+
+  private shownName(peer: { id: string; name: string }): string {
+    return this.introducer.shownName?.(peer) ?? peer.name;
   }
 
   private peer(id: string): IntroducedPeer | undefined {

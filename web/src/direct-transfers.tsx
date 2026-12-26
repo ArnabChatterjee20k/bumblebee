@@ -15,7 +15,7 @@ import type {
 import { formatSize, percent } from "./format";
 import { useSettling } from "./settling";
 import { stayHint } from "./standstill";
-import type { Target } from "./targets";
+import { shownName, type Target } from "./targets";
 import { TransferCard } from "./transfer-card";
 import { ChooseButton, ConfirmButton, errorText, FieldForm } from "./ui";
 import { findReceiver, type UnfinishedSend } from "./unfinished-sends";
@@ -321,7 +321,7 @@ export function DirectCard(props: {
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
   const here = onSendAgain && connectedSince(transfer, direct.state.peers);
-  const settling = useSettling(`${status} ${here}`);
+  const settling = useSettling(`${status} ${here?.id}`);
   const isAskedLong = useAskedLong(transfer);
   const asksMe = !sending && status === "waiting";
   const isUnfinished = transfer.held > 0 && status !== "done";
@@ -377,7 +377,7 @@ export function DirectCard(props: {
             }
           : null
       }
-      {...(here ? { status: nowHere(peer.name), problem: false } : {})}
+      {...(here ? { status: nowHere(shownName(here)), problem: false } : {})}
     >
       {checkNumber && (status === "waiting" || status === "pinNeeded") && (
         <CheckNumber isFolded={byHand}>
@@ -492,9 +492,9 @@ export function DirectCard(props: {
           <button
             type="button"
             class={transfer.unsent ? "button primary" : "button"}
-            onClick={() => onSendAgain(transfer, here)}
+            onClick={() => onSendAgain(transfer, here?.id)}
           >
-            {here ? `Send to ${peer.name}` : "Connect again"}
+            {here ? `Send to ${shownName(here)}` : "Connect again"}
           </button>
         )}
         {!directActive(transfer) && !isUnfinished && (

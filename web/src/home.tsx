@@ -401,7 +401,7 @@ export function Home(props: {
               <strong class="untrusted">
                 {name} {mark}
               </strong>{" "}
-              to send to this device. Another one there has the same name.
+              to send to this device. Another one there has or had the same name.
             </p>
           ))}
           {props.nameNote}
