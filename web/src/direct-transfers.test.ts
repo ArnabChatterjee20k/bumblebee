@@ -26,6 +26,7 @@ test("a cancelled one says what is kept", () => {
   const cancelled: DirectTransfer = { ...lost, direction: "receive", status: "cancelled" };
   expect(directStatus(cancelled)).toBe("Cancelled");
   expect(directStatus({ ...cancelled, held: 5 })).toMatch(/Pixel can send the same files again/);
+  expect(directStatus({ ...cancelled, held: 5, message: "Not needed." })).toBe("Not needed.");
 });
 
 test("the space that other transfers take is offered, never that of running ones", () => {

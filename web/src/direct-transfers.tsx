@@ -87,6 +87,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "declined":
       return sending ? `${peer.name} said no` : "Declined";
     case "cancelled":
+      if (message) return message;
       return transfer.held > 0
         ? `Cancelled. ${peer.name} can send the same files again to continue. What arrived is kept for 7 days.`
         : "Cancelled";

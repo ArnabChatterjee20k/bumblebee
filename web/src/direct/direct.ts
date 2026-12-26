@@ -308,8 +308,16 @@ export class DirectMode extends Observable implements Direct {
   }
 
   async accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void> {
-    await this.receiving(id)?.accept(folder);
+    const receiving = this.receiving(id);
+    await receiving?.accept(folder);
     this.tabs?.tellTaken(id);
+    if (receiving?.accepted) this.endEarlierTries(receiving);
+  }
+
+  private endEarlierTries(receiving: Receiving): void {
+    const newestFirst = this.transfers.filter((t) => t instanceof Receiving);
+    const earlier = newestFirst.slice(newestFirst.indexOf(receiving) + 1);
+    for (const old of earlier) old.giveWayTo(receiving);
   }
 
   decline(id: string): void {
@@ -679,6 +687,8 @@ export class DirectMode extends Observable implements Direct {
     if (attempt) this.tryGuard.forgive(attempt);
     receiving.ask(control).then(() => {
       if (!cameBack && !receiving.accepted && receiving.status !== "declined") this.countTry();
+      // Again, because a lost connection can take a while to show.
+      if (receiving.status === "done") this.endEarlierTries(receiving);
     });
   }
 

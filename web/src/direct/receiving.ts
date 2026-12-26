@@ -63,6 +63,8 @@ export class Receiving extends Session {
   private readonly givenToSave = new Set<number>();
   private readonly savers = new Set<Promise<void>>();
   readonly owner = randomId();
+  /** The hash of the file list. */
+  private readonly transfer: string;
   /** Who worked on it before. Removing a declined offer also removes what that try stored. */
   private earlier: Promise<TransferRecord | null> = Promise.resolve(null);
   private finishing: Promise<void> | null = null;
@@ -85,6 +87,7 @@ export class Receiving extends Session {
     changed: () => void,
   ) {
     super(id, peer, offer.label, offer.files, changed);
+    this.transfer = offer.transfer;
     this.reconnectKey = offer.reconnect ?? knownKey ?? { tag: randomId(), secret: randomId() };
     this.stage = "waiting";
   }
@@ -162,6 +165,17 @@ export class Receiving extends Session {
   /** The same files were accepted there. */
   leaveToOtherTab(): void {
     if (this.stage === "reconnecting") this.end("failed", "This goes on in another tab.");
+  }
+
+  /**
+   * The person accepted the same files from a device of the same name, from the beginning. That is
+   * no proof, so what arrived stays here until the person deletes it.
+   */
+  giveWayTo({ transfer, peer }: Receiving): void {
+    if (this.stage !== "reconnecting") return;
+    if (transfer !== this.transfer || peer.name !== this.peer.name) return;
+    const again = `${peer.name} sent the same files again, from the beginning. This earlier try is not needed any more.`;
+    this.end("cancelled", again);
   }
 
   decline(): void {
