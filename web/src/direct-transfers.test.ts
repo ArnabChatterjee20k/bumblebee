@@ -20,6 +20,7 @@ const lost: DirectTransfer = {
   lacksSpace: false,
   shortBy: 0,
   held: 0,
+  arrivedFrom: null,
   isForgotten: false,
 };
 
@@ -58,4 +59,11 @@ test("the sender isn't told to wait for an accept while the other device makes s
   const message = "Pixel waits until its browser has freed some space.";
   expect(directStatus({ ...lost, status: "waiting" })).toBe("Waiting for Pixel to accept");
   expect(directStatus({ ...lost, status: "waiting", message })).toBe(message);
+});
+
+test("one that may not be needed says so instead of urging, only while it waits", () => {
+  const arrivedFrom = { id: "q", name: "Pixel #20F9" };
+  const old: DirectTransfer = { ...lost, direction: "receive", message: "Connect!", arrivedFrom };
+  expect(directStatus(old)).toMatch(/have arrived from a device called Pixel #20F9.*tap Cancel/);
+  expect(directStatus({ ...old, status: "active", message: null })).toMatch(/^Receiving/);
 });

@@ -103,9 +103,9 @@ export class HandIntroducer implements Introducing {
     return ids.map((id) => this.shownName({ id, name: this.left.get(id) ?? "" }));
   }
 
-  /** Of all of them. One that is lost later, or again, is news. */
-  confirmLost(): void {
-    for (const id of this.left.keys()) this.read.add(id);
+  /** Of all of them, or only these. One that is lost later, or again, is news. */
+  confirmLost(ids: Iterable<string> = this.left.keys()): void {
+    for (const id of ids) this.read.add(id);
     this.handlers.onChange();
   }
 

@@ -63,6 +63,9 @@ export class Receiving extends Session {
   private readonly givenToSave = new Set<number>();
   private readonly savers = new Set<Promise<void>>();
   readonly owner = randomId();
+  /** The hash of the file list. */
+  private readonly transfer: string;
+  override arrivedFrom: { id: string; name: string } | null = null;
   /** Who worked on it before. Removing a declined offer also removes what that try stored. */
   private earlier: Promise<TransferRecord | null> = Promise.resolve(null);
   private finishing: Promise<void> | null = null;
@@ -85,6 +88,7 @@ export class Receiving extends Session {
     changed: () => void,
   ) {
     super(id, peer, offer.label, offer.files, changed);
+    this.transfer = offer.transfer;
     this.reconnectKey = offer.reconnect ?? knownKey ?? { tag: randomId(), secret: randomId() };
     this.stage = "waiting";
   }
@@ -162,6 +166,15 @@ export class Receiving extends Session {
   /** The same files were accepted there. */
   leaveToOtherTab(): void {
     if (this.stage === "reconnecting") this.end("failed", "This goes on in another tab.");
+  }
+
+  /**
+   * The same files may have arrived from the same person, who started again. A name and a list of
+   * files don't prove it, so this one goes on waiting.
+   */
+  noteArrival({ status, transfer, peer }: Receiving): void {
+    if (status !== "done" || transfer !== this.transfer || peer.name !== this.peer.name) return;
+    this.arrivedFrom ??= peer;
   }
 
   decline(): void {

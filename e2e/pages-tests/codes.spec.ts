@@ -672,6 +672,42 @@ test("after a reload the sender hears that the same files go on", async ({
   );
 });
 
+test("the receiver isn’t asked to connect again for files that were started again and arrived", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", 2 * CHUNK);
+  await laptop.stallDirectAfter(1.5 * CHUNK);
+  await connect(laptop, phone, film);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect.poll(() => phone.progress("film.mp4")).toBe(50);
+
+  // What the sender noted is gone, so it can't go on.
+  await laptop.page.evaluate(() => void indexedDB.deleteDatabase("bumblebee-direct"));
+  await laptop.page.reload();
+  await send(laptop, film);
+  await openInWindow(phone, laptop);
+  await finishWith(laptop, phone.page);
+  const { page } = phone;
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
+  expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
+  const old = page.getByRole("listitem").filter({ hasText: "The same files have arrived from" });
+  await expect(old).toContainText(`from a device called ${LAPTOP}`);
+  await expect(page.getByText(/Connecting to .* again/)).toHaveCount(0);
+  await expect(page.getByText("ended. What has arrived")).toHaveCount(0);
+  await expect(old.getByRole("button")).toHaveText(["Cancel", "Connect again"]);
+  // The other device has nothing left to connect for.
+  await old.getByRole("button", { name: "Connect again" }).click();
+  await expect(page.getByRole("dialog")).toContainText("No such button there?");
+  await phone.closeDialog();
+  await old.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Stop receiving?" }).click();
+  await expect(old).toHaveCount(0);
+  await expect(page.getByText("ended. What has arrived")).toHaveCount(0);
+});
+
 test("files chosen for one device never go to another that came meanwhile", async ({
   phone,
   laptop,
@@ -767,6 +803,48 @@ test("two devices of the same name can be told apart", async ({
   await list.getByRole("button", { name: second }).click();
   await expect(twin.transfer("three.txt")).toContainText("wants to send you");
   await expect(laptop.transfer("three.txt")).toHaveCount(0);
+});
+
+test("what a sleeping device sent goes on after its namesake sent the same files", async ({
+  phone,
+  laptop,
+  newDevice,
+  baseURL,
+  scratch,
+}) => {
+  test.slow();
+  const twin = await prepare(await newDevice("computer", LAPTOP), baseURL ?? "");
+  const [first, second] = await connectTwins(phone, laptop, twin, scratch);
+  const { page } = phone;
+  const film = await makeFile(scratch, "film.mp4", 2 * CHUNK);
+  await laptop.stallDirectAfter(1.5 * CHUNK);
+  await (await laptop.openChooser()).setFiles(film);
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect.poll(() => phone.progress("film.mp4")).toBe(50);
+
+  // Gone from the list, but its page still has the files.
+  await laptop.page.evaluate(() => dispatchEvent(new PageTransitionEvent("pagehide")));
+  const told = page.getByRole("alert").filter({ hasText: "ended" });
+  await expect(told).toContainText(first);
+
+  await (await twin.openChooser()).setFiles(film);
+  const fromTwin = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
+  expect(await hashFile(await (await fromTwin).path())).toBe(await hashFile(film));
+  const old = page.getByRole("listitem").filter({ hasText: "The same files have arrived from" });
+  await expect(old).toContainText(`From ${first}, directly`);
+  await expect(old).toContainText(`from a device called ${second}`);
+  await expect(told).toHaveCount(0);
+
+  await laptop.letDirectGoOn();
+  const fromFirst = page.waitForEvent("download");
+  await laptop.page.getByRole("button", { name: "Connect again" }).click();
+  await old.getByRole("button", { name: "Connect again" }).click();
+  await openInWindow(phone, laptop);
+  await finishWith(laptop, page);
+  expect(await hashFile(await (await fromFirst).path())).toBe(await hashFile(film));
+  await expect(laptop.transfer("film.mp4")).toContainText("Everything arrived");
+  await expect(old).toHaveCount(0);
 });
 
 test("files for a device that doesn't answer are not offered to the other one of its name", async ({

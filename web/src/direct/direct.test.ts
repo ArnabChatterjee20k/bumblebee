@@ -444,6 +444,90 @@ test("another device with the same id and files leaves a running transfer alone"
   expect(downloads).toHaveLength(1);
 });
 
+/** The sender lost what it had noted, so after a reload it can only start from the beginning. */
+async function startAgain(name = "Phone") {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  phone.device.stop();
+  await eventually(() => tablet.is("reconnecting"));
+  const reloaded = start(name);
+  await eventually(() => expect(reloaded.device.state.peers[0]?.name).toBe("Tablet"));
+  await reloaded.device.send(reloaded.device.state.peers[0]?.id ?? "", files);
+  await eventually(() => tablet.is("waiting"));
+  const old = () => tablet.device.state.transfers[1];
+  expect(old()?.status).toBe("reconnecting"); // until the person wants the new one
+  return { reloaded, tablet, old };
+}
+
+test("an earlier try goes on waiting, but knows that the same files have arrived", async () => {
+  const { reloaded, tablet, old } = await startAgain();
+  await tablet.device.accept(tablet.first().id);
+  expect(old()?.arrivedFrom).toBeNull();
+  await eventually(() => reloaded.is("done"));
+  await eventually(() => tablet.is("done"));
+  const arrivedFrom = { id: tablet.first().peer.id, name: "Phone" };
+  expect(old()).toMatchObject({ status: "reconnecting", arrivedFrom });
+  await tablet.device.dismiss(tablet.first().id);
+  expect(tablet.first()).toMatchObject({ status: "reconnecting", arrivedFrom });
+});
+
+test("files that are sent again on purpose are needed, though they arrived before", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  const send = async () => {
+    await phone.device.send(tabletId(), files);
+    await eventually(() => tablet.is("waiting"));
+    await tablet.device.accept(tablet.first().id);
+  };
+  await send();
+  await eventually(() => tablet.is("done"));
+  await send();
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  phone.device.stop();
+  await eventually(() => tablet.is("reconnecting"));
+  expect(tablet.device.state.transfers).toHaveLength(2);
+  expect(tablet.first().arrivedFrom).toBeNull();
+});
+
+test("the same files from a device of another name say nothing about an earlier try", async () => {
+  const { reloaded, tablet, old } = await startAgain("Laptop");
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => reloaded.is("done"));
+  await eventually(() => tablet.is("done"));
+  expect(old()).toMatchObject({ status: "reconnecting", arrivedFrom: null });
+});
+
+test("an earlier try still goes on by itself after the same files came from its namesake", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  await phone.device.send(tabletId(), files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  let isAway = true;
+  const { lookForLost } = phone.device as unknown as { lookForLost: () => void };
+  Object.assign(phone.device, { lookForLost: () => isAway || lookForLost.call(phone.device) });
+  for (const connection of FakePeerConnection.all) connection.cut();
+  await eventually(() => tablet.is("reconnecting"));
+
+  const other = start("Phone");
+  const sameTablet = () => other.device.state.peers.find(({ name }) => name === "Tablet")?.id;
+  await eventually(() => expect(sameTablet()).toBeDefined());
+  await other.device.send(sameTablet() ?? "", files);
+  await eventually(() => tablet.is("waiting"));
+  await tablet.device.accept(tablet.first().id);
+  await eventually(() => other.is("done"));
+  await eventually(() => tablet.is("done"));
+  expect(tablet.device.state.transfers[1]?.status).toBe("reconnecting");
+  isAway = false;
+  await eventually(() => phone.is("done"));
+  expect(downloads).toHaveLength(2);
+});
+
 test("a second tab of the sender takes over, and the first one stops", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   const files = [file("big", 4 * CHUNK_SIZE)];

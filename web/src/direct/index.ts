@@ -75,6 +75,11 @@ export interface DirectTransfer {
   lacksSpace: boolean;
   /** Bytes that would have to be free on top, when that is known, or 0. */
   shortBy: number;
+  /**
+   * A device of the same name whose files of the same names, sizes and dates have arrived. Maybe it
+   * started again, and this one isn't needed any more. Nobody can be sure.
+   */
+  arrivedFrom: { id: string; name: string } | null;
   /** Bytes that this browser still keeps of one that ended. `dismiss` deletes them. */
   held: number;
   /**

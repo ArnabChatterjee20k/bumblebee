@@ -24,6 +24,10 @@ const ENDED = ["done", "declined", "cancelled", "failed"];
 
 export const directActive = ({ status }: DirectTransfer) => !ENDED.includes(status);
 
+/** It waits for its connection, but the person may already have the files. So nothing urges them. */
+export const isMaybeUnneeded = ({ status, arrivedFrom }: DirectTransfer) =>
+  status === "reconnecting" && arrivedFrom !== null;
+
 /** Someone who looks at the other device has seen the question by then. */
 const ASKED_LONG_AFTER = 15_000;
 
@@ -76,6 +80,9 @@ export function directStatus(transfer: DirectTransfer): string {
     case "paused":
       return "Paused";
     case "reconnecting":
+      if (isMaybeUnneeded(transfer)) {
+        return `The same files have arrived from a device called ${transfer.arrivedFrom?.name}. This earlier try can still go on. If you don’t need it, tap Cancel.`;
+      }
       if (message) return message;
       return sending
         ? "Connection lost. Trying again…"
@@ -316,13 +323,14 @@ export function DirectCard(props: {
   byHand: boolean;
   /** `to`: the device to send to, without another question. */
   onSendAgain?: (transfer: DirectTransfer, to?: string) => void;
+  onConnectAgain?: () => void;
 }) {
-  const { transfer, direct, byHand, onSendAgain } = props;
+  const { transfer, direct, byHand, onSendAgain, onConnectAgain } = props;
   const { id, direction, peer, status, checkNumber, numberMissing } = transfer;
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
   const here = onSendAgain && connectedSince(transfer, direct.state.peers);
-  const settling = useSettling(`${status} ${here?.id}`);
+  const settling = useSettling(`${status} ${here?.id} ${isMaybeUnneeded(transfer)}`);
   const isAskedLong = useAskedLong(transfer);
   const asksMe = !sending && status === "waiting";
   const isUnfinished = transfer.held > 0 && status !== "done";
@@ -366,7 +374,7 @@ export function DirectCard(props: {
         problem !== null ||
         (asksMe && transfer.lacksSpace) ||
         status === "failed" ||
-        status === "reconnecting"
+        (status === "reconnecting" && !isMaybeUnneeded(transfer))
       }
       progress={
         started
@@ -479,8 +487,14 @@ export function DirectCard(props: {
             label="Cancel"
             question={sending ? "Stop sending?" : "Stop receiving?"}
             explanation={sending ? undefined : whatCancelDeletes(transfer)}
+            prominent={isMaybeUnneeded(transfer)}
             onConfirm={() => direct.cancel(id)}
           />
+        )}
+        {isMaybeUnneeded(transfer) && onConnectAgain && (
+          <button type="button" class="button quiet" onClick={onConnectAgain}>
+            Connect again
+          </button>
         )}
         {canDownloadAgain && (
           <button type="button" class="button" onClick={() => direct.downloadAgain(id)}>
