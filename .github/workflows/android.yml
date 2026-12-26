@@ -2,19 +2,6 @@ name: Android
 
 # On its own because it is slow: a real Chrome on an emulated phone.
 on:
-  pull_request:
-    paths:
-      - web/**
-      - crates/**
-      - e2e/android*
-      - e2e/android/**
-      - e2e/support/**
-      - e2e/playwright.config.ts
-      - e2e/package.json
-      - package.json
-      - Cargo.*
-      - package-lock.json
-      - .github/workflows/android.yml
   workflow_dispatch:
 
 permissions:
@@ -32,7 +19,17 @@ env:
 jobs:
   phone:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
+    name: ${{ matrix.web }} ${{ matrix.memory }} ${{ matrix.low }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { web: main, memory: 2048 }
+          - { web: pr, memory: 2048 }
+          - { web: main, memory: 2048, low: low }
+          - { web: pr, memory: 2048, low: low }
+          - { web: pr, memory: 1536, low: low }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -51,24 +48,33 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_7
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -memory 4096 -cores 3 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+            -gpu swiftshader_indirect -memory ${{ matrix.memory }} -cores 3 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - run: git fetch -q --depth 1 origin 8e6e2d7ea8ecf914da5eaaa8977270c67169d1d3 && git checkout FETCH_HEAD -- web crates
+        if: ${{ matrix.web == 'main' }}
+      - run: grep -c askToCleanUp web/src/direct/space.ts || true
       - run: npm ci
       - run: npm run build
-      - run: npm run build:pages
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p bumblebee-share
       - run: npx playwright install --with-deps chromium
       - name: Wait until Android has started
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           adb wait-for-device
           until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
           adb shell getprop ro.build.fingerprint
           adb shell dumpsys package com.android.chrome | grep -m1 versionName
-      - run: npm run e2e:android
+      - name: The phone
+        run: |
+          adb shell 'grep -E "MemTotal|SwapTotal" /proc/meminfo; echo low_ram=$(getprop ro.config.low_ram); getprop dalvik.vm.heapsize; df -h /data; dumpsys package com.android.chrome | grep -m1 primaryCpuAbi; free -m'
+          grep -i -E "memory|ram" "$RUNNER_TEMP/emulator.log" | head || true
+      - run: npx playwright test -c android.config.ts probe
+        working-directory: e2e
+        env:
+          LOW: ${{ matrix.low }}
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:

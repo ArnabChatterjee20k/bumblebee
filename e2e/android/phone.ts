@@ -55,13 +55,13 @@ export class AndroidPhone {
   }
 
   /** Chrome as after installing, but without its welcome screens. */
-  async openChrome(name: string): Promise<Device> {
+  async openChrome(name: string, flags = ""): Promise<Device> {
     // The file picker remembers the last place.
     for (const app of [CHROME, FILES]) await this.shell(`am force-stop ${app} && pm clear ${app}`);
     await this.shell(`pm grant ${CHROME} android.permission.POST_NOTIFICATIONS`);
     await this.shell(`am set-debug-app --persistent ${CHROME}`);
     await this.shell(
-      "echo '_ --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line",
+      `echo '_ --disable-fre --no-default-browser-check --no-first-run ${flags}' > /data/local/tmp/chrome-command-line`,
     );
     await this.shell(`am start -a android.intent.action.VIEW -d about:blank ${CHROME}`);
     const page = await this.connect();
