@@ -23,6 +23,8 @@
 
 ### Fixed
 
+- A device can send files directly also when the browser stores nothing more for the page. Before, one that had never sent anything could not, and
+  the message was about receiving.
 - A folder that is too big for what the browser lets the page store no longer blocks later files without a word. If the browser says so before,
   nothing is sent, and the receiving device shows how much it needs and how much fits. Otherwise both show it when the space runs out. The
   message there has buttons that delete what is in the way and say how much that frees. Cancelling or declining on the receiving device deletes

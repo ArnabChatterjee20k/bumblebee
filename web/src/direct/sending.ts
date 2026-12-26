@@ -32,6 +32,7 @@ const NUMBER_TIME = 3000;
 
 export class Sending extends Session {
   readonly direction = "send";
+  override isForgotten = false;
   private reconnectKey: ReconnectKey = { tag: randomId(), secret: randomId() };
   /** The connection on which the key itself is told. On later ones it is only proven. */
   private first: ControlStream | null = null;
@@ -94,7 +95,10 @@ export class Sending extends Session {
     const proof = known ? await prove(known.secret, "sender", control) : undefined;
     const reconnect = isFirst ? this.reconnectKey : undefined;
     // Kept before it is told, so the other device never knows a key that is lost here.
-    if (reconnect) await this.store.keepSendingKey(transfer, reconnect).catch(() => {});
+    if (reconnect)
+      await this.store.keepSendingKey(transfer, reconnect).catch(() => {
+        this.isForgotten = true;
+      });
     if (this.ended && !this.untold) {
       control.close();
       return true;
