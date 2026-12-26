@@ -256,6 +256,30 @@ test("what a page still holds after a reload is in the list and can be deleted",
   await expect(left).toHaveCount(0);
 });
 
+test("declining asks first when something of it is here", async ({
+  phone,
+  otherPhone,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, FILM, SIZE);
+  await sendPart(phone, otherPhone, film);
+  const received = otherPhone.transfer(FILM);
+  await phone.transfer(FILM).getByRole("button", { name: "Cancel" }).click();
+  await phone.page.getByRole("button", { name: "Stop sending?" }).click();
+  await expect(received).toContainText("Cancelled. Anna’s phone can send the same files again");
+  await phone.chooseFiles(film);
+  await expect(received).toContainText("of it is here already");
+  await received.getByRole("button", { name: "Decline" }).click();
+  await expect(received).toContainText("What this page already has of it is deleted.");
+  await received.getByRole("button", { name: "No", exact: true }).click();
+  await expect(received).toContainText("of it is here already");
+  await received.getByRole("button", { name: "Decline" }).click();
+  await received.getByRole("button", { name: "Decline and delete?" }).click();
+  await expect(phone.transfer(FILM)).toContainText("said no");
+  await expect(received).toContainText("Declined");
+  await expect(received.getByRole("button", { name: "Remove from list" })).toBeVisible();
+});
+
 test("the copy of a finished download is in the list after a reload", async ({
   phone,
   otherPhone,

@@ -4,6 +4,7 @@ import { isBrowserError, isError } from "./errors";
 import type { DirectStatus, DirectTransfer } from "./index";
 import type { ControlStream } from "./link";
 import type { Control, Reason } from "./messages";
+import { PageFullError, type TooLarge } from "./space";
 import { StorageError } from "./store";
 
 type Stage = Exclude<DirectStatus, "paused">;
@@ -19,6 +20,7 @@ export abstract class Session {
   protected paused = false;
   /** What the other device should hear about the end. */
   protected reason: Reason | undefined;
+  private tooLarge: TooLarge | undefined;
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
   checkNumber: string | null = null;
@@ -54,6 +56,19 @@ export abstract class Session {
     return null;
   }
 
+  protected get lacksSpace(): boolean {
+    return false;
+  }
+
+  protected get shortBy(): number {
+    return this.tooLarge ? this.tooLarge.needed - this.tooLarge.space : 0;
+  }
+
+  /** Bytes that this browser keeps of it. */
+  protected get held(): number {
+    return 0;
+  }
+
   get snapshot(): DirectTransfer {
     return {
       id: this.id,
@@ -70,6 +85,9 @@ export abstract class Session {
       message: this.message,
       unsent: this.unsent,
       savedTo: this.savedTo,
+      lacksSpace: this.lacksSpace,
+      shortBy: this.shortBy,
+      held: this.held,
     };
   }
 
@@ -101,12 +119,14 @@ export abstract class Session {
     if (this.ended) return;
     if (isError(error) && error.name === "QuotaExceededError") this.reason = "full";
     if (isStorageError(error)) this.reason = "storage";
+    if (error instanceof PageFullError) this.tooLarge = error.tooLarge;
     this.control?.send(this.goodbye);
     this.end("failed", explain(error));
   }
 
   protected get goodbye(): Control {
-    return { type: "cancel", reason: this.reason };
+    const { reason, tooLarge } = this;
+    return { type: "cancel", reason, ...tooLarge };
   }
 
   protected abstract handle(message: Control): void;
@@ -169,6 +189,7 @@ const isStorageError = (error: unknown) =>
 
 function explain(error: unknown): string {
   if (!isError(error)) return "Something went wrong.";
+  if (error instanceof PageFullError) return error.message;
   switch (error.name) {
     case "QuotaExceededError":
       return "This device is out of space. Free some up and send the same files again.";
