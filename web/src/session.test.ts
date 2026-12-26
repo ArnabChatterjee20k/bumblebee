@@ -125,6 +125,43 @@ test("who stops something is not told that it is gone, however long the computer
   expect(session.gone).toHaveLength(1);
 });
 
+test("a transfer that was replaced is gone at once, and is back when the computer still has it", async () => {
+  const old = { id: "old", sender: "me", complete: false };
+  let answer = (_: Response) => {};
+  let answerState = (_: Response) => {};
+  let isStateHeld = false;
+  const list = () => json({ me: { id: "me" }, devices: [], transfers: [old] });
+  vi.stubGlobal("fetch", (path: string, { method }: RequestInit) => {
+    if (method === "DELETE") return new Promise<Response>((resolve) => (answer = resolve));
+    if (path !== "/api/state") {
+      return Promise.resolve(json({ transfer: { id: "new" }, missing: [[0, [0]]] }));
+    }
+    if (!isStateHeld) return Promise.resolve(list());
+    return new Promise<Response>((resolve) => (answerState = resolve));
+  });
+  const session = new Session();
+  await session.refresh();
+  const listed = () => session.state?.transfers.map(({ id }) => id);
+  expect(listed()).toEqual(["old"]);
+  isStateHeld = true;
+  const refreshing = session.refresh();
+  session.send({ kind: "computer" }, files(), "old");
+  await vi.waitFor(() => expect(session.uploads[0]?.transfer?.id).toBe("new"));
+  expect(listed()).toEqual([]);
+  // The computer wrote this list before it heard of the end.
+  answerState(list());
+  await refreshing;
+  expect(listed()).toEqual([]);
+
+  answer(new Response("{}", { status: 500 }));
+  isStateHeld = false;
+  await vi.waitFor(async () => {
+    await session.refresh();
+    expect(listed()).toEqual(["old"]);
+  });
+  session.uploads[0]?.pause();
+});
+
 test("what was removed is gone from the list, also when the computer stops right after it", async () => {
   let transfers = [{ id: "t1" }, { id: "t2" }];
   vi.stubGlobal("fetch", async (_: string, { method }: RequestInit) => {

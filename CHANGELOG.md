@@ -23,6 +23,8 @@
 
 ### Fixed
 
+- When an unfinished file is replaced by a changed one, or by one without a date, the old one leaves the list at once. Before, it could come
+  back for a moment next to the new one, with "not found".
 - An old tab with an unfinished transfer no longer takes every later code. After five minutes a new tab connects by itself, and before that its
   button **Connect here** is easy to find. There, too, only what is missing is sent.
 - With unfinished transfers in two tabs, "Connect again?" says in each tab which transfer it is about, and goes away when the other tab connects.

@@ -431,6 +431,74 @@ test("a file without a date is never mixed with another of the same name and siz
   expect(await contentsOf(saveDir)).toEqual({ "backup.db": await hashFile(backup) });
 });
 
+test("what replaces an unfinished file is the only one in the list, also when the computer is slow", async ({
+  phone,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  // The connection is bad just after the reload, so the list of files comes only the second time.
+  let asked = 0;
+  await phone.page.route("**/files", (route) => {
+    asked++;
+    return asked === 1 ? route.abort() : route.continue();
+  });
+  await phone.page.reload();
+  await phone.goOnline();
+  await expect(phone.page.getByRole("button", { name: "Choose the same files" })).toBeEnabled();
+  // Longer than the page waits before it draws again, so it shows what it knows meanwhile.
+  await phone.page.route("**/api/transfers", async (route) => {
+    const answer = await route.fetch();
+    await phone.page.waitForTimeout(400);
+    await route.fulfill({ response: answer });
+  });
+  // The page goes on with the list from before.
+  await phone.page.route("**/api/state", (route) => route.abort());
+  await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  await phone.chooseAgain(film, "Choose the same files");
+  const card = phone.transfer("film.mp4");
+  await expect(card.filter({ hasText: `Saved on ${COMPUTER}` })).toBeVisible();
+  expect(await card.count()).toBe(1);
+  expect(asked).toBe(2);
+});
+
+test("a request that fails late says nothing once a newer one was answered", async ({
+  phone,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
+  const stored = countStored(phone);
+  await phone.slowDown(SLOW);
+  await phone.chooseFiles(film);
+  await isHalfWay(stored);
+  let asked = 0;
+  let failLate = () => {};
+  await phone.page.route("**/files", (route) => {
+    asked++;
+    if (asked === 1) return route.abort();
+    if (asked > 2) return route.continue();
+    failLate = () => void route.abort();
+  });
+  await phone.page.reload();
+  await phone.goOnline();
+  const card = phone.transfer("film.mp4");
+  const text = "Not finished. Choose the same files again to continue.";
+  await expect(phone.page.getByRole("button", { name: "Choose the same files" })).toBeEnabled();
+  await expect(card).toContainText(text);
+  const failed = phone.page.waitForEvent("requestfailed", (request) =>
+    request.url().endsWith("/files"),
+  );
+  failLate();
+  await failed;
+  // Two more states from the computer, after which it would still be there.
+  await phone.page.waitForResponse(/\/api\/state$/);
+  await phone.page.waitForResponse(/\/api\/state$/);
+  await expect(card).toContainText(text);
+});
+
 test("a second tab says that the first one is sending", async ({ phone, server, scratch }) => {
   const film = await makeFile(scratch, "film.mp4", PIECES * CHUNK);
   const stored = countStored(phone);

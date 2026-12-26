@@ -33,6 +33,8 @@ export class Session extends Observable {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private refreshes = 0;
   private readonly removedHere = new Set<string>();
+  /** Files that changed go on as a new transfer. The computer may list the old one a while longer. */
+  private readonly replaced = new Set<string>();
   private otherTabs: OtherTabs | null = null;
 
   start(): void {
@@ -80,7 +82,7 @@ export class Session extends Observable {
     upload.subscribe(() => {
       if (old && upload.transfer) {
         // The files changed meanwhile, so the old transfer can never finish.
-        if (upload.transfer.id !== old) void deleteTransfer(old).catch(() => {});
+        if (upload.transfer.id !== old) this.removeReplaced(old);
         old = undefined;
       }
       this.replaceOlder(upload);
@@ -89,6 +91,19 @@ export class Session extends Observable {
     this.uploads = [upload, ...this.uploads];
     void upload.start();
     this.changed();
+  }
+
+  private removeReplaced(id: string): void {
+    this.replaced.add(id);
+    this.dropFromList(id);
+    // If it is still there, the person has to be able to stop it.
+    deleteTransfer(id).catch(() => this.replaced.delete(id));
+  }
+
+  private dropFromList(id: string): void {
+    if (!this.state) return;
+    const transfers = this.state.transfers.filter((transfer) => transfer.id !== id);
+    this.state = { ...this.state, transfers };
   }
 
   dismiss(upload: Upload): void {
@@ -107,10 +122,7 @@ export class Session extends Observable {
       throw error;
     }
     // `bumblebee send` stops after its last offer, so there may be no newer list.
-    if (this.state) {
-      const transfers = this.state.transfers.filter((transfer) => transfer.id !== id);
-      this.state = { ...this.state, transfers };
-    }
+    this.dropFromList(id);
     await this.refresh();
   }
 
@@ -134,6 +146,7 @@ export class Session extends Observable {
       if (refresh !== this.refreshes) return;
       this.gone = updateGone(this.gone, this.state, state, this.removedHere);
       this.state = state;
+      for (const id of this.replaced) this.dropFromList(id);
       this.stateAskedAt = askedAt;
       this.reachable = true;
       this.signedOut = false;
