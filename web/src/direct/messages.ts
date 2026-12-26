@@ -39,6 +39,14 @@ const reasons = ["full", "storage", "tries", "unclear"] as const;
  */
 export type Reason = (typeof reasons)[number];
 
+export interface Cancel {
+  type: "cancel";
+  reason?: Reason;
+  /** Bytes, only with "full". An earlier version of the page doesn't send them. */
+  needed?: number;
+  space?: number;
+}
+
 export type Control =
   | Offer
   | Accept
@@ -49,7 +57,7 @@ export type Control =
   | { type: "pin"; pin: string }
   | { type: "stored"; bytes: number }
   | { type: "resend"; file: number; chunk: number }
-  | { type: "cancel"; reason?: Reason }
+  | Cancel
   | { type: "decline" | "done" | "pause" | "resume" };
 
 export const MAX_FILES = 100_000;
@@ -171,7 +179,12 @@ function check(message: Fields): Control {
     case "resume":
       return { type };
     case "cancel":
-      return { type, reason: reasons.find((reason) => reason === message.reason) };
+      return {
+        type,
+        reason: reasons.find((reason) => reason === message.reason),
+        needed: isCount(message.needed) ? message.needed : undefined,
+        space: isCount(message.space) ? message.space : undefined,
+      };
     default:
       throw new ProtocolError();
   }
