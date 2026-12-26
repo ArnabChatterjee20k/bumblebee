@@ -335,36 +335,73 @@ test("what is kept in the browser can be anything", async () => {
   expect(laptop.introducer.peers).toHaveLength(4);
 });
 
-test("devices of the same name get different marks, and hear their own", async () => {
-  const laptop = make("Laptop");
-  const connect = async (name: string) => {
-    const phone = make(name);
+async function connectTo(laptop: ReturnType<typeof make>, name: string) {
+  const phone = make(name);
+  const again = async () => {
     const [a, b] = linked();
     const [peer] = await Promise.all([add(laptop.introducer, a), add(phone.introducer, b)]);
     await settled();
-    return { phone, peer, end: () => a.close() };
+    return { peer, end: () => a.close() };
   };
-  const first = await connect("Phone");
-  const other = await connect("Tablet");
+  return { phone, again, ...(await again()) };
+}
+
+const namesAt = (laptop: ReturnType<typeof make>) =>
+  listTargets(
+    null,
+    laptop.introducer.peers.map((peer) => ({ ...peer, paired: false })),
+  ).map(({ name }) => name);
+
+test("devices of the same name get different marks, and hear their own", async () => {
+  const laptop = make("Laptop");
+  const first = await connectTo(laptop, "Phone");
+  const other = await connectTo(laptop, "Tablet");
   expect(first.phone.introducer.ownMarks).toEqual([]);
-  const second = await connect("Phone");
+  expect(namesAt(laptop)).toEqual(["Phone", "Tablet"]);
+  const second = await connectTo(laptop, "Phone");
   const marks = [first, second].map(({ phone }) => phone.introducer.ownMarks[0]?.mark);
   expect(new Set(marks).size).toBe(2);
-  const peers = laptop.introducer.peers.map((peer) => ({ ...peer, paired: false }));
-  const names = listTargets(null, peers).map(({ name }) => name);
-  expect(names).toEqual([`Phone ${marks[0]}`, "Tablet", `Phone ${marks[1]}`]);
+  expect(namesAt(laptop)).toEqual([`Phone ${marks[0]}`, "Tablet", `Phone ${marks[1]}`]);
   expect(other.phone.introducer.ownMarks).toEqual([]);
 
-  // It stays through questions and new names, and goes when it is of no use.
+  // The person may have chosen by it, so it stays when the other one leaves or gets a new name.
   laptop.introducer.greet();
   await laptop.introducer.isThere(first.peer.id);
-  await settled();
-  expect(first.phone.introducer.ownMarks).toEqual([{ at: "Laptop", mark: marks[0] }]);
   second.phone.device.name = "Riya";
   second.phone.introducer.greet();
   await settled();
-  expect(first.phone.introducer.ownMarks).toEqual([]);
+  expect(first.phone.introducer.ownMarks).toEqual([{ at: "Laptop", mark: marks[0] }]);
   expect(second.phone.introducer.ownMarks).toEqual([]);
+  second.end();
+  expect(namesAt(laptop)).toEqual([`Phone ${marks[0]}`, "Tablet"]);
+  expect(laptop.introducer.lost).toEqual(["Riya"]);
+});
+
+test("only a device that came after another was lost could be that one", async () => {
+  const laptop = make("Laptop");
+  const couldBe = (id: string) =>
+    laptop.introducer.peers.find((peer) => peer.id === id)?.couldBe ?? null;
+  const lost = await connectTo(laptop, "Phone");
+  const always = await connectTo(laptop, "Phone");
+  lost.end();
+  expect(laptop.introducer.lost).toEqual([`Phone ${mark(lost.peer.id)}`]);
+  // It says something, which is no news about the other one.
+  await laptop.introducer.isThere(always.peer.id);
+  await settled();
+  expect(laptop.introducer.lost).toHaveLength(1);
+  expect(couldBe(always.peer.id)).toEqual([]);
+  const transfer = { direction: "send", peer: { ...lost.peer } } as unknown as DirectTransfer;
+  expect(laptop.introducer.explainLoss(transfer)).toContain(
+    `The connection to Phone ${mark(lost.peer.id)} ended`,
+  );
+
+  const later = await connectTo(laptop, "Phone");
+  expect(couldBe(later.peer.id)).toEqual([lost.peer.id]);
+  expect(laptop.introducer.lost).toEqual([]);
+  // Now they are here together.
+  await lost.again();
+  expect(couldBe(later.peer.id)).toEqual([]);
+  expect(couldBe(lost.peer.id)).toEqual([]);
 });
 
 test("a mark is made again when another device here has it", async () => {
