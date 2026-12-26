@@ -52,3 +52,20 @@
   gap: 12px;
   max-width: 420px;
 }
+
+.banner-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+.banner .banner-buttons .button {
+  margin: 0;
+}
+
+/* It only has the focus so that the keyboard goes on from there. */
+main:focus {
+  outline: none;
+}

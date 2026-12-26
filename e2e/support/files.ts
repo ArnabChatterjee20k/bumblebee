@@ -31,6 +31,16 @@ export async function contentsOf(folder: string): Promise<Contents> {
   return contents;
 }
 
+/**
+ * For a poll that lists a folder: a browser renames its temporary file when that is whole, which can
+ * be between the listing and the reading. Then the poll looks again. Everything else still fails.
+ */
+export function whileRenamed(error: unknown): Contents {
+  const { code, message } = error as NodeJS.ErrnoException;
+  if (code === "ENOENT" || message.startsWith("page.evaluate: NotFoundError:")) return {};
+  throw error;
+}
+
 /** The same contents one folder further down. */
 export const inFolder = (folder: string, contents: Contents): Contents =>
   Object.fromEntries(Object.entries(contents).map(([path, hash]) => [`${folder}/${path}`, hash]));
