@@ -166,12 +166,13 @@ export class DirectMode extends Observable implements Direct {
         }),
       ),
       transfers: this.transfers.map(({ snapshot }) => {
-        const { status, message, peer } = snapshot;
+        const { status, message, peer, arrivedFrom } = snapshot;
         const explainLoss = status === "reconnecting" && this.introducer.explainLoss?.(snapshot);
         return {
           ...snapshot,
           message: explainLoss || message,
           peer: { ...peer, name: this.shownName(peer) },
+          arrivedFrom: arrivedFrom && { ...arrivedFrom, name: this.shownName(arrivedFrom) },
         };
       }),
       warning: this.warning,
@@ -317,21 +318,8 @@ export class DirectMode extends Observable implements Direct {
   }
 
   async accept(id: string, folder?: FileSystemDirectoryHandle): Promise<void> {
-    const receiving = this.receiving(id);
-    await receiving?.accept(folder);
+    await this.receiving(id)?.accept(folder);
     this.tabs?.tellTaken(id);
-    if (receiving?.accepted) this.endEarlierTries(receiving);
-  }
-
-  private endEarlierTries(receiving: Receiving): void {
-    const newestFirst = this.transfers.filter((t) => t instanceof Receiving);
-    const place = newestFirst.indexOf(receiving);
-    if (place < 0) return; // the person has removed it
-    for (const old of newestFirst.slice(place + 1)) {
-      // A reloaded page comes back under a new id. With the old one still here, it is another device.
-      const isAnother = old.peer.id !== receiving.peer.id && this.peer(old.peer.id);
-      if (!isAnother) old.giveWayTo(receiving);
-    }
   }
 
   decline(id: string): void {
@@ -702,8 +690,6 @@ export class DirectMode extends Observable implements Direct {
     if (attempt) this.tryGuard.forgive(attempt);
     receiving.ask(control).then(() => {
       if (!cameBack && !receiving.accepted && receiving.status !== "declined") this.countTry();
-      // Again, because a lost connection can take a while to show.
-      if (receiving.status === "done") this.endEarlierTries(receiving);
     });
   }
 
@@ -947,6 +933,10 @@ export class DirectMode extends Observable implements Direct {
 
   /** Something other than progress changed. Progress is shown by a timer. */
   private transferChanged(): void {
+    const receivings = this.transfers.filter((t) => t instanceof Receiving);
+    for (const one of receivings) {
+      for (const other of receivings) if (other !== one) one.noteArrival(other);
+    }
     const busy = this.transfers.some(({ status }) => status === "active" || status === "saving");
     this.wakeLock.hold(busy);
     if (busy) this.redraw ??= setInterval(() => this.showProgress(), REDRAW_EVERY);

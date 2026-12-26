@@ -1,8 +1,8 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { loadName, saveName } from "../device-name";
 import { createDirect, type DirectTransfer } from "../direct";
-import { directActive } from "../direct-transfers";
+import { directActive, isMaybeUnneeded } from "../direct-transfers";
 import { Home } from "../home";
 import { useChanges } from "../observable";
 import { pageVersion } from "../page-version";
@@ -142,9 +142,16 @@ function Main(props: {
   }, [hasTransfer]);
   // Then the message stays: its button is how the transfer goes on.
   const isStuck = transfers.some(
-    ({ status, peer }) =>
-      status === "reconnecting" || (status === "paused" && introducer.hasLeft(peer.id)),
+    (one) =>
+      (one.status === "reconnecting" && !isMaybeUnneeded(one)) ||
+      (one.status === "paused" && introducer.hasLeft(one.peer.id)),
   );
+  // Its card says enough, and connects again too.
+  const unneeded = transfers.filter(isMaybeUnneeded).map(({ peer }) => peer.id);
+  useLayoutEffect(() => {
+    if (unneeded.length > 0) introducer.confirmLost(unneeded);
+  }, [unneeded.join()]);
+  const isNeeded = transfers.some((one) => directActive(one) && !isMaybeUnneeded(one));
   const lost = isStuck ? introducer.lost : introducer.newlyLost;
   return (
     <>
@@ -152,9 +159,9 @@ function Main(props: {
         <p class="banner" role="alert">
           The connection to <span class="untrusted">{lost.join(", ")}</span> ended. What has arrived
           is kept.{" "}
-          {hasTransfer ? "To go on, connect the devices again." : "Tap Send or Receive to connect."}
+          {isNeeded ? "To go on, connect the devices again." : "Tap Send or Receive to connect."}
           <span class="banner-buttons">
-            {hasTransfer && (
+            {isNeeded && (
               <button type="button" class="button" onClick={() => setAgain(true)}>
                 Connect again
               </button>

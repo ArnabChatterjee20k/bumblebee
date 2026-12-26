@@ -74,8 +74,8 @@
   download, which may only be paused. Ctrl-C stops bumblebee.
 - When the camera has not read a code for a while, the page says to move closer or back, or to wipe the lens, and offers the details for a problem report.
 - **Forget** also stops what the device is downloading. Before, a running download went on to its end.
-- When a device sends the same files again from the beginning, the earlier try on the receiver no longer says that it connects again. It says that it is
-  not needed any more, and what arrived of it can be deleted there.
+- When a device sent the same files again from the beginning, the card of the earlier try on the receiver no longer asks to connect again. It says that the
+  same files have arrived, and that the earlier try can be cancelled if it isn't needed.
 
 ## 1.0.0
 

@@ -10,6 +10,7 @@ import {
   DirectCard,
   directActive,
   directStatus,
+  isMaybeUnneeded,
   StoredCard,
   UnfinishedSendCard,
 } from "./direct-transfers";
@@ -117,7 +118,8 @@ export function Home(props: {
   const isSending =
     session?.uploads.some((upload) => upload.active || upload.status === "paused") ||
     direct.state.transfers.some(
-      (transfer) => directActive(transfer) && transfer.status !== "waiting",
+      (transfer) =>
+        directActive(transfer) && transfer.status !== "waiting" && !isMaybeUnneeded(transfer),
     );
   useEffect(() => {
     if (!isSending) return;
@@ -130,7 +132,9 @@ export function Home(props: {
     session?.uploads.some((upload) => upload.active) ||
     direct.state.transfers.some(
       (transfer) =>
-        directActive(transfer) && !["waiting", "pinNeeded", "paused"].includes(transfer.status),
+        directActive(transfer) &&
+        !["waiting", "pinNeeded", "paused"].includes(transfer.status) &&
+        !isMaybeUnneeded(transfer),
     );
   const transferred = () =>
     sum(session?.uploads.map((upload) => upload.transferred) ?? []) +
@@ -149,6 +153,7 @@ export function Home(props: {
   const recipients = recipientsOf(shownTargets);
   const only = wantsOther ? undefined : namedTarget(recipients, byHand !== undefined);
 
+  const connectAgain = byHand && (() => setOpen({ is: "again" }));
   const wanted = byHand?.wanted ?? null;
   useEffect(() => {
     if (wanted) setOpen({ is: wanted });
@@ -342,6 +347,7 @@ export function Home(props: {
               waiting={incoming.shown}
               direct={direct}
               byHand={byHand !== undefined}
+              onConnectAgain={connectAgain}
               state={session?.state ?? null}
               onHandled={handle}
             />
@@ -419,6 +425,7 @@ export function Home(props: {
           handled={handled}
           onHandled={handle}
           onSendAgain={byHand && sendAgain}
+          onConnectAgain={connectAgain}
         />
       </main>
       {/* One window for all steps: closing it goes back in the history, and would close the next. */}
@@ -545,6 +552,7 @@ function Incoming(props: {
   waiting: Waiting[];
   direct: Direct;
   byHand: boolean;
+  onConnectAgain?: () => void;
   state: ServerState | null;
   onHandled: (id: string, how: Handled[string]) => void;
 }) {
@@ -559,7 +567,13 @@ function Incoming(props: {
           .filter((item) => !extra.includes(item))
           .map((item) =>
             "direct" in item ? (
-              <DirectCard key={item.key} transfer={item.direct} direct={direct} byHand={byHand} />
+              <DirectCard
+                key={item.key}
+                transfer={item.direct}
+                direct={direct}
+                byHand={byHand}
+                onConnectAgain={props.onConnectAgain}
+              />
             ) : (
               state && (
                 <ReadyCard
@@ -600,6 +614,7 @@ function Transfers(props: {
   onHandled: (id: string, how: Handled[string]) => void;
   /** Connects first. Only where people do that by hand. */
   onSendAgain?: (transfer: DirectTransfer, to?: string) => void;
+  onConnectAgain?: () => void;
 }) {
   const { session, direct, directSends, saveDir, waiting, handled, onHandled } = props;
   const state = session?.state ?? null;
@@ -656,6 +671,7 @@ function Transfers(props: {
           direct={direct}
           byHand={props.connectsByHand}
           onSendAgain={props.onSendAgain}
+          onConnectAgain={props.onConnectAgain}
         />
       ),
     })),

@@ -463,27 +463,27 @@ async function startAgain(name = "Phone") {
   return { reloaded, tablet, old };
 }
 
-test("an earlier try waits no more once the same files are accepted from the beginning", async () => {
+test("an earlier try goes on waiting, but knows that the same files have arrived", async () => {
   const { reloaded, tablet, old } = await startAgain();
   await tablet.device.accept(tablet.first().id);
-  expect(old()).toMatchObject({ status: "cancelled", message: expect.stringMatching(/^Phone/) });
+  expect(old()?.arrivedFrom).toBeNull();
   await eventually(() => reloaded.is("done"));
   await eventually(() => tablet.is("done"));
-  await eventually(() => expect(old()?.held).toBeGreaterThan(0)); // deleted only by the person
-  await tablet.device.dismiss(old()?.id ?? "");
-  expect(tablet.device.state.transfers).toMatchObject([{ status: "done" }]);
-  expect((await tablet.store.storedFiles()).map(({ id }) => id)).toEqual([tablet.first().id]);
+  const arrivedFrom = { id: tablet.first().peer.id, name: "Phone" };
+  expect(old()).toMatchObject({ status: "reconnecting", arrivedFrom });
+  await tablet.device.dismiss(tablet.first().id);
+  expect(tablet.first()).toMatchObject({ status: "reconnecting", arrivedFrom });
 });
 
-test("the same files from a device of another name leave an earlier try alone", async () => {
+test("the same files from a device of another name say nothing about an earlier try", async () => {
   const { reloaded, tablet, old } = await startAgain("Laptop");
   await tablet.device.accept(tablet.first().id);
   await eventually(() => reloaded.is("done"));
   await eventually(() => tablet.is("done"));
-  expect(old()?.status).toBe("reconnecting");
+  expect(old()).toMatchObject({ status: "reconnecting", arrivedFrom: null });
 });
 
-test("a try whose device is still there goes on, whoever else has its name and files", async () => {
+test("an earlier try still goes on by itself after the same files came from its namesake", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   const files = [file("big", 4 * CHUNK_SIZE)];
   await phone.device.send(tabletId(), files);

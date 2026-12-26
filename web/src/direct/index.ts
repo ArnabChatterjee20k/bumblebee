@@ -56,7 +56,7 @@ export interface DirectTransfer {
   checkNumber: string | null;
   /** The other page didn't take part in making a number, so there is nothing to compare. */
   numberMissing: boolean;
-  /** Set when status is "failed", "waiting" without enough space, "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, "reconnecting" in vain, "cancelled" because the same files came again, or while one side waits for space ("connecting" and "active", on the sender "waiting" and "active"). */
+  /** Set when status is "failed", "waiting" without enough space, "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, "reconnecting" in vain, or while one side waits for space ("connecting" and "active", on the sender "waiting" and "active"). */
   message: string | null;
   /**
    * Why it failed before the other device could accept it: its page didn't answer, the two never got
@@ -75,6 +75,11 @@ export interface DirectTransfer {
   lacksSpace: boolean;
   /** Bytes that would have to be free on top, when that is known, or 0. */
   shortBy: number;
+  /**
+   * A device of the same name whose files of the same names, sizes and dates have arrived. Maybe it
+   * started again, and this one isn't needed any more. Nobody can be sure.
+   */
+  arrivedFrom: { id: string; name: string } | null;
   /** Bytes that this browser still keeps of one that ended. `dismiss` deletes them. */
   held: number;
   /**
