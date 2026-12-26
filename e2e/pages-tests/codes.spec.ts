@@ -694,6 +694,42 @@ test("files chosen for one device never go to another that came meanwhile", asyn
   await expect(twin.transfer("three.txt")).toContainText("wants to send you");
 });
 
+test("a page that may store nothing more still sends", async ({
+  newDevice,
+  laptop,
+  baseURL,
+  scratch,
+}, { project }) => {
+  test.skip(project.name !== "chromium", "Only Chromium can be told how much a page may store.");
+  const film = await makeFile(scratch, "film.mp4", 2 * CHUNK);
+  const phone = await newDevice("phone", "Tara’s phone");
+  const { page } = phone;
+  // Before the page is opened, because Chrome goes on for a while with what it counted before.
+  const session = await page.context().newCDPSession(page);
+  const { origin } = new URL(baseURL ?? "");
+  await session.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: 1 });
+  await prepare(phone, baseURL ?? "");
+  await phone.stallDirectAfter(1.5 * CHUNK);
+  await connect(phone, laptop, film);
+  const card = phone.transfer("film.mp4");
+  const told = card.getByText("Keep this page open until everything has arrived.");
+  await expect(told).toBeVisible();
+  await laptop.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect.poll(() => laptop.progress("film.mp4")).toBe(50);
+
+  // After a reload it starts from the beginning, as the page said.
+  await page.reload();
+  await send(phone, film);
+  await openInWindow(laptop, phone);
+  await finishWith(phone, laptop.page);
+  await expect(laptop.page.getByText("film.mp4", { exact: true }).first()).toBeVisible();
+  const saved = await laptop.accept("film.mp4");
+  expect(await hashFile(saved.path)).toBe(await hashFile(film));
+  expect(await phone.sentDirectly()).toBeGreaterThan(2 * CHUNK - 1);
+  await expect(card).toContainText("Everything arrived");
+  await expect(told).toHaveCount(0);
+});
+
 /** The name of a device with its mark, as it says it itself. */
 async function markedName({ page }: Device): Promise<string> {
   const line = page.getByText(/ #[0-9A-F]{4} to send to this device/);
