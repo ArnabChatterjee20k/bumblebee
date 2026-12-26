@@ -4,7 +4,7 @@ import type { DirectTransfer } from "../direct";
 import type { IntroducedPeer, IntroducerHandlers, Introducing } from "../direct/introducer";
 import { randomId } from "../direct/random";
 import { isSameSecret } from "../direct/secret";
-import { mark, namesakes } from "../targets";
+import { mark } from "../targets";
 import type { HandLink } from "./hand-link";
 import { secretsOfBrowser, shareSecret } from "./known-secrets";
 
@@ -51,6 +51,8 @@ const HELLO_TIMEOUT = 10_000;
 /** A page that is running needs much less, unless its phone is busy. */
 const ANSWER_TIME = 5000;
 const MAX_TICKETS = 32;
+/** Of one device, to tell others apart from it. */
+const MAX_NAMES = 8;
 const TICKET = /^[0-9a-f]{32}$/;
 const MARK = /^#[0-9A-F]{4}$/;
 const PROOF = /^[0-9a-f]{64}$/;
@@ -60,8 +62,10 @@ const NO_CODES = () => Promise.reject(new Error("This page has no codes to type.
 /** Does what the server does otherwise, between devices that were connected by hand. */
 export class HandIntroducer implements Introducing {
   readonly online = true;
-  /** Names of devices whose connection was lost since the person last connected one. */
-  lost: string[] = [];
+  /** Devices whose connection was lost and that didn't come back, with their names. */
+  private readonly left = new Map<string, string>();
+  /** The names that each device has had, newest last. */
+  private readonly names = new Map<string, string[]>();
   private readonly guests = new Set<Guest>();
   /**
    * The ids of devices, by the secret that each has. With it, one that is connected again is still
@@ -70,13 +74,22 @@ export class HandIntroducer implements Introducing {
    * on does not share its place.
    */
   private readonly given = new Map<string, string>();
+  /** For each device, those of its name that had left when it first came, and it may be. */
+  private readonly couldBe = new Map<string, string[]>();
   /** The secrets that this device has with others, newest last. */
   private readonly secrets = new Set<string>();
 
   constructor(private readonly handlers: IntroducerHandlers) {}
 
   get peers(): IntroducedPeer[] {
-    return [...this.guests].flatMap(({ peer }) => peer ?? []);
+    return [...this.guests].flatMap(({ peer }) =>
+      peer ? { ...peer, mark: this.markFor(peer), couldBe: this.couldBe.get(peer.id) } : [],
+    );
+  }
+
+  /** What to call the devices whose connection was lost. */
+  get lost(): string[] {
+    return [...this.left].map(([id, name]) => this.shownName({ id, name }));
   }
 
   /** Where another device has the name of this one, and what tells this one apart there. */
@@ -161,8 +174,9 @@ export class HandIntroducer implements Introducing {
   }
 
   explainLoss({ direction, peer }: DirectTransfer): string {
-    const { id, name } = peer;
-    if (!this.peers.some((other) => other.id === id || other.name === name)) {
+    const { id } = peer;
+    const name = this.shownName(peer);
+    if (!this.peers.some((other) => other.id === id || other.couldBe?.includes(id))) {
       const reloaded =
         direction === "send"
           ? ""
@@ -221,7 +235,33 @@ export class HandIntroducer implements Introducing {
   }
 
   private markOf({ peer }: Guest): string | undefined {
-    return peer && namesakes(this.peers, peer.name).length > 1 ? mark(peer.id) : undefined;
+    return peer ? this.markFor(peer) : undefined;
+  }
+
+  /** It keeps the mark when the others leave: the person may have just chosen by it. */
+  private markFor({ id, name }: { id: string; name: string }): string | undefined {
+    return this.called(name).some((other) => other !== id) ? mark(id) : undefined;
+  }
+
+  /** Devices that are here at the same time are not the same one. */
+  private tellFromOthers(): void {
+    const here = new Set(this.peers.map(({ id }) => id));
+    for (const id of here) {
+      const others = this.couldBe.get(id) ?? [];
+      this.couldBe.set(
+        id,
+        others.filter((other) => !here.has(other)),
+      );
+    }
+  }
+
+  private called(name: string): string[] {
+    return [...this.names].flatMap(([id, names]) => (names.includes(name) ? id : []));
+  }
+
+  shownName({ id, name }: { id: string; name: string }): string {
+    const mark = this.markFor({ id, name });
+    return mark ? `${name} ${mark}` : name;
   }
 
   private changed(): void {
@@ -256,6 +296,9 @@ export class HandIntroducer implements Introducing {
       other.link.close();
     }
     const { name, computer } = hello;
+    if (!this.names.has(id)) this.couldBe.set(id, this.called(name));
+    const before = (this.names.get(id) ?? []).filter((old) => old !== name);
+    this.names.set(id, [...before, name].slice(-MAX_NAMES));
     const peer = {
       id,
       name,
@@ -266,7 +309,8 @@ export class HandIntroducer implements Introducing {
       address: guest.link.address,
     };
     guest.peer = peer;
-    this.lost = this.lost.filter((lost) => lost !== name);
+    this.tellFromOthers();
+    for (const back of [id, ...(this.couldBe.get(id) ?? [])]) this.left.delete(back);
     this.changed();
     return peer;
   }
@@ -300,7 +344,7 @@ export class HandIntroducer implements Introducing {
   private remove(guest: Guest): void {
     if (!this.guests.delete(guest)) return;
     const { peer } = guest;
-    if (peer) this.lost = [...this.lost.filter((name) => name !== peer.name), peer.name];
+    if (peer) this.left.set(peer.id, peer.name);
     this.changed();
   }
 

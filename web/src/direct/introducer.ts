@@ -10,6 +10,10 @@ export interface IntroducedPeer {
   address: string | null;
   /** Known without a server only. */
   computer?: boolean;
+  /** Tells it apart from others that have, or had, its name. Known without a server only. */
+  mark?: string;
+  /** Devices of its name that had left when it came. Nothing proves that it is one of them. */
+  couldBe?: string[];
 }
 
 export interface IntroducerHandlers {
@@ -38,6 +42,8 @@ export type Introducing = Pick<Introducer, keyof Introducer> & {
   explainLoss?(transfer: DirectTransfer): string;
   /** Without a server nobody says who has left: asks the page there, and forgets it when it is silent. */
   isThere?(id: string): Promise<boolean>;
+  /** With the mark, if it needs one. Also of a device that has left. */
+  shownName?(peer: { id: string; name: string }): string;
 };
 
 /** The server that tells devices about each other. Keeps itself connected. */

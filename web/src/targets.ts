@@ -11,7 +11,7 @@ export interface Target {
   online: boolean;
 }
 
-export const namesakes = <T extends { name: string }>(list: T[], name: string) =>
+const namesakes = <T extends { name: string }>(list: T[], name: string) =>
   list.filter((item) => item.name === name);
 
 /**
@@ -68,6 +68,9 @@ export function listTargets(state: ServerState | null, peers: Peer[]): Target[] 
   return tellApart([computer, ...devices, ...(devices.length > 0 ? [everyone] : [])]);
 }
 
+export const shownName = ({ name, mark }: Pick<Peer, "name" | "mark">): string =>
+  mark ? `${name} ${mark}` : name;
+
 export const COMPUTER = "computer";
 
 const PEER = "peer:";
@@ -75,7 +78,7 @@ const PEER = "peer:";
 const directTarget = (peer: Peer): Target => ({
   key: `${PEER}${peer.id}`,
   kind: peer.computer ? "computer" : "device",
-  name: peer.name,
+  name: shownName(peer),
   recipient: null,
   peerId: peer.id,
   online: true,
