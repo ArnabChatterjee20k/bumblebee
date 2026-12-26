@@ -170,6 +170,9 @@ export class Sending extends Session {
         }
         break;
       case "stored":
+        this.message = message.waits ? waitsForSpace(this.peer.name) : null;
+        this.changed();
+        if (this.stage !== "active") break; // it only waits, and `before` may be from an earlier try
         this.chunks?.confirm(message.bytes);
         this.transferred = this.before + message.bytes;
         break;
@@ -291,6 +294,9 @@ const explain: Record<Reason, (name: string) => string> = {
   unclear: (name) =>
     `${name} can’t take these files, because something about them is unclear. Send them as a zip. If that doesn’t help, reload the page on both devices once nothing else is being sent.`,
 };
+
+const waitsForSpace = (name: string) =>
+  `${name} waits until its browser has freed some space. Then it goes on by itself.`;
 
 const notKnown = (name: string) =>
   `Still looking for ${name}. If it doesn't come back, reload the page there.`;
