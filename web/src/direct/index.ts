@@ -1,7 +1,8 @@
 import { DirectMode, type Introduce } from "./direct";
+import type { DeletedSpace } from "./space";
 import type { StoredFiles } from "./store";
 
-export type { StoredFiles };
+export type { DeletedSpace, StoredFiles };
 
 /**
  * Direct mode: devices send to each other over WebRTC. See docs/protocol.md.
@@ -55,7 +56,7 @@ export interface DirectTransfer {
   checkNumber: string | null;
   /** The other page didn't take part in making a number, so there is nothing to compare. */
   numberMissing: boolean;
-  /** Set when status is "failed", "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, or "reconnecting" in vain. */
+  /** Set when status is "failed", "waiting" without enough space, "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, "reconnecting" in vain, or "connecting" and "active" while it waits for space. */
   message: string | null;
   /**
    * Why it failed before the other device could accept it: its page didn't answer, the two never got
@@ -67,6 +68,15 @@ export interface DirectTransfer {
    * browser may ask about a download first, and nobody can see what the person answers.
    */
   savedTo: "folder" | "downloads" | null;
+  /**
+   * This browser has no space for it. While it waits, `message` says why, and only a chosen folder
+   * can take it.
+   */
+  lacksSpace: boolean;
+  /** Bytes that would have to be free on top, when that is known, or 0. */
+  shortBy: number;
+  /** Bytes that this browser still keeps of one that ended. `dismiss` deletes them. */
+  held: number;
 }
 
 export interface OutgoingFile {
@@ -84,6 +94,7 @@ export interface DirectState {
   refusedFrom: string | null;
   /** What arrived before the page was reloaded and still takes space in the browser. */
   stored: StoredFiles[];
+  deletedSpace: DeletedSpace;
   /** The browser deleted what was stored here. Says what the person has to set up again. */
   lost: string | null;
 }
@@ -128,6 +139,7 @@ export interface Direct {
   submitPin(id: string, pin: string): void;
   pause(id: string): void;
   resume(id: string): void;
+  /** Cancelling or declining what someone sends also deletes what arrived of it. */
   cancel(id: string): void;
   /** Hand what was received to the browser's downloads once more. */
   downloadAgain(id: string): void;

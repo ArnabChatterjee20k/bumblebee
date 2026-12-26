@@ -44,6 +44,12 @@ test.each<[string, object]>([
   expect(() => read(message)).toThrow(/unexpected/);
 });
 
+test("numbers that come with a cancel are taken only when they can be right", () => {
+  const cancel = { type: "cancel", reason: "full" };
+  expect(read({ ...cancel, needed: 5, space: 0 })).toEqual({ ...cancel, needed: 5, space: 0 });
+  expect(read({ ...cancel, needed: -5, space: "<b>" })).toEqual(cancel);
+});
+
 test("refuses endless parts", () => {
   const reader = new ControlReader();
   const text = "x".repeat(16 * 1024 * 1024);
