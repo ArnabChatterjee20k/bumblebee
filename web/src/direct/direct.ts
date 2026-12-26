@@ -316,8 +316,13 @@ export class DirectMode extends Observable implements Direct {
 
   private endEarlierTries(receiving: Receiving): void {
     const newestFirst = this.transfers.filter((t) => t instanceof Receiving);
-    const earlier = newestFirst.slice(newestFirst.indexOf(receiving) + 1);
-    for (const old of earlier) old.giveWayTo(receiving);
+    const place = newestFirst.indexOf(receiving);
+    if (place < 0) return; // the person has removed it
+    for (const old of newestFirst.slice(place + 1)) {
+      // A reloaded page comes back under a new id. With the old one still here, it is another device.
+      const isAnother = old.peer.id !== receiving.peer.id && this.peer(old.peer.id);
+      if (!isAnother) old.giveWayTo(receiving);
+    }
   }
 
   decline(id: string): void {
