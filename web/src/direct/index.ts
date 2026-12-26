@@ -78,7 +78,7 @@ export interface DirectTransfer {
   /** Bytes that this browser still keeps of one that ended. `dismiss` deletes them. */
   held: number;
   /**
-   * Set while sending when this browser could not note it, for lack of space. Then the same files
+   * Set while sending when this browser could not note it. Then the same files
    * start from the beginning after a reload.
    */
   isForgotten: boolean;

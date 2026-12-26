@@ -849,6 +849,7 @@ test("says at once that nothing can be read, takes no files meanwhile, and recov
 
 test.each([
   ["nothing more can be stored", ["setSetting", "keepSendingKey"]],
+  ["only the key can't be stored", ["keepSendingKey"]],
   ["nothing can be read either", ["setSetting", "keepSendingKey", "setting", "sendingKeys"]],
 ] as const)(
   "files are sent when %s, and the page knows that it forgets them",
@@ -867,8 +868,7 @@ test.each([
     await offer("a");
     expect(phone.first().isForgotten).toBe(true);
     for (const one of failing) one.mockRestore();
-    expect(await phone.store.setting("device")).toBeNull();
-    await offer("b");
+      await offer("b");
     expect(phone.first()).toMatchObject({ label: "b", isForgotten: false });
     expect(await phone.store.setting("device")).toMatch(/^[0-9a-f]{32}$/);
   },
