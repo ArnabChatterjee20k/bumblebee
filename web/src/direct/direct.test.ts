@@ -868,7 +868,7 @@ test.each([
     await offer("a");
     expect(phone.first().isForgotten).toBe(true);
     for (const one of failing) one.mockRestore();
-      await offer("b");
+    await offer("b");
     expect(phone.first()).toMatchObject({ label: "b", isForgotten: false });
     expect(await phone.store.setting("device")).toMatch(/^[0-9a-f]{32}$/);
   },
