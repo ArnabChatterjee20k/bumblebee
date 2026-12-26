@@ -1,5 +1,5 @@
 import { countStored, type Device } from "../support/device";
-import { CHUNK, contentsOf, hashFile, makeFile } from "../support/files";
+import { CHUNK, contentsOf, hashFile, makeFile, whileRenamed } from "../support/files";
 import type { WifiDevice } from "../support/wifi";
 import { COMPUTER, expect, test } from "../support/wifi-test";
 
@@ -79,7 +79,9 @@ test("Resume in the browser fetches only the rest of a download", async ({
   await list.getByRole("menuitem", { name: "Resume" }).click();
   const hash = await hashFile(film);
   await expect
-    .poll(async () => Object.values(await contentsOf(downloads)), { timeout: 60_000 })
+    .poll(async () => Object.values(await contentsOf(downloads).catch(whileRenamed)), {
+      timeout: 60_000,
+    })
     .toEqual([hash]);
   expect(link.traffic().received - received).toBeLessThan(left + OVERHEAD);
 });
