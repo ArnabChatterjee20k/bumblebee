@@ -1,6 +1,6 @@
 import { IDBFactory } from "fake-indexeddb";
 import "fake-indexeddb/auto";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CHUNK_SIZE } from "../chunk";
 import { CheckNumber } from "./check-number";
 import { DirectMode } from "./direct";
@@ -873,6 +873,73 @@ test.each([
     expect(await phone.store.setting("device")).toMatch(/^[0-9a-f]{32}$/);
   },
 );
+
+/** What arrives is named after the id of the sender, so its key is of no use with another id. */
+describe("the same files start from the beginning, not never, when", () => {
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  type Devices = Awaited<ReturnType<typeof twoDevices>>;
+
+  async function sendPart({ phone, tablet, tabletId }: Devices) {
+    await phone.device.send(tabletId(), files);
+    await eventually(() => tablet.is("waiting"));
+    await tablet.device.accept(tablet.first().id);
+    await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  }
+
+  async function reload({ phone, tablet }: Devices): Promise<Devices> {
+    phone.device.stop();
+    await eventually(() => tablet.is("reconnecting"));
+    const reloaded = start("Phone", phone.store);
+    const receiverId = () => reloaded.device.state.peers[0]?.id ?? "";
+    await eventually(() => expect(reloaded.device.state.peers[0]?.name).toBe("Tablet"));
+    return { phone: reloaded, tablet, tabletId: receiverId };
+  }
+
+  async function sendAll({ phone, tablet, tabletId }: Devices) {
+    await phone.device.send(tabletId(), files);
+    await eventually(() => tablet.is("waiting"));
+    await tablet.device.accept(tablet.first().id);
+    await eventually(() => phone.is("done"));
+    await eventually(() => tablet.is("done"));
+  }
+
+  function failOnce({ store }: Devices["phone"], method: "setting" | "setSetting") {
+    const real = store[method].bind(store) as (...args: unknown[]) => Promise<never>;
+    let failed = false;
+    vi.spyOn(store, method).mockImplementation((...args: unknown[]) => {
+      if (failed || args[0] !== "device") return real(...args);
+      failed = true;
+      return Promise.reject(new StorageError());
+    });
+  }
+
+  test("the id could not be kept once, before a reload", async () => {
+    const devices = await twoDevices();
+    failOnce(devices.phone, "setSetting");
+    await sendPart(devices);
+    expect(devices.phone.first().isForgotten).toBe(true);
+    await sendAll(await reload(devices));
+  });
+
+  test("the stored id could not be read once", async () => {
+    const devices = await twoDevices();
+    await devices.phone.store.setSetting("device", "a".repeat(32));
+    failOnce(devices.phone, "setting");
+    await sendPart(devices);
+    await devices.phone.device.cancel(devices.phone.first().id);
+    await sendAll(devices);
+  });
+
+  test("the stored id can't be read after a reload, but the key from before can", async () => {
+    const devices = await twoDevices();
+    await sendPart(devices);
+    expect(devices.phone.first().isForgotten).toBe(false);
+    const reloaded = await reload(devices);
+    failOnce(reloaded.phone, "setting");
+    await sendAll(reloaded);
+    expect(reloaded.phone.first().isForgotten).toBe(true);
+  });
+});
 
 test("reads again without a reload when only new frames are let in", async () => {
   const { phone, tablet, tabletId } = await twoDevices();

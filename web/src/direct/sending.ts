@@ -95,7 +95,8 @@ export class Sending extends Session {
     const proof = known ? await prove(known.secret, "sender", control) : undefined;
     const reconnect = isFirst ? this.reconnectKey : undefined;
     // Kept before it is told, so the other device never knows a key that is lost here.
-    if (reconnect)
+    // Nor with an id that is lost: what arrives is named after it, so the key would not fit later.
+    if (reconnect && !this.isForgotten)
       await this.store.keepSendingKey(transfer, reconnect).catch(() => {
         this.isForgotten = true;
       });

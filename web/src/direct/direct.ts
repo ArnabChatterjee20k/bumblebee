@@ -438,7 +438,8 @@ export class DirectMode extends Observable implements Direct {
           earlier.searchTag === key.tag ||
           (earlier !== sending && isSame(earlier, sending.transfer, peer)),
       );
-      sending.continueWith(key);
+      // It fits only what was sent under the id from then.
+      if (!sending.isForgotten) sending.continueWith(key);
     }
     await this.connect(sending, peer, chosen);
   }
