@@ -31,8 +31,8 @@ const ASKED_LONG_AFTER = 15_000;
  * Whether the other person has not answered for a while. The page there can be alive and out of
  * sight, and nothing tells.
  */
-function useAskedLong({ id, direction, status }: DirectTransfer): boolean {
-  const asks = direction === "send" && status === "waiting";
+function useAskedLong({ id, direction, status, message }: DirectTransfer): boolean {
+  const asks = direction === "send" && status === "waiting" && !message;
   const [isLong, setLong] = useState(false);
   useEffect(() => {
     setLong(false);
@@ -66,6 +66,7 @@ export function directStatus(transfer: DirectTransfer): string {
     case "connecting":
       return message ?? `Connecting to ${peer.name}…`;
     case "waiting":
+      if (sending && message) return message;
       return sending ? `Waiting for ${peer.name} to accept` : `${peer.name} wants to send you this`;
     case "pinNeeded":
       return sending ? `${peer.name} asks for a PIN` : `Waiting for ${peer.name} to enter your PIN`;

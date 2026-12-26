@@ -947,6 +947,36 @@ test("after a deletion it waits until the browser has freed the space, and only 
   await reaches(sending, "done");
 });
 
+test("the sender reads that the other device waits for space, before and while it sends", async () => {
+  const sending = await makeSending([file("a", noise(3 * CHUNK_SIZE))]);
+  const { receiving } = await connect(sending);
+  let isFreed = false;
+  const whenFreed = <T extends unknown[]>(write: (...args: T) => Promise<void>) =>
+    vi.fn(async (...args: T) => {
+      if (!isFreed) throw new DOMException("", "QuotaExceededError");
+      return write(...args);
+    });
+  store.putTransfer = whenFreed(store.putTransfer.bind(store));
+  const putChunks = store.putChunks.bind(store);
+  store.putChunks = async (...args) => {
+    isFreed = false;
+    store.putChunks = whenFreed(putChunks);
+    return store.putChunks(...args);
+  };
+  const saysSo = () => /^Pixel waits until/.test(sending.snapshot.message ?? "");
+  store.spaceToCome.deleted(5 * CHUNK_SIZE, null);
+  await receiving.accept();
+  await until(saysSo);
+  expect(sending.status).toBe("waiting");
+  isFreed = true;
+  await until(() => sending.status === "active" && !saysSo());
+  await until(saysSo);
+  expect(sending.status).toBe("active");
+  isFreed = true;
+  await reaches(sending, "done");
+  expect(sending.snapshot.message).toBeNull();
+});
+
 test("a cancel while the first record waits for space leaves nothing behind", async () => {
   const { receiving } = await connect(await makeSending([file("a", "x")]));
   const put = vi.spyOn(store, "putTransfer");
