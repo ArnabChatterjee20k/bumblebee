@@ -847,6 +847,33 @@ test("says at once that nothing can be read, takes no files meanwhile, and recov
   await eventually(() => phone.is("pinNeeded"));
 });
 
+test.each([
+  ["nothing more can be stored", ["setSetting", "keepSendingKey"]],
+  ["nothing can be read either", ["setSetting", "keepSendingKey", "setting", "sendingKeys"]],
+] as const)(
+  "files are sent when %s, and the page knows that it forgets them",
+  async (_, broken) => {
+    const { phone, tablet, tabletId } = await twoDevices();
+    const failing = broken.map((name) =>
+      vi.spyOn(phone.store, name).mockRejectedValue(new StorageError()),
+    );
+    const offer = async (name: string) => {
+      await phone.device.send(tabletId(), [file(name, 5)]);
+      await eventually(() => tablet.is("waiting"));
+      await eventually(() => phone.is("waiting"));
+      await tablet.device.accept(tablet.first().id);
+      await eventually(() => phone.is("done"));
+    };
+    await offer("a");
+    expect(phone.first().isForgotten).toBe(true);
+    for (const one of failing) one.mockRestore();
+    expect(await phone.store.setting("device")).toBeNull();
+    await offer("b");
+    expect(phone.first()).toMatchObject({ label: "b", isForgotten: false });
+    expect(await phone.store.setting("device")).toMatch(/^[0-9a-f]{32}$/);
+  },
+);
+
 test("reads again without a reload when only new frames are let in", async () => {
   const { phone, tablet, tabletId } = await twoDevices();
   tablet.device.stop();

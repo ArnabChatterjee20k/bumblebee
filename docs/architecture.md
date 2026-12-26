@@ -87,6 +87,10 @@ stays, because the same files can go on from it, and the message has a button th
 doesn't fit. What the receiving person cancels or declines is deleted after a question, and the copy of a finished download after an hour.
 Files for a chosen folder need space here only until each is whole.
 
+**Sending needs no space.** The page only wants to note two things: a random id of this browser, and the key of the transfer. With both, the same
+files go on after a reload. When the browser takes no more, or can't be read, the files are sent anyway, and the card says that they would start
+from the beginning. The next send tries to keep the id again.
+
 **Deleted pieces take space for a while.** In a normal window, Chrome 159 frees them only when the page has let go of every Blob that it read
 of them, and when that is, the browser decides: 10 to 20 seconds in a busy page, and longer in a quiet one. So the page counts what it holds from
 the sizes it noted, and doesn't read the pieces for that. A finished download has been read, so there it waits: a write that finds no space within

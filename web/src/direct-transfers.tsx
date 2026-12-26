@@ -419,6 +419,12 @@ export function DirectCard(props: {
         </>
       )}
       {!sending && transfer.lacksSpace && <MakeSpace transfer={transfer} direct={direct} />}
+      {transfer.isForgotten && directActive(transfer) && (
+        <p class="hint">
+          Keep this page open until everything has arrived. This browser has no space left to
+          remember what it sent, so after a reload it would start from the beginning.
+        </p>
+      )}
       {isAskedLong && (
         <p class="hint">
           Does {peer.name} show no question? Turn its screen on and open the bumblebee page there.

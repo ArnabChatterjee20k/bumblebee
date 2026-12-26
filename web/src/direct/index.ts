@@ -77,6 +77,11 @@ export interface DirectTransfer {
   shortBy: number;
   /** Bytes that this browser still keeps of one that ended. `dismiss` deletes them. */
   held: number;
+  /**
+   * Set while sending when this browser could not note it, for lack of space. Then the same files
+   * start from the beginning after a reload.
+   */
+  isForgotten: boolean;
 }
 
 export interface OutgoingFile {
