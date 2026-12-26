@@ -10,6 +10,7 @@ import {
   makeFile,
   makeFiles,
   unzip,
+  whileRenamed,
 } from "../support/files";
 import { COMPUTER, expect, PIN, test } from "../support/test";
 
@@ -384,7 +385,7 @@ for (const moment of ["is made", "is still empty", "is whole"]) {
     await accept.click();
     const whole = { "film.mp4": await hashFile(film) };
     await expect
-      .poll(() => inChosenFolder(pc))
+      .poll(() => inChosenFolder(pc).catch(whileRenamed))
       .toMatchObject(moment === "is whole" ? whole : { "film.mp4": expect.any(String) });
 
     await pc.page.reload();
