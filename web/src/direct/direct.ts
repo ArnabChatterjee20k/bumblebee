@@ -933,9 +933,10 @@ export class DirectMode extends Observable implements Direct {
 
   /** Something other than progress changed. Progress is shown by a timer. */
   private transferChanged(): void {
+    // The newest is first. What had arrived before says nothing: the person wanted it once more.
     const receivings = this.transfers.filter((t) => t instanceof Receiving);
-    for (const one of receivings) {
-      for (const other of receivings) if (other !== one) one.noteArrival(other);
+    for (const [i, one] of receivings.entries()) {
+      for (const newer of receivings.slice(0, i)) one.noteArrival(newer);
     }
     const busy = this.transfers.some(({ status }) => status === "active" || status === "saving");
     this.wakeLock.hold(busy);

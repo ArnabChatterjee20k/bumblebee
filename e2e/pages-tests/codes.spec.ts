@@ -697,7 +697,11 @@ test("the receiver isn’t asked to connect again for files that were started ag
   await expect(old).toContainText(`from a device called ${LAPTOP}`);
   await expect(page.getByText(/Connecting to .* again/)).toHaveCount(0);
   await expect(page.getByText("ended. What has arrived")).toHaveCount(0);
-  await expect(old.getByRole("button", { name: "Connect again" })).toBeVisible();
+  await expect(old.getByRole("button")).toHaveText(["Cancel", "Connect again"]);
+  // The other device has nothing left to connect for.
+  await old.getByRole("button", { name: "Connect again" }).click();
+  await expect(page.getByRole("dialog")).toContainText("No such button there?");
+  await phone.closeDialog();
   await old.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Stop receiving?" }).click();
   await expect(old).toHaveCount(0);

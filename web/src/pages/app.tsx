@@ -206,6 +206,7 @@ function Main(props: {
                   transfers.some((one) => directActive(one) && one.direction === "send"))
               }
               unfinished={describe(transfers.filter(directActive))}
+              isMaybeUnneeded={hasTransfer && !isNeeded}
             />
           ),
           onClose: () => {

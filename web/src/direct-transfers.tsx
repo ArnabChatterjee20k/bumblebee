@@ -330,7 +330,7 @@ export function DirectCard(props: {
   const [problem, setProblem] = useState<string | null>(null);
   const sending = direction === "send";
   const here = onSendAgain && connectedSince(transfer, direct.state.peers);
-  const settling = useSettling(`${status} ${here?.id}`);
+  const settling = useSettling(`${status} ${here?.id} ${isMaybeUnneeded(transfer)}`);
   const isAskedLong = useAskedLong(transfer);
   const asksMe = !sending && status === "waiting";
   const isUnfinished = transfer.held > 0 && status !== "done";
@@ -482,18 +482,19 @@ export function DirectCard(props: {
             Resume
           </button>
         )}
-        {isMaybeUnneeded(transfer) && onConnectAgain && (
-          <button type="button" class="button" onClick={onConnectAgain}>
-            Connect again
-          </button>
-        )}
         {directActive(transfer) && !asksMe && status !== "saving" && (
           <ConfirmButton
             label="Cancel"
             question={sending ? "Stop sending?" : "Stop receiving?"}
             explanation={sending ? undefined : whatCancelDeletes(transfer)}
+            prominent={isMaybeUnneeded(transfer)}
             onConfirm={() => direct.cancel(id)}
           />
+        )}
+        {isMaybeUnneeded(transfer) && onConnectAgain && (
+          <button type="button" class="button quiet" onClick={onConnectAgain}>
+            Connect again
+          </button>
         )}
         {canDownloadAgain && (
           <button type="button" class="button" onClick={() => direct.downloadAgain(id)}>

@@ -475,6 +475,24 @@ test("an earlier try goes on waiting, but knows that the same files have arrived
   expect(tablet.first()).toMatchObject({ status: "reconnecting", arrivedFrom });
 });
 
+test("files that are sent again on purpose are needed, though they arrived before", async () => {
+  const { phone, tablet, tabletId } = await twoDevices();
+  const files = [file("big", 4 * CHUNK_SIZE)];
+  const send = async () => {
+    await phone.device.send(tabletId(), files);
+    await eventually(() => tablet.is("waiting"));
+    await tablet.device.accept(tablet.first().id);
+  };
+  await send();
+  await eventually(() => tablet.is("done"));
+  await send();
+  await eventually(() => expect(tablet.first().transferred).toBeGreaterThan(0));
+  phone.device.stop();
+  await eventually(() => tablet.is("reconnecting"));
+  expect(tablet.device.state.transfers).toHaveLength(2);
+  expect(tablet.first().arrivedFrom).toBeNull();
+});
+
 test("the same files from a device of another name say nothing about an earlier try", async () => {
   const { reloaded, tablet, old } = await startAgain("Laptop");
   await tablet.device.accept(tablet.first().id);

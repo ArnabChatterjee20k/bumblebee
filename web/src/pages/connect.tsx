@@ -49,6 +49,8 @@ export function Connect(props: {
   received: Opened | null;
   /** The transfer of this tab that lost its connection, or waits for one. */
   unfinished: string | null;
+  /** The other device may have nothing left to send for it. */
+  isMaybeUnneeded: boolean;
   onConnected: (peerId: string) => void;
   onConnecting: (connecting: Connecting) => void;
   onClose: () => void;
@@ -270,6 +272,9 @@ export function Connect(props: {
               {purpose.is === "receive"
                 ? "Tap “Send” there and choose the files. Then it shows a code."
                 : "Tap “Connect again” there. Then it shows a code."}
+              {purpose.is === "again" &&
+                props.isMaybeUnneeded &&
+                " No such button there? Then it may need nothing more. Close this and tap Cancel."}
             </p>
           )}
           <div class="viewfinder">
