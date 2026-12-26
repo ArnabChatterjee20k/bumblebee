@@ -92,11 +92,13 @@ files go on after a reload. When the browser takes no more, or can't be read, th
 from the beginning. The next send tries to keep the id again.
 
 **Deleted pieces take space for a while.** In a normal window, Chrome 159 frees them only when the page has let go of every Blob that it read
-of them, and when that is, the browser decides: 10 to 20 seconds in a busy page, and longer in a quiet one. So the page counts what it holds from
-the sizes it noted, and doesn't read the pieces for that. A finished download has been read, so there it waits: a write that finds no space within
-30 seconds after a deletion is tried again, and the page says "can send again now" only when the browser's own count has gone down.
-When that isn't seen within three minutes, or within 15 seconds on plain http, where the browser gives no number, it says only that the
-other device can try again. For less than 1 MB it doesn't wait: the notes about the deletion can take more than was freed.
+of them, and when that is, the browser decides: up to 50 seconds in a quiet page that read them long ago. So while the page waits, it takes
+and drops 32 MB of memory twice a second, for at most 30 seconds. That makes the browser clean up, and the space is free after 1 to 4 seconds.
+The page also counts what it holds from the sizes it noted, and doesn't read the pieces for that. A finished download has been read, so there it
+waits: a write that finds no space within 30 seconds after a deletion is tried again, and the page says "can send again now" only when the
+browser's own count has gone down. When that isn't seen within three minutes, or within 15 seconds on plain http, where the browser gives no
+number, it says only that the other device can try again. For less than 1 MB it doesn't wait: the notes about the deletion can take more than was
+freed.
 
 **A mark in a cookie says what was stored.** When the disk is full, Chrome deletes the page's database, and with it the PIN for direct
 transfers, without a word. So the page notes in localStorage and in a cookie that there was a PIN or a connected device, never which, and

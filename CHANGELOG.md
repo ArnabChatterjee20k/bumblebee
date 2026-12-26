@@ -29,6 +29,8 @@
   nothing is sent, and the receiving device shows how much it needs and how much fits. Otherwise both show it when the space runs out. The
   message there has buttons that delete what is in the way and say how much that frees. Cancelling or declining on the receiving device deletes
   what arrived, after a question.
+- After something was deleted on the receiving device, its space is free within seconds, also when the page had been open for long. While that
+  device still waits for it, the sending one says so instead of "Waiting for … to accept".
 - When an unfinished file is replaced by a changed one, or by one without a date, the old one leaves the list at once. Before, it could come
   back for a moment next to the new one, with "not found".
 - An old tab with an unfinished transfer no longer takes every later code. After five minutes a new tab connects by itself, and before that its

@@ -66,7 +66,7 @@ export type DeletedSpace = "free" | "awaited" | "unknown";
 /**
  * Space that was deleted and is not free yet. In a normal window, Chrome 159 waits until the page
  * has let go of every Blob that it read of it, and it does so when it likes: after 10 to 20 seconds
- * while it is busy, and later when nothing happens.
+ * while it is busy, and later when nothing happens. So the wait makes something happen.
  */
 export class SpaceToCome {
   private awaited: { below: number | null; since: number } | null = null;
@@ -112,8 +112,21 @@ export class SpaceToCome {
       this.awaited = null;
       this.wasSeenFree = isFree;
       this.onFree();
-    } else this.looking = setTimeout(() => this.look(), LOOK_EVERY);
+    } else {
+      if (this.isWorthWaiting) askToCleanUp();
+      this.looking = setTimeout(() => this.look(), LOOK_EVERY);
+    }
   }
+}
+
+/**
+ * A page can't ask the browser to let go of what it no longer uses. But the browser does it when much
+ * is taken and dropped again. Nothing is written into this, so it takes no real memory.
+ */
+function askToCleanUp(): void {
+  try {
+    Reflect.construct(ArrayBuffer, [32_000_000]); // the build leaves out a plain "new" that nobody uses
+  } catch {} // there is little memory, so the browser cleans up anyway
 }
 
 const limitText = ({ needed, space }: TooLarge) =>

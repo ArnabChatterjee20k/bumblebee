@@ -268,6 +268,7 @@ export class Receiving extends Session {
     // The last chunk may have been stored just now, without a connection.
     if (this.stage === "saving") control.send(await this.acceptance(control, []));
     if (this.stage === "saving" || this.ended) return;
+    this.storedNow = 0;
     // First take over, then look: from now on nobody else deletes what is here.
     await this.whenFree(() =>
       this.store.putTransfer({
@@ -295,7 +296,6 @@ export class Receiving extends Session {
     if (this.control !== control) return;
     if (tooLarge) throw new PageFullError(tooLarge);
     this.hasTooLittleSpace = false;
-    this.storedNow = 0;
     this.remaining.clear();
     for (const [file, chunks] of missing) this.remaining.set(file, chunks.length);
     const chunks = new ChunkReceiver(this.files, missing, {
@@ -369,6 +369,12 @@ export class Receiving extends Session {
     if (this.message === message) return;
     this.message = message;
     this.changed();
+    this.tellStored();
+  }
+
+  private tellStored(): void {
+    const waits = this.message === WAITS_FOR_SPACE ? "space" : undefined;
+    this.control?.send({ type: "stored", bytes: this.storedNow, waits });
   }
 
   private async countHeld(): Promise<void> {
@@ -456,7 +462,7 @@ export class Receiving extends Session {
       this.remaining.delete(file);
       if (this.folder) this.saveIfComplete(file);
     }
-    this.control?.send({ type: "stored", bytes: this.storedNow });
+    this.tellStored();
     if (this.remaining.size === 0 && this.stage !== "saving" && !this.ended) this.allStored();
   }
 

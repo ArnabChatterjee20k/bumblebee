@@ -106,7 +106,14 @@ jobs:
           retention-days: 7
 
   pages:
-    # The page without a server, in two separate browsers.
+    # The page without a server, in two separate browsers. In parts, because all of it takes 20 minutes.
+    # "firefox" is also the one on the phone.
+    name: pages (${{ matrix.browser }} ${{ matrix.part }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+        part: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -118,11 +125,11 @@ jobs:
       - run: npm ci
       - run: npm run build:pages
       - run: npx playwright install --with-deps chromium firefox
-      - run: npm run e2e:pages
+      - run: npm run e2e:pages -- --project="${{ matrix.browser }}*" --shard=${{ matrix.part }}/2
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
-          name: playwright-report-pages
+          name: playwright-report-pages-${{ matrix.browser }}-${{ matrix.part }}
           path: |
             e2e/playwright-report
             e2e/test-results

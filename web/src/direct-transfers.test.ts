@@ -53,3 +53,9 @@ test("a lost connection says what can help, when that is known", () => {
   const message = "Still looking for Pixel. If it doesn't come back, reload the page there.";
   expect(directStatus({ ...lost, message })).toBe(message);
 });
+
+test("the sender isn't told to wait for an accept while the other device makes space", () => {
+  const message = "Pixel waits until its browser has freed some space.";
+  expect(directStatus({ ...lost, status: "waiting" })).toBe("Waiting for Pixel to accept");
+  expect(directStatus({ ...lost, status: "waiting", message })).toBe(message);
+});
