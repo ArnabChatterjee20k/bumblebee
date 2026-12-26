@@ -27,6 +27,8 @@
   nothing is sent, and the receiving device shows how much it needs and how much fits. Otherwise both show it when the space runs out. The
   message there has buttons that delete what is in the way and say how much that frees. Cancelling or declining on the receiving device deletes
   what arrived, after a question.
+- After something was deleted on the receiving device, its space is free within seconds, also when the page had been open for long. While that
+  device still waits for it, the sending one says so instead of "Waiting for … to accept".
 - When an unfinished file is replaced by a changed one, or by one without a date, the old one leaves the list at once. Before, it could come
   back for a moment next to the new one, with "not found".
 - An old tab with an unfinished transfer no longer takes every later code. After five minutes a new tab connects by itself, and before that its
@@ -37,6 +39,7 @@
   that the other device doesn't answer, shows a new code, and sends the chosen files as soon as the devices are connected again.
   Until then it says what it waits for. A phone that is only busy for a moment stays connected.
 - Files chosen while a new code opens by itself no longer replace the ones that the code was for. The same device gets both.
+- "The connection to … ended" goes away with **Got it**, as long as no transfer needs that device to go on.
 - With two devices of the same name connected by codes, the cards under "Transfers" say with the mark which one they are for or from. Files that one
   of them didn't get are only offered to a device that came after it was gone, not to the other one that was there all the time.
 - Two devices of the same name that are connected by codes have different marks in the list of who gets the files. Before, both had "#HAND". Each

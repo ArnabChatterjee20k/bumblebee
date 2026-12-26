@@ -140,7 +140,12 @@ function Main(props: {
       release();
     };
   }, [hasTransfer]);
-  const { lost } = introducer;
+  // Then the message stays: its button is how the transfer goes on.
+  const isStuck = transfers.some(
+    ({ status, peer }) =>
+      status === "reconnecting" || (status === "paused" && introducer.hasLeft(peer.id)),
+  );
+  const lost = isStuck ? introducer.lost : introducer.newlyLost;
   return (
     <>
       {lost.length > 0 && (
@@ -148,11 +153,25 @@ function Main(props: {
           The connection to <span class="untrusted">{lost.join(", ")}</span> ended. What has arrived
           is kept.{" "}
           {hasTransfer ? "To go on, connect the devices again." : "Tap Send or Receive to connect."}
-          {hasTransfer && (
-            <button type="button" class="button" onClick={() => setAgain(true)}>
-              Connect again
-            </button>
-          )}
+          <span class="banner-buttons">
+            {hasTransfer && (
+              <button type="button" class="button" onClick={() => setAgain(true)}>
+                Connect again
+              </button>
+            )}
+            {!isStuck && (
+              <button
+                type="button"
+                class="button"
+                onClick={() => {
+                  introducer.confirmLost();
+                  focusPage();
+                }}
+              >
+                Got it
+              </button>
+            )}
+          </span>
         </p>
       )}
       <Home
@@ -193,6 +212,14 @@ function Main(props: {
       <About />
     </>
   );
+}
+
+/** The button that had the focus is gone. Without this, the keyboard would start at the top again. */
+function focusPage(): void {
+  const main = document.querySelector("main");
+  if (!main) return;
+  main.tabIndex = -1;
+  main.focus({ preventScroll: true });
 }
 
 /** Two tabs may ask the same question, and only this tells them apart. */

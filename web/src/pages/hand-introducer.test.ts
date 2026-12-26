@@ -404,6 +404,27 @@ test("only a device that came after another was lost could be that one", async (
   expect(couldBe(lost.peer.id)).toEqual([]);
 });
 
+test("a loss that the person has read about is no news until it happens again", async () => {
+  const laptop = make("Laptop");
+  const { introducer } = laptop;
+  const phone = await connectTo(laptop, "Phone");
+  const tablet = await connectTo(laptop, "Tablet");
+  expect(introducer.newlyLost).toEqual([]);
+  phone.end();
+  expect(introducer.newlyLost).toEqual(["Phone"]);
+  introducer.confirmLost();
+  expect(introducer.newlyLost).toEqual([]);
+  expect(introducer.hasLeft(phone.peer.id)).toBe(true);
+  tablet.end();
+  expect(introducer.newlyLost).toEqual(["Tablet"]);
+  expect(introducer.lost).toEqual(["Phone", "Tablet"]);
+  introducer.confirmLost();
+  const back = await phone.again();
+  expect(introducer.hasLeft(phone.peer.id)).toBe(false);
+  back.end();
+  expect(introducer.newlyLost).toEqual(["Phone"]);
+});
+
 test("a mark is made again when another device here has it", async () => {
   const laptop = make("Laptop");
   let calls = 0;

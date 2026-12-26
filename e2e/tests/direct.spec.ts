@@ -235,6 +235,38 @@ for (const [what, before, tooBig, next] of [
   });
 }
 
+test("deleted space is free soon, though the page read the files long ago and is quiet now", async ({
+  browser,
+  server,
+  phone,
+  scratch,
+}) => {
+  test.setTimeout(180_000);
+  const { profile, laptop } = await laptopWithProfile(browser, server.address, scratch, 60e6);
+  const [first = "", big = ""] = await makeFiles(join(scratch, "films"), {
+    first: 5 * CHUNK,
+    big: 4 * CHUNK,
+  });
+  phone.sendTo(laptop.name, "Directly");
+  await phone.chooseFiles(first);
+  await laptop.accept("first");
+  // What survives some rounds of cleaning up is looked at much more rarely from then on.
+  await laptop.page.evaluate(async () => {
+    const kept: object[][] = [];
+    for (let round = 0; round < 40; round++) {
+      kept[round % 2] = Array.from({ length: 200_000 }, (_, n) => ({ n }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+  await phone.chooseFiles(big);
+  const refused = laptop.transfer("big");
+  await refused.getByRole("button", { name: "Accept", exact: true }).click();
+  await refused.getByRole("button", { name: /^Delete “first”/ }).click({ timeout: 60_000 });
+  await refused.getByRole("button", { name: /^Delete [\d.]+ MB\?$/ }).click();
+  await expect(refused).toContainText("can send these files again now", { timeout: 10_000 });
+  await profile.close();
+});
+
 test("what the browser has no space for goes into a folder, or is refused at once", async ({
   pc,
   phone,

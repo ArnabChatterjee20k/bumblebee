@@ -55,7 +55,8 @@ export type Control =
   | { type: "known"; proof: string }
   | { type: "pinNeeded"; wrong: boolean }
   | { type: "pin"; pin: string }
-  | { type: "stored"; bytes: number }
+  /** An earlier version of the page doesn't know "waits". */
+  | { type: "stored"; bytes: number; waits?: "space" }
   | { type: "resend"; file: number; chunk: number }
   | Cancel
   | { type: "decline" | "done" | "pause" | "resume" };
@@ -169,7 +170,7 @@ function check(message: Fields): Control {
       return { type, pin: message.pin };
     case "stored":
       insist(isCount(message.bytes));
-      return { type, bytes: message.bytes };
+      return { type, bytes: message.bytes, waits: message.waits === "space" ? "space" : undefined };
     case "resend":
       insist(isCount(message.file) && isCount(message.chunk));
       return { type, file: message.file, chunk: message.chunk };

@@ -56,7 +56,7 @@ export interface DirectTransfer {
   checkNumber: string | null;
   /** The other page didn't take part in making a number, so there is nothing to compare. */
   numberMissing: boolean;
-  /** Set when status is "failed", "waiting" without enough space, "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, "reconnecting" in vain, or "connecting" and "active" while it waits for space. */
+  /** Set when status is "failed", "waiting" without enough space, "connecting" while the browser asks for something, "pinNeeded" after a wrong PIN, "reconnecting" in vain, or while one side waits for space ("connecting" and "active", on the sender "waiting" and "active"). */
   message: string | null;
   /**
    * Why it failed before the other device could accept it: its page didn't answer, the two never got
