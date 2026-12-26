@@ -672,6 +672,37 @@ test("after a reload the sender hears that the same files go on", async ({
   );
 });
 
+test("the receiver keeps no card that waits for files that were started again", async ({
+  phone,
+  laptop,
+  scratch,
+}) => {
+  const film = await makeFile(scratch, "film.mp4", 2 * CHUNK);
+  await laptop.stallDirectAfter(1.5 * CHUNK);
+  await connect(laptop, phone, film);
+  await phone.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect.poll(() => phone.progress("film.mp4")).toBe(50);
+
+  // What the sender noted is gone, so it can't go on.
+  await laptop.page.evaluate(() => void indexedDB.deleteDatabase("bumblebee-direct"));
+  await laptop.page.reload();
+  await send(laptop, film);
+  await openInWindow(phone, laptop);
+  await finishWith(laptop, phone.page);
+  const { page } = phone;
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
+  expect(await hashFile(await (await download).path())).toBe(await hashFile(film));
+  const old = page.getByText("This earlier try is not needed any more.");
+  await expect(old).toBeVisible();
+  await expect(page.getByText(/Connecting to .* again/)).toHaveCount(0);
+  await expect(page.getByText("ended. What has arrived")).toHaveCount(0);
+  await page.getByRole("button", { name: /^Delete what arrived/ }).click();
+  await page.getByRole("button", { name: /^Delete 8.4 MB/ }).click();
+  await expect(old).toHaveCount(0);
+  await expect(phone.transfer("film.mp4")).toContainText("Downloads");
+});
+
 test("files chosen for one device never go to another that came meanwhile", async ({
   phone,
   laptop,
