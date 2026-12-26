@@ -765,6 +765,54 @@ test("files for a device that doesn't answer are not offered to the other one of
   await expect(twin.transfer("three.txt")).toHaveCount(0);
 });
 
+test("the message that a connection ended can be closed", async ({ phone, laptop, scratch }) => {
+  const { page } = phone;
+  const told = page.getByRole("alert").filter({ hasText: "ended" });
+  const close = told.getByRole("button", { name: "Got it" });
+  // The other device comes back without anything that proves who it is.
+  const comeBack = async () => {
+    await laptop.page.evaluate(() => localStorage.removeItem("bumblebee.secrets"));
+    await laptop.page.reload();
+  };
+  await connect(phone, laptop, await makeFile(scratch, "one.txt", 100));
+  await laptop.accept("one.txt");
+  await expect(phone.transfer("one.txt")).toContainText("Everything arrived");
+  await comeBack();
+  await expect(told).toContainText(`The connection to ${LAPTOP} ended.`);
+  await close.focus();
+  await page.keyboard.press("Enter");
+  await expect(told).toHaveCount(0);
+  // The keyboard goes on in the page.
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Choose files" })).toBeFocused();
+
+  await connect(phone, laptop, await makeFile(scratch, "two.txt", 100));
+  await laptop.accept("two.txt");
+  await comeBack();
+  await expect(close).toBeVisible();
+  await close.click();
+  await expect(told).toHaveCount(0);
+});
+
+test("the message stays while a transfer needs that device", async ({ phone, laptop, scratch }) => {
+  const film = await makeFile(scratch, "film.mp4", CHUNK);
+  await phone.stallDirectAfter(0);
+  await connect(phone, laptop, film);
+  await laptop.transfer("film.mp4").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(phone.transfer("film.mp4")).toContainText("Sending");
+  await laptop.page.reload();
+  const told = phone.page.getByRole("alert").filter({ hasText: "ended" });
+  const close = told.getByRole("button", { name: "Got it" });
+  await expect(phone.transfer("film.mp4")).toContainText("Connect the devices again");
+  await expect(told.getByRole("button", { name: "Connect again" })).toBeVisible();
+  await expect(close).toHaveCount(0);
+  const card = phone.transfer("film.mp4");
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await card.getByRole("button", { name: "Stop sending?" }).click();
+  await close.click();
+  await expect(told).toHaveCount(0);
+});
+
 test("files chosen for a device go to it after it was reloaded and connected again", async ({
   phone,
   laptop,
