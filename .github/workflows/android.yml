@@ -25,11 +25,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { web: main, memory: 2048 }
-          - { web: pr, memory: 2048 }
-          - { web: main, memory: 2048, low: low }
-          - { web: pr, memory: 2048, low: low }
-          - { web: pr, memory: 1536, low: low }
+          - { web: main, memory: mem2048 }
+          - { web: pr, memory: mem2048 }
+          - { web: main, memory: eat2000 }
+          - { web: pr, memory: eat2000 }
+          - { web: pr, memory: mem1536 }
+          - { web: main, memory: all, low: low, only: "quiet http 1" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -43,12 +44,13 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Start the emulator
         run: |
+          case "${{ matrix.memory }}" in mem*) m="${{ matrix.memory }}"; LIMIT="-qemu -append mem=${m#mem}M";; *) LIMIT="";; esac
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           (yes || true) | "$sdk/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_7
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -memory ${{ matrix.memory }} -cores 3 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+            -gpu swiftshader_indirect -memory 4096 -cores 3 $LIMIT > "$RUNNER_TEMP/emulator.log" 2>&1 &
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - run: git fetch -q --depth 1 origin 8e6e2d7ea8ecf914da5eaaa8977270c67169d1d3 && git checkout FETCH_HEAD -- web crates
         if: ${{ matrix.web == 'main' }}
@@ -69,12 +71,20 @@ jobs:
           adb shell dumpsys package com.android.chrome | grep -m1 versionName
       - name: The phone
         run: |
+          case "${{ matrix.memory }}" in eat*) m="${{ matrix.memory }}"
+            adb shell "su 0 sh -c 'mkdir -p /data/local/tmp/ram && mount -t ramfs ramfs /data/local/tmp/ram && dd if=/dev/urandom of=/data/local/tmp/ram/full bs=1048576 count=${m#eat}'"; sleep 30;; esac
+          adb shell cat /proc/cmdline | tr ' ' '\n' | grep '^mem=' || true
+          adb shell 'echo "Free now $(grep MemAvailable /proc/meminfo)"'
           adb shell 'grep -E "MemTotal|SwapTotal" /proc/meminfo; echo low_ram=$(getprop ro.config.low_ram); getprop dalvik.vm.heapsize; df -h /data; dumpsys package com.android.chrome | grep -m1 primaryCpuAbi; free -m'
           grep -i -E "memory|ram" "$RUNNER_TEMP/emulator.log" | head || true
-      - run: npx playwright test -c android.config.ts probe
+      - run: npx playwright test -c android.config.ts probe -g "${{ matrix.only || '.' }}"
         working-directory: e2e
         env:
           LOW: ${{ matrix.low }}
+      - if: ${{ failure() }}
+        run: |
+          adb logcat -b crash -d | head -60
+          adb logcat -d | grep -i -E "chromium|lowmemorykiller|Fatal|crash" | tail -40
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:

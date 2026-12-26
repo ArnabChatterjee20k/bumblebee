@@ -185,8 +185,9 @@ for (const { kind, secure, n } of rounds) {
         availableLowest: Math.min(...samples.map((s) => s.available)),
         swapFree: [before.swapFree, Math.min(...samples.map((s) => s.swapFree))],
         pages: before.pages.map((p) => `${p.id}: ${p.rss} -> max ${highest(p.id)} -> ${after.pages.find((q) => q.id === p.id)?.rss ?? "gone"}`),
-        kills: kills.length,
-        killsOfChrome: kills.filter((l) => l.includes("chrome")).slice(0, 5),
+        kills: kills.filter((l) => /lowmemorykiller|lmkd/.test(l)).length,
+        lowMemoryKills: kills.filter((l) => /lowmemorykiller|lmkd/.test(l)).map((l) => l.slice(33, 160)).slice(0, 12),
+        killsOfChrome: kills.filter((l) => l.includes("chrome") && !l.includes("isolated not needed") && !l.includes("am_proc_died")).slice(0, 5),
       })}`,
     );
   });
