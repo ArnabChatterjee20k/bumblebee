@@ -9,6 +9,7 @@ export default defineConfig({
   testDir: "pages-tests",
   workers: 1,
   // What the laptop runs. The phone has Chromium, except in the last one.
+  // CI chooses them by how the name begins, so another beginning has to be added in ci.yml.
   projects: [
     { name: "chromium" },
     { name: "firefox" },
