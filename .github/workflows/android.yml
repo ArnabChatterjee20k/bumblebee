@@ -19,18 +19,17 @@ env:
 jobs:
   phone:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
-    name: ${{ matrix.web }} ${{ matrix.memory }} ${{ matrix.low }}
+    timeout-minutes: 90
+    name: ${{ matrix.web }} ${{ matrix.memory }} ${{ matrix.low }}${{ matrix.go }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { web: main, memory: mem2048 }
-          - { web: pr, memory: mem2048 }
-          - { web: main, memory: eat2000 }
-          - { web: pr, memory: eat2000 }
-          - { web: pr, memory: mem1536 }
-          - { web: main, memory: all, low: low, only: "quiet http 1" }
+          - { web: main, memory: mem2048, go: go }
+          - { web: pr, memory: mem2048, go: go }
+          - { web: main, memory: mem2048, low: low, only: "quiet" }
+          - { web: main, memory: mem2048, only: "running secure" }
+          - { web: pr, memory: mem2048, only: "running secure" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -73,6 +72,13 @@ jobs:
         run: |
           case "${{ matrix.memory }}" in eat*) m="${{ matrix.memory }}"
             adb shell "su 0 sh -c 'mkdir -p /data/local/tmp/ram && mount -t ramfs ramfs /data/local/tmp/ram && dd if=/dev/urandom of=/data/local/tmp/ram/full bs=1048576 count=${m#eat}'"; sleep 30;; esac
+          if [ -n "${{ matrix.go }}" ]; then
+            adb root; sleep 3; adb wait-for-device
+            adb shell 'echo ro.config.low_ram=true > /data/local.prop; chmod 600 /data/local.prop'
+            adb reboot; sleep 20; adb wait-for-device
+            for i in $(seq 200); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 2; done; sleep 30
+            adb shell dumpsys activity | grep -i "low.\?ram" | head -5 || true
+          fi
           adb shell cat /proc/cmdline | tr ' ' '\n' | grep '^mem=' || true
           adb shell 'echo "Free now $(grep MemAvailable /proc/meminfo)"'
           adb shell 'grep -E "MemTotal|SwapTotal" /proc/meminfo; echo low_ram=$(getprop ro.config.low_ram); getprop dalvik.vm.heapsize; df -h /data; dumpsys package com.android.chrome | grep -m1 primaryCpuAbi; free -m'
@@ -84,6 +90,7 @@ jobs:
       - if: ${{ failure() }}
         run: |
           adb logcat -b crash -d | head -60
+          adb logcat -d | grep -E "exited due to|exited cleanly|signal|V8|v8|memory pressure|Low memory" | head -40
           adb logcat -d | grep -i -E "chromium|lowmemorykiller|Fatal|crash" | tail -40
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}

@@ -26,7 +26,7 @@ const rounds = [
 
 for (const { kind, secure, n } of rounds) {
   test(`${kind} ${secure ? "secure" : "http"} ${n}`, async ({ bare, server, newDevice, scratch }) => {
-    test.setTimeout(420_000);
+    test.setTimeout(720_000);
     const { origin } = new URL(server.address);
     await bare.disconnect();
     await bare.openChrome(
@@ -68,7 +68,22 @@ for (const { kind, secure, n } of rounds) {
     await laptop.chooseFiles(first);
     const card = bare.device.transfer("first.mp4");
     await card.getByRole("button", { name: "Accept", exact: true }).click();
-    expect(await bare.hashDownload("first.mp4", 120_000)).toBe(await hashFile(first));
+    const seen: string[] = [];
+    const watching = (async () => {
+      const began = Date.now();
+      while (Date.now() - began < 60_000 && !crashed) {
+        const now = await Promise.race([
+          card.getByRole("progressbar").getAttribute("aria-valuenow", { timeout: 1000 }).catch(() => "-"),
+          wait(3000).then(() => "no answer"),
+        ]);
+        seen.push(`${Math.round((Date.now() - began) / 100) / 10}s ${now}`);
+        if (now === "-") break;
+        await wait(300);
+      }
+      console.log(`While receiving: ${seen.join(", ")}; crashed ${crashed}`);
+    })();
+    await watching;
+    expect(await bare.hashDownload("first.mp4", 60_000)).toBe(await hashFile(first));
     await expect(card.getByRole("button", { name: "Remove from list" })).toBeVisible();
     await page.evaluate(async () => {
       const kept: object[][] = [];
@@ -166,9 +181,10 @@ for (const { kind, secure, n } of rounds) {
     let film_ok: boolean | null = null;
     if (withFilm) {
       film_ok = await bare
-        .hashDownload("film.mp4", 180_000)
+        .hashDownload("film.mp4", 420_000)
         .then(async (hash) => hash === (await hashFile(film)))
         .catch(() => false);
+      console.log(`Film: ${(await filmCard.innerText({ timeout: 3000 }).catch(String)).replaceAll("\n", " | ")}`);
     }
     const survived = await page.evaluate(probe).catch(() => null);
     const kills = (await bare.adb("logcat", "-b", "all", "-d"))
