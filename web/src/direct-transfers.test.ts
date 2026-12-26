@@ -20,6 +20,7 @@ const lost: DirectTransfer = {
   lacksSpace: false,
   shortBy: 0,
   held: 0,
+  isForgotten: false,
 };
 
 test("a cancelled one says what is kept", () => {

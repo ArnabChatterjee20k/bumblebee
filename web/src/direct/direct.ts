@@ -60,7 +60,7 @@ const VANISHING =
 const TOO_MANY =
   "This page takes no new files directly for up to 10 minutes, because too many offers are waiting or disappeared unanswered. Decline those you don’t expect. Sending through a computer still works.";
 const UNREADABLE =
-  "This browser can’t read what this page has stored here, perhaps because the disk is full. Free some space. Until then, no files can be sent directly to or from this device.";
+  "This browser can’t read what this page has stored here, perhaps because the disk is full. Free some space. Until then, no files can be sent directly to this device.";
 const REDRAW_EVERY = 250;
 const LOOK_EVERY = 3000;
 /** Time for a device to say that it knows a key. */
@@ -80,6 +80,12 @@ const PIN_TIMEOUT = 5 * 60_000;
 const MAX_ROOMS = 31;
 /** Connections and unanswered offers one device may have open here. */
 const MAX_PER_PEER = 20;
+
+/** What others know this browser by. When it can't be kept, it is another one after a reload. */
+interface OwnId {
+  id: string;
+  isKept: boolean;
+}
 
 /** Makes whoever tells this device about others. */
 export type Introduce = (handlers: IntroducerHandlers) => Introducing;
@@ -123,7 +129,9 @@ export class DirectMode extends Observable implements Direct {
   private ownRoom = randomId();
   private redraw: ReturnType<typeof setInterval> | undefined;
   private look: ReturnType<typeof setInterval> | undefined;
-  private device: Promise<string> | null = null;
+  private device: Promise<OwnId> | null = null;
+  /** For a browser that has no id yet. */
+  private readonly newDevice = randomId();
 
   constructor(
     private name: string,
@@ -287,7 +295,7 @@ export class DirectMode extends Observable implements Direct {
     const chosen = this.choose(peer);
     try {
       const transfer = await fileListHash(metas);
-      const ownId = await this.deviceId();
+      const own = await this.ownId();
       // Nothing to wait for from here on, or two sends of the same files would not see each other.
       this.replaceEarlier((earlier) => isSame(earlier, transfer, peer));
       const sending = new Sending(
@@ -295,10 +303,11 @@ export class DirectMode extends Observable implements Direct {
         { id: peer.id, name: peer.name },
         files,
         transfer,
-        ownId,
+        own.id,
         this.store,
         () => this.transferChanged(),
       );
+      if (!own.isKept) sending.isForgotten = true;
       this.show(sending);
       this.startSending(sending, peer, chosen);
     } catch (error) {
@@ -442,7 +451,8 @@ export class DirectMode extends Observable implements Direct {
           earlier.searchTag === key.tag ||
           (earlier !== sending && isSame(earlier, sending.transfer, peer)),
       );
-      sending.continueWith(key);
+      // It fits only what was sent under the id from then.
+      if (!sending.isForgotten) sending.continueWith(key);
     }
     await this.connect(sending, peer, chosen);
   }
@@ -894,19 +904,22 @@ export class DirectMode extends Observable implements Direct {
     return this.introducer.peers.find((peer) => peer.id === id);
   }
 
-  private deviceId(): Promise<string> {
-    this.device ??= this.remembered("device").catch((error) => {
-      this.device = null;
-      throw error;
-    });
+  /** Sending needs no space, so it goes on without. The next one tries to keep the id again. */
+  private ownId(): Promise<OwnId> {
+    this.device ??= this.remembered("device", this.newDevice).then(
+      (id) => ({ id, isKept: true }),
+      () => {
+        this.device = null;
+        return { id: this.newDevice, isKept: false };
+      },
+    );
     return this.device;
   }
 
   /** Something random that stays the same in this browser. */
-  private async remembered(name: string): Promise<string> {
+  private async remembered(name: string, id = randomId()): Promise<string> {
     const known = await this.store.setting(name);
     if (known) return known;
-    const id = randomId();
     await this.store.setSetting(name, id);
     return id;
   }

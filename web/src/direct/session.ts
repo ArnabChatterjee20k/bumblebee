@@ -24,6 +24,7 @@ export abstract class Session {
   /** The open connection, if any. */
   protected control: ControlStream | null = null;
   checkNumber: string | null = null;
+  readonly isForgotten: boolean = false;
   protected unsent: DirectTransfer["unsent"] = null;
   private readonly speed = new SpeedMeter();
 
@@ -88,6 +89,7 @@ export abstract class Session {
       lacksSpace: this.lacksSpace,
       shortBy: this.shortBy,
       held: this.held,
+      isForgotten: this.isForgotten,
     };
   }
 
