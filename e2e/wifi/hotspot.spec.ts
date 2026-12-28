@@ -271,7 +271,8 @@ test.describe("as on Android", () => {
     await expect(box(host)).toContainText("On this phone and the other one", { timeout: 30_000 });
     await guest.page.getByText("Scanned, but nothing happens?").click({ timeout: 60_000 });
     await expect(box(guest)).toContainText("On this phone and the other one");
-    for (const device of [host, guest]) await expect(box(device)).not.toContainText("same Wi-Fi");
+    for (const { page } of [host, guest])
+      await expect(page.getByText("different networks")).toHaveCount(0);
     await host.page.getByText("Details for a problem report").click();
     const report = host.page.locator(".report");
     await expect(report).toContainText("Here: mobile 100.…");

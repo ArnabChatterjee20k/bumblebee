@@ -31,7 +31,7 @@ test.each([
   "on %s %s, connecting to %s, Android's permission is to be checked on: %s",
   async (system, version, other, expected) => {
     browser(system, version);
-    expect(await findChecks(other)).toEqual({ android: expected, isSiteBlocked: false });
+    expect(await findChecks(other)).toMatchObject({ android: expected, isSiteBlocked: false });
   },
 );
 
@@ -44,6 +44,34 @@ test.each([
   "the browser says %s, secure page %s: the site is blocked: %s",
   async (state, isSecure, expected) => {
     browser("Android", "16.0.0", state, isSecure);
-    expect(await findChecks(null)).toEqual({ android: null, isSiteBlocked: expected });
+    expect(await findChecks(null)).toMatchObject({ android: null, isSiteBlocked: expected });
+  },
+);
+
+const MAC = "Macintosh; Intel Mac OS X 10_15_7";
+test.each([
+  ["Chrome", MAC, "26.0.0", 0, null, "this"],
+  ["Chrome", MAC, "15.0.0", 0, "Mac (Iris)", "both"],
+  ["Chrome", MAC, "14.7.0", 0, null, null],
+  ["Firefox", MAC, undefined, 0, "Android phone (Iris)", "this"],
+  ["Safari", MAC, undefined, 0, null, null],
+  ["Chrome", MAC, undefined, 5, null, null],
+  ["Chrome", "Windows NT 10.0", undefined, 0, "Mac (Iris)", "other"],
+  ["Chrome", "Windows NT 10.0", undefined, 0, "Macy’s phone", null],
+  ["Chrome", "Windows NT 10.0", undefined, 0, null, null],
+])(
+  "%s on %s %s with %i fingers, connecting to %s: the Mac to check is %s",
+  async (name, system, version, maxTouchPoints, other, expected) => {
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("navigator", {
+      userAgent: `Mozilla/5.0 (${system}) ${name}/1`,
+      maxTouchPoints,
+      permissions: { query: async () => ({ state: "prompt" }) },
+      userAgentData: version && {
+        platform: "macOS",
+        getHighEntropyValues: async () => ({ platformVersion: version }),
+      },
+    });
+    expect((await findChecks(other)).mac).toBe(expected);
   },
 );

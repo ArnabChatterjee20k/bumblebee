@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { agentData, type Checks, findChecks, type Phones } from "./direct/blocked";
+import { agentData, type Checks, findChecks, type Macs, type Phones } from "./direct/blocked";
 import { seemApart, wasUnanswered } from "./direct/connection-log";
 import { NO_ADDRESS } from "./direct/own-address";
 
@@ -8,6 +8,12 @@ const WHERE: Record<Phones, string> = {
   this: "On this phone",
   other: "On the other phone",
   none: "On that phone",
+};
+
+const WHICH_MAC: Record<Macs, string> = {
+  both: "On this Mac and the other one",
+  this: "On this Mac",
+  other: "On the other Mac",
 };
 
 /** What else a person can check when the two devices heard nothing of each other. */
@@ -24,7 +30,7 @@ export function ConnectionHints(props: {
     void findChecks(props.other ?? null).then((found) => setChecks({ ...found, areApart }));
   }, []);
   if (!checks) return null;
-  const { android, isSiteBlocked, areApart } = checks;
+  const { android, mac, isSiteBlocked, areApart } = checks;
   const isHere = android === "both" || android === "this";
   return (
     <>
@@ -34,20 +40,29 @@ export function ConnectionHints(props: {
           address, allow <strong>Local network</strong> there, then reload this page.
         </p>
       )}
-      {(android || areApart) && (
+      {areApart && (
         <p class="notice">
-          {areApart &&
-            "If neither is on the hotspot of the other, connect both to the same Wi-Fi: they seem to be on different networks. "}
-          {android && (
-            <>
-              {android === "none" && "Is one of them an Android phone? "}
-              Android 17 and newer may keep the browser from other devices without telling this
-              page. {WHERE[android]}, open Settings &gt; Apps &gt;{" "}
-              {isHere && isChrome() ? "Chrome" : "the browser"} &gt; Permissions &gt;{" "}
-              <strong>Nearby devices</strong>. If it is not listed there, the reason is another one.
-              Otherwise choose Allow, then reload this page there.
-            </>
-          )}
+          If neither is on the hotspot of the other, connect both to the same Wi-Fi: they seem to be
+          on different networks.
+        </p>
+      )}
+      {mac && (
+        <p class="notice">
+          macOS may keep the browser from other devices without telling this page. {WHICH_MAC[mac]},
+          open System Settings &gt; Privacy &amp; Security &gt; <strong>Local Network</strong>. If
+          the browser is not listed there, the reason is another one. Otherwise turn on{" "}
+          {mac !== "other" && isChrome() ? "Google Chrome" : "the browser"}, quit it, open it again
+          and try once more.
+        </p>
+      )}
+      {android && (
+        <p class="notice">
+          {android === "none" && "Is one of them an Android phone? "}
+          Android 17 and newer may keep the browser from other devices without telling this page.{" "}
+          {WHERE[android]}, open Settings &gt; Apps &gt;{" "}
+          {isHere && isChrome() ? "Chrome" : "the browser"} &gt; Permissions &gt;{" "}
+          <strong>Nearby devices</strong>. If it is not listed there, the reason is another one.
+          Otherwise choose Allow, then reload this page there.
         </p>
       )}
     </>
