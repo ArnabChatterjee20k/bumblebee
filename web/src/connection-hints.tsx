@@ -40,28 +40,29 @@ export function ConnectionHints(props: {
           address, allow <strong>Local network</strong> there, then reload this page.
         </p>
       )}
+      {areApart && (
+        <p class="notice">
+          If neither is on the hotspot of the other, connect both to the same Wi-Fi: they seem to be
+          on different networks.
+        </p>
+      )}
       {mac && (
         <p class="notice">
           macOS may keep the browser from other devices without telling this page. {WHICH_MAC[mac]},
-          open System Settings &gt; Privacy &amp; Security &gt; <strong>Local Network</strong> and
-          turn on {mac !== "other" && isChrome() ? "Google Chrome" : "the browser"}. Then quit the
-          browser, open it again and try once more.
+          open System Settings &gt; Privacy &amp; Security &gt; <strong>Local Network</strong>. If
+          the browser is not listed there, the reason is another one. Otherwise turn on{" "}
+          {mac !== "other" && isChrome() ? "Google Chrome" : "the browser"}, quit it, open it again
+          and try once more.
         </p>
       )}
-      {(android || areApart) && (
+      {android && (
         <p class="notice">
-          {areApart &&
-            "If neither is on the hotspot of the other, connect both to the same Wi-Fi: they seem to be on different networks. "}
-          {android && (
-            <>
-              {android === "none" && "Is one of them an Android phone? "}
-              Android 17 and newer may keep the browser from other devices without telling this
-              page. {WHERE[android]}, open Settings &gt; Apps &gt;{" "}
-              {isHere && isChrome() ? "Chrome" : "the browser"} &gt; Permissions &gt;{" "}
-              <strong>Nearby devices</strong>. If it is not listed there, the reason is another one.
-              Otherwise choose Allow, then reload this page there.
-            </>
-          )}
+          {android === "none" && "Is one of them an Android phone? "}
+          Android 17 and newer may keep the browser from other devices without telling this page.{" "}
+          {WHERE[android]}, open Settings &gt; Apps &gt;{" "}
+          {isHere && isChrome() ? "Chrome" : "the browser"} &gt; Permissions &gt;{" "}
+          <strong>Nearby devices</strong>. If it is not listed there, the reason is another one.
+          Otherwise choose Allow, then reload this page there.
         </p>
       )}
     </>
