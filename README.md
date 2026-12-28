@@ -206,6 +206,9 @@ Wi-Fi often keeps devices apart; use your normal network.
 If two devices don't connect directly and one has Android 17 or newer, look there at Settings > Apps > Chrome (or your browser) >
 Permissions > **Nearby devices**. Choose Allow, reload the page and try again.
 
+On a Mac with macOS 15 or newer, look at System Settings > Privacy & Security > **Local Network** and turn on your browser. Then
+quit the browser, open it again and try once more. Safari doesn't need this.
+
 ## Pausing and resuming
 
 Tap **Pause**, and later **Resume**. After a reload or a closed browser, open the page again and tap **Choose the same files** on

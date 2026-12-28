@@ -122,6 +122,8 @@ location / {
 - Chrome may ask whether the site may reach devices on your local network. That is needed: allow it.
 - Android 17 and newer can keep a browser from nearby devices without a question. Then both devices only say that they could not reach each
   other. Allow it at Settings > Apps > Chrome (or the browser you use) > Permissions > **Nearby devices**, and reload the page.
+- macOS 15 and newer can do the same. Turn on the browser at System Settings > Privacy & Security > **Local Network**, then quit and
+  reopen it. Safari doesn't need this.
 
 ## Check that it works
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { agentData, type Checks, findChecks, type Phones } from "./direct/blocked";
+import { agentData, type Checks, findChecks, type Macs, type Phones } from "./direct/blocked";
 import { seemApart, wasUnanswered } from "./direct/connection-log";
 import { NO_ADDRESS } from "./direct/own-address";
 
@@ -8,6 +8,12 @@ const WHERE: Record<Phones, string> = {
   this: "On this phone",
   other: "On the other phone",
   none: "On that phone",
+};
+
+const WHICH_MAC: Record<Macs, string> = {
+  both: "On this Mac and the other one",
+  this: "On this Mac",
+  other: "On the other Mac",
 };
 
 /** What else a person can check when the two devices heard nothing of each other. */
@@ -24,7 +30,7 @@ export function ConnectionHints(props: {
     void findChecks(props.other ?? null).then((found) => setChecks({ ...found, areApart }));
   }, []);
   if (!checks) return null;
-  const { android, isSiteBlocked, areApart } = checks;
+  const { android, mac, isSiteBlocked, areApart } = checks;
   const isHere = android === "both" || android === "this";
   return (
     <>
@@ -32,6 +38,14 @@ export function ConnectionHints(props: {
         <p class="notice">
           The browser blocks this page from other devices on your network. Tap the icon next to the
           address, allow <strong>Local network</strong> there, then reload this page.
+        </p>
+      )}
+      {mac && (
+        <p class="notice">
+          macOS may keep the browser from other devices without telling this page. {WHICH_MAC[mac]},
+          open System Settings &gt; Privacy &amp; Security &gt; <strong>Local Network</strong> and
+          turn on {mac !== "other" && isChrome() ? "Google Chrome" : "the browser"}. Then quit the
+          browser, open it again and try once more.
         </p>
       )}
       {(android || areApart) && (
